@@ -41,6 +41,10 @@ class MemoryStream;
 class SpaceViewer
 {
 public:
+	static constexpr uint16 LEGACY_PROTOCOL_VERSION = 3;
+	static constexpr uint16 GHOST_PROTOCOL_VERSION = 4;
+	static uint16 protocolVersion() { return GHOST_PROTOCOL_VERSION; }
+
 	struct ViewEntity
 	{
 		ViewEntity()
@@ -52,6 +56,7 @@ public:
 		ENTITY_ID entityID;
 		Position3D position;
 		Direction3D direction;
+		COMPONENT_ID realCellappID = 0;
 
 		// 更新序列号， 所有实体都更新完毕则序列号+1， 在某些时候量比较大的情况每次迭代一部分实体更新
 		int updateVersion;
@@ -65,7 +70,7 @@ public:
 	virtual void sendStream(MemoryStream* s, int type);
 
 	void updateViewer(const Network::Address& addr, SPACE_ID spaceID, CELL_ID cellID,
-		bool isV2 = false, uint16 sampleIntervalMs = 100);
+		uint16 protocolVersion = 0, uint16 sampleIntervalMs = 100);
 
 	const Network::Address& addr() const {
 		return addr_;
@@ -97,7 +102,7 @@ protected:
 
 	// 更新序列号， 所有实体都更新完毕则序列号+1， 在某些时候量比较大的情况每次迭代一部分实体更新
 	int lastUpdateVersion_;
-	bool isV2_;
+	uint16 protocolVersion_;
 	uint16 sampleIntervalMs_;
 	uint16 elapsedMs_;
 	uint64 snapshotId_;
@@ -123,7 +128,7 @@ public:
 	void finalise();
 
 	void updateSpaceViewer(const Network::Address& addr, SPACE_ID spaceID, CELL_ID cellID, bool del,
-		bool isV2 = false, uint16 sampleIntervalMs = 100);
+		uint16 protocolVersion = 0, uint16 sampleIntervalMs = 100);
 
 protected:
 	virtual void handleTimeout(TimerHandle handle, void * arg);

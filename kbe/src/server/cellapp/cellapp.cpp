@@ -335,6 +335,7 @@ bool Cellapp::initializeWatcher()
 {
 	WATCH_OBJECT("spacePartitioning/enabled", this, &Cellapp::spacePartitioningEnabled);
 	WATCH_OBJECT("spacePartitioning/confirmed", this, &Cellapp::spacePartitioningConfirmed);
+	WATCH_OBJECT("spacePartitioning/viewerProtocolVersion", &SpaceViewer::protocolVersion);
 	ProfileVal::setWarningPeriod(stampsPerSecond() / g_kbeSrvConfig.gameUpdateHertz());
 	// Publish zero-sample latency windows before the first script, timer, or client update.
 	// 在首次脚本、Timer 或客户端更新前发布零样本延迟窗口，避免空载场景缺少指标目录。
@@ -4732,7 +4733,8 @@ void Cellapp::setSpaceViewer(Network::Channel* pChannel, MemoryStream& s)
 			SPACE_ID spaceID = 0;
 			uint16 sampleIntervalMs = 0;
 			s >> version >> enabled >> spaceID >> sampleIntervalMs;
-			if (version != 3 ||
+			if ((version != SpaceViewer::LEGACY_PROTOCOL_VERSION &&
+				version != SpaceViewer::GHOST_PROTOCOL_VERSION) ||
 				(sampleIntervalMs != 100 && sampleIntervalMs != 250 &&
 				 sampleIntervalMs != 500 && sampleIntervalMs != 1000))
 			{
@@ -4747,7 +4749,7 @@ void Cellapp::setSpaceViewer(Network::Channel* pChannel, MemoryStream& s)
 			}
 
 			spaceViewers_.updateSpaceViewer(
-				pChannel->addr(), spaceID, 0, enabled == 0, true, sampleIntervalMs);
+				pChannel->addr(), spaceID, 0, enabled == 0, version, sampleIntervalMs);
 			return;
 		}
 

@@ -75,7 +75,7 @@ void SpaceViewers::finalise()
 
 //-------------------------------------------------------------------------------------
 void SpaceViewers::updateSpaceViewer(const Network::Address& addr, SPACE_ID spaceID, CELL_ID cellID, bool del,
-	bool isV2, uint16 sampleIntervalMs)
+	uint16 protocolVersion, uint16 sampleIntervalMs)
 {
 	if (del)
 	{
@@ -84,7 +84,7 @@ void SpaceViewers::updateSpaceViewer(const Network::Address& addr, SPACE_ID spac
 	}
 
 	SpaceViewer& viewer = spaceViews_[addr];
-	viewer.updateViewer(addr, spaceID, cellID, isV2, sampleIntervalMs);
+	viewer.updateViewer(addr, spaceID, cellID, protocolVersion, sampleIntervalMs);
 
 	addTimer();
 }
@@ -123,7 +123,7 @@ cellID_(0),
 viewedEntities(),
 updateType_(0),
 lastUpdateVersion_(0),
-isV2_(false),
+protocolVersion_(0),
 sampleIntervalMs_(100),
 elapsedMs_(0),
 snapshotId_(0),
@@ -145,6 +145,7 @@ SpaceViewer::~SpaceViewer()
 void SpaceViewer::resetViewer()
 {
 	viewedEntities.clear();
+	updateType_ = 0;
 	lastUpdateVersion_ = 0;
 	sequence_ = 0;
 	++snapshotId_;
@@ -152,28 +153,18 @@ void SpaceViewer::resetViewer()
 
 //-------------------------------------------------------------------------------------
 void SpaceViewer::updateViewer(const Network::Address& addr, SPACE_ID spaceID, CELL_ID cellID,
-	bool isV2, uint16 sampleIntervalMs)
+	uint16 protocolVersion, uint16 sampleIntervalMs)
 {
 	addr_ = addr;
-	isV2_ = isV2;
+	const bool protocolChanged = protocolVersion_ != protocolVersion;
+	protocolVersion_ = protocolVersion;
 	sampleIntervalMs_ = sampleIntervalMs;
 	elapsedMs_ = 0;
 
-	bool chagnedSpace = spaceID_ != spaceID;
-
-	if (chagnedSpace)
-	{
+	if (protocolChanged || spaceID_ != spaceID || cellID_ != cellID)
 		onChangedSpaceOrCell();
-		spaceID_ = spaceID;
-	}
-
-	if (cellID_ != cellID)
-	{
-		if (!chagnedSpace)
-			onChangedSpaceOrCell();
-
-		cellID_ = cellID;
-	}
+	spaceID_ = spaceID;
+	cellID_ = cellID;
 }
 
 //-------------------------------------------------------------------------------------
@@ -185,7 +176,7 @@ void SpaceViewer::onChangedSpaceOrCell()
 //-------------------------------------------------------------------------------------
 void SpaceViewer::timeout()
 {
-	if (isV2_)
+	if (protocolVersion_)
 	{
 		elapsedMs_ = uint16(elapsedMs_ + 100);
 		if (elapsedMs_ < sampleIntervalMs_)
@@ -223,7 +214,7 @@ void SpaceViewer::sendStream(MemoryStream* s, int type)
 	(*pBundle) << g_componentType;
 	(*pBundle) << g_componentID;
 	(*pBundle) << type;
-	(*pBundle).append(s->data() + s->rpos(), static_cast<int>(s->length()));
+	(*pBundle).append(*s);
 	pChannel->send(pBundle);
 }
 
@@ -233,13 +224,12 @@ void SpaceViewer::initClient()
 	MemoryStream s;
 	Space* space = Spaces::findSpace(spaceID_);
 
-	if (isV2_)
+	if (protocolVersion_)
 	{
 		if (space == NULL || !space->isGood())
 			return;
 
 		const uint32 viewerV2Magic = 0x3253584E;
-		const uint16 viewerV2Version = 3;
 		const uint8 metadataMessage = 2;
 		float minimumX = -50.f;
 		float minimumZ = -50.f;
@@ -248,7 +238,7 @@ void SpaceViewer::initClient()
 		Space::VIEWER_BOUNDS_SOURCE boundsSource = Space::VIEWER_BOUNDS_DEFAULT;
 		space->getViewerBounds(minimumX, minimumZ, maximumX, maximumZ, boundsSource);
 
-		s << viewerV2Magic << viewerV2Version << metadataMessage;
+		s << viewerV2Magic << protocolVersion_ << metadataMessage;
 		s << (uint64)g_componentID << (uint32)space->id();
 		s << space->getGeometryPath() << space->getScriptModuleName();
 		s << (uint32)space->entities().size();
@@ -267,7 +257,7 @@ void SpaceViewer::initClient()
 		s << moduleIter->get()->getName();
 	}
 
-	if (isV2_)
+	if (protocolVersion_)
 	{
 		const uint32 maxViewerSegments = 20000;
 		NavigationHandlePtr pNavHandle = space->pNavHandle();
@@ -307,6 +297,7 @@ void SpaceViewer::updateClient()
 	const int MAX_UPDATE_COUNT = 100;
 	const uint32 MAX_UPDATE_BYTES = 64 * 1024;
 	int updateCount = 0;
+	const bool includeGhosts = protocolVersion_ >= GHOST_PROTOCOL_VERSION;
 
 	// 获取本次与上次结果的差值，将差值放入stream中更新到客户端
 	// 差值包括新增的实体，以及已经有的实体的位置变化
@@ -354,10 +345,10 @@ void SpaceViewer::updateClient()
 			{
 				Entity* pEntity = iter->second;
 
-				// 有新增的实体或者已经观察到的实体，检查位置变化
-				// 如果没有变化则pass
+				// 交接可在原地改变角色或 Real 路由，不能只比较位置和朝向。
 				if ((viewEntity.position - pEntity->position()).length() <= 0.0004f &&
-					(viewEntity.direction.dir - pEntity->direction().dir).length() <= 0.0004f)
+					(viewEntity.direction.dir - pEntity->direction().dir).length() <= 0.0004f &&
+					(!includeGhosts || viewEntity.realCellappID == pEntity->realCell()))
 				{
 					++viewerIter;
 					continue;
@@ -366,6 +357,7 @@ void SpaceViewer::updateClient()
 				viewEntity.entityID = pEntity->id();
 				viewEntity.position = pEntity->position();
 				viewEntity.direction = pEntity->direction();
+				viewEntity.realCellappID = pEntity->realCell();
 				++viewEntity.updateVersion;
 
 				deltas << viewEntity.entityID;
@@ -373,6 +365,8 @@ void SpaceViewer::updateClient()
 				deltas << pEntity->pScriptModule()->getUType();
 				deltas << viewEntity.position.x << viewEntity.position.y << viewEntity.position.z;
 				deltas << viewEntity.direction.roll() << viewEntity.direction.pitch() << viewEntity.direction.yaw();
+				if (includeGhosts)
+					deltas << viewEntity.realCellappID;
 
 				++updateCount;
 				++viewerIter;
@@ -401,6 +395,7 @@ void SpaceViewer::updateClient()
 			viewEntity.entityID = pEntity->id();
 			viewEntity.position = pEntity->position();
 			viewEntity.direction = pEntity->direction();
+			viewEntity.realCellappID = pEntity->realCell();
 			viewEntity.updateVersion = lastUpdateVersion_ + 1;
 
 			++updateCount;
@@ -410,15 +405,16 @@ void SpaceViewer::updateClient()
 			deltas << pEntity->pScriptModule()->getUType();
 			deltas << viewEntity.position.x << viewEntity.position.y << viewEntity.position.z;
 			deltas << viewEntity.direction.roll() << viewEntity.direction.pitch() << viewEntity.direction.yaw();
+			if (includeGhosts)
+				deltas << viewEntity.realCellappID;
 		}
 	}
 
 	MemoryStream output;
 	const bool snapshotComplete = updateCount < MAX_UPDATE_COUNT && deltas.length() < MAX_UPDATE_BYTES;
-	if (isV2_)
+	if (protocolVersion_)
 	{
 		const uint32 viewerV2Magic = 0x3253584E;
-		const uint16 viewerV2Version = 3;
 		const uint8 snapshotMessage = 3;
 		uint8 flags = 0;
 		if (lastUpdateVersion_ == 0)
@@ -426,16 +422,14 @@ void SpaceViewer::updateClient()
 		if (snapshotComplete)
 			flags |= 0x02;
 
-		output << viewerV2Magic << viewerV2Version << snapshotMessage;
+		output << viewerV2Magic << protocolVersion_ << snapshotMessage;
 		output << snapshotId_ << ++sequence_ << flags;
 		output << (int64)(std::time(NULL) * 1000LL);
 		output << (uint32)spaceID_ << (uint32)spaceEntities.size() << (uint32)updateCount;
-		output.append(deltas.data() + deltas.rpos(), deltas.length());
 	}
-	else
-	{
-		output.append(deltas.data() + deltas.rpos(), deltas.length());
-	}
+
+	// 没有实体变化时仍需发送采样状态；流重载会跳过空载荷，不访问空缓冲区。
+	output.append(deltas);
 
 	lastUpdateCount_ = (uint32)updateCount;
 	lastPayloadBytes_ = (uint32)output.length();
