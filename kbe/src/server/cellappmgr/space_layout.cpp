@@ -248,7 +248,7 @@ void Cellappmgr::manageSpaceLayout(Network::Channel* channel, MemoryStream& stre
 }
 
 const char* Cellappmgr::requestSpaceSplit(SPACE_ID spaceID, SpaceLayout::Transaction& transaction,
-	uint64 version, uint64 boundaryRevision, CELL_ID cell, uint8 axis, float position)
+	uint64 version, uint64 boundaryRevision, CELL_ID cell, uint8 axis, float position, float maximumTargetLoad)
 {
 	using namespace SpaceLayout;
 	if (isShuttingdown() || !g_kbeSrvConfig.getCellAppMgr().cellappmgr_space_partitioning_auto_handoff ||
@@ -264,7 +264,7 @@ const char* Cellappmgr::requestSpaceSplit(SPACE_ID spaceID, SpaceLayout::Transac
 	const auto participants = transaction.layout.participants();
 	if (!std::all_of(participants.begin(), participants.end(), [&](COMPONENT_ID cid) { return componentReady(cid); }))
 		return "a participating CellApp is unavailable";
-	const auto target = findFreeCellapp(spaceID, &transaction);
+	const auto target = findFreeCellapp(spaceID, &transaction, maximumTargetLoad);
 	const auto* channel = Components::getSingleton().findComponentChannel(CELLAPP_TYPE, target);
 	if (!channel || channel->isDestroyed() || channel->condemn() != 0)
 		return "no ready CellApp is available for this Space";
@@ -714,16 +714,26 @@ void Cellappmgr::onSpaceLayoutRequest(Network::Channel* channel, MemoryStream& s
 		}
 		return;
 	}
-	if (packet.operation == REQUEST)
+	if (packet.operation == BALANCE_PLAN)
 	{
+		handleSpaceBalancePlan(packet, *channel);
+		return;
+	}
+	if (packet.operation == REQUEST || packet.operation == BALANCE_ENROLL)
+	{
+		const bool automatic = packet.operation == BALANCE_ENROLL;
+		const bool matchesProbe = automatic && matchesSpaceBalanceProbe(packet, *channel);
+		if (matchesProbe)
+			balanceProbe_.reset();
 		std::string error;
 		Space* original = sourceApp->second.spaces().getSpace(packet.spaceID);
-		if (packet.layout.owner != packet.sender || original == NULL ||
+		if (automatic && (!matchesProbe || sourceApp->second.balanceSpace() != packet.spaceID ||
+			!SpaceBalance::canStartEnrollment(found == spaceLayouts_.end() ? nullptr : &found->second, packet.sender)))
+			error = "automatic layout request no longer matches the manager probe";
+		else if (packet.layout.owner != packet.sender || original == NULL ||
 			original->getScriptModuleName() != packet.resources.scriptModule)
 			error = "request must originate from the existing Space owner";
-		else if (found != spaceLayouts_.end() &&
-			(found->second.state != FAILED || found->second.suspended ||
-			 packet.version <= found->second.version))
+		else if (found != spaceLayouts_.end() && !found->second.canRestart(packet.version))
 			error = "Space already has a layout or this request is outdated";
 		else
 		{
@@ -755,6 +765,7 @@ void Cellappmgr::onSpaceLayoutRequest(Network::Channel* channel, MemoryStream& s
 		transaction.layout = std::move(packet.layout);
 		transaction.resources = std::move(packet.resources);
 		transaction.version = packet.version;
+		transaction.autoBalance = automatic;
 		transaction.started = timestamp();
 		spaceLayouts_[packet.spaceID] = std::move(transaction);
 		broadcastSpaceLayout(packet.spaceID, spaceLayouts_[packet.spaceID], PREPARE);

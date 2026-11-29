@@ -3,6 +3,7 @@
 #include "../baseapp/baseapp_interface.h"
 #include "../cellappmgr/cellappmgr_interface.h"
 #include "server/component_routing_guard.h"
+#include "server/space_balance.h"
 
 #include <algorithm>
 #include <cstring>
@@ -63,6 +64,98 @@ SpaceLayout::Packet spacePacket(const Space& space, SpaceLayout::Operation opera
 	return packet;
 }
 
+bool holdsRealSpaceOwner(const Space& space)
+{
+	return std::any_of(space.entities().begin(), space.entities().end(), [](const EntityPtr& entity)
+	{
+		return entity && entity->isReal() && entity->isSpace();
+	});
+}
+
+enum class InitialLayoutResult { Submitted, InvalidResources, Unavailable };
+
+InitialLayoutResult submitInitialLayout(Cellapp& app, Space& space, SpaceLayout::Packet& packet,
+	Network::Channel* manager, std::string& error)
+{
+	packet.resources = space.layoutResources();
+	if (packet.resources.validate())
+	{
+		MemoryStream encoded;
+		packet.write(encoded);
+		SpaceLayout::Packet checked;
+		if (checked.read(encoded))
+		{
+			// 先在属主锁定配置快照，再请求管理器登记，避免途中修改 SpaceData 导致旧值回写。
+			if (!space.prepareLayout(packet, false, error))
+				return InitialLayoutResult::Unavailable;
+			if (app.sendSpaceLayout(packet, manager))
+				return InitialLayoutResult::Submitted;
+			error = "Manager connection is unavailable.";
+			space.abortLayout(error);
+			return InitialLayoutResult::Unavailable;
+		}
+	}
+	error = "Space resources exceed the supported count or byte limits.";
+	return InitialLayoutResult::InvalidResources;
+}
+
+void answerSpaceBalanceProbe(Cellapp& app, Space* space, const SpaceLayout::Packet& probe, Network::Channel* manager)
+{
+	using namespace SpaceLayout;
+	if (!space || !app.autoCellHandoffEnabled() || app.isShuttingdown() ||
+		!space->canAcceptNewEntities() || space->isGeometryLoading())
+		return;
+	if (probe.version ?
+		(!space->hasManagedCell() || space->layoutState() != ACTIVE ||
+		 space->layoutVersion() != probe.version || space->boundaryRevision() != probe.revision) :
+		(space->hasManagedCell() || space->layoutVersion() == std::numeric_limits<uint64>::max()))
+		return;
+
+	std::vector<float> x, z;
+	const auto& entities = space->entities();
+	const auto bounds = probe.version ? space->localCellBounds() : Bounds{};
+	const size_t stride = std::max(size_t(1), (entities.size() + SpaceBalance::MAX_SAMPLES - 1) / SpaceBalance::MAX_SAMPLES);
+	x.reserve(std::min(entities.size(), SpaceBalance::MAX_SAMPLES));
+	z.reserve(x.capacity());
+	for (size_t i = 0; i < entities.size(); i += stride)
+	{
+		const auto& entity = entities[i];
+		if (!entity || !entity->isReal() || entity->isSpace())
+			continue;
+		const auto& pos = entity->position();
+		if (!std::isfinite(pos.x) || !std::isfinite(pos.z) || bounds.crossedBy(pos.x, pos.z, 0.f))
+			continue;
+		x.push_back(pos.x);
+		z.push_back(pos.z);
+	}
+	const auto cut = SpaceBalance::chooseCut(x, z, bounds, app.cellHandoffMargin());
+	if (cut.axis == LEAF)
+		return;
+
+	Packet reply = probe;
+	reply.sender = app.componentID();
+	if (probe.version)
+	{
+		reply.operation = BALANCE_PLAN;
+		reply.balanceAxis = cut.axis;
+		reply.boundaryPosition = cut.position;
+		app.sendSpaceLayout(reply, manager);
+		return;
+	}
+	if (!holdsRealSpaceOwner(*space))
+		return;
+	// 首次纳管时整图仍归原 Cell。等它生效后重新采样，再用运行中的切分事务迁移实体。
+	reply.operation = BALANCE_ENROLL;
+	reply.version = space->layoutVersion() + 1;
+	reply.revision = 1;
+	reply.layout.owner = app.componentID();
+	reply.layout.nodes.push_back(Node{LEAF, 0.f, 1, app.componentID()});
+	if (!reply.layout.validate())
+		return;
+	std::string error;
+	submitInitialLayout(app, *space, reply, manager, error);
+}
+
 }
 
 void Space::pCell(Cell* cell)
@@ -117,15 +210,19 @@ bool Space::prepareLayout(const SpaceLayout::Packet& packet, bool replica, std::
 		layoutPrepareReceived_ = managedPrepare;
 		return true;
 	}
-	for (const EntityPtr& entity : entities_)
+	// 自动纳管的根节点覆盖整图，与当前位置无关，不在过载 Tick 重扫所有实体。
+	if (packet.operation != BALANCE_ENROLL)
 	{
-		if (!entity->isReal())
-			continue;
-		const Node* target = packet.layout.cellAt(entity->position().x, entity->position().z);
-		if (target == NULL || target->cellappID != g_componentID)
+		for (const EntityPtr& entity : entities_)
 		{
-			error = "existing Real entities must stay in their current Cell during fixed layout creation";
-			return false;
+			if (!entity->isReal())
+				continue;
+			const Node* target = packet.layout.cellAt(entity->position().x, entity->position().z);
+			if (target == NULL || target->cellappID != g_componentID)
+			{
+				error = "existing Real entities must stay in their current Cell during fixed layout creation";
+				return false;
+			}
 		}
 	}
 	layout_ = packet.layout;
@@ -876,7 +973,8 @@ bool Cellapp::sendSpaceLayout(const SpaceLayout::Packet& packet, Network::Channe
 		channel == NULL || channel->isDestroyed() || channel->condemn() != 0)
 		return false;
 	MemoryStream stream;
-	if ((packet.operation == SpaceLayout::REQUEST || packet.operation == SpaceLayout::RESOURCES) &&
+	if ((packet.operation == SpaceLayout::REQUEST || packet.operation == SpaceLayout::BALANCE_ENROLL ||
+		packet.operation == SpaceLayout::RESOURCES) &&
 		!packet.resources.validate())
 		return false;
 	packet.write(stream);
@@ -957,6 +1055,11 @@ void Cellapp::onSpaceLayout(Network::Channel* channel, MemoryStream& stream)
 	if (!parsed || packet.sender != sender)
 		return;
 	Space* space = Spaces::findSpace(packet.spaceID);
+	if (packet.operation == BALANCE_PROBE)
+	{
+		answerSpaceBalanceProbe(*this, space, packet, channel);
+		return;
+	}
 	if (packet.operation == MERGE_PREPARE || packet.operation == MERGE_DRAIN ||
 		packet.operation == MERGE_CHECK || packet.operation == MERGE_APPLY || packet.operation == MERGE_CANCEL ||
 		packet.operation == MERGE_RESUME)
@@ -1440,11 +1543,7 @@ PyObject* Cellapp::__py_setSpaceLayout(PyObject*, PyObject* args)
 		PyErr_SetString(PyExc_RuntimeError, "Space is missing, busy, or already has a fixed layout.");
 		return NULL;
 	}
-	bool hasOwner = false;
-	for (const EntityPtr& entity : space->entities())
-		if (entity->isReal() && entity->isSpace())
-			hasOwner = true;
-	if (!hasOwner)
+	if (!holdsRealSpaceOwner(*space))
 	{
 		PyErr_SetString(PyExc_RuntimeError, "The local CellApp must hold the Real Space owner.");
 		return NULL;
@@ -1464,30 +1563,11 @@ PyObject* Cellapp::__py_setSpaceLayout(PyObject*, PyObject* args)
 		PyErr_SetString(PyExc_ValueError, "Invalid BSP, duplicate CellApp IDs, missing owner, or non-finite boundary.");
 		return NULL;
 	}
-	packet.resources = space->layoutResources();
-	if (!packet.resources.validate())
-	{
-		PyErr_SetString(PyExc_ValueError, "Space resources exceed the supported count or byte limits.");
-		return NULL;
-	}
-	MemoryStream encoded;
-	packet.write(encoded);
-	Packet checked;
-	if (!checked.read(encoded))
-	{
-		PyErr_SetString(PyExc_ValueError, "Space resources exceed the supported count or byte limits.");
-		return NULL;
-	}
 	std::string error;
-	if (!space->prepareLayout(packet, false, error))
+	const auto result = submitInitialLayout(app, *space, packet, Components::getSingleton().getCellappmgrChannel(), error);
+	if (result != InitialLayoutResult::Submitted)
 	{
-		PyErr_SetString(PyExc_RuntimeError, error.c_str());
-		return NULL;
-	}
-	if (!app.sendSpaceLayout(packet))
-	{
-		space->abortLayout("manager connection is unavailable");
-		PyErr_SetString(PyExc_RuntimeError, "Manager connection is unavailable.");
+		PyErr_SetString(result == InitialLayoutResult::InvalidResources ? PyExc_ValueError : PyExc_RuntimeError, error.c_str());
 		return NULL;
 	}
 	return PyLong_FromUnsignedLongLong(packet.version);

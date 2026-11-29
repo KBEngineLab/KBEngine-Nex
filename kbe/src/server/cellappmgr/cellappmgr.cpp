@@ -260,6 +260,8 @@ bool Cellappmgr::initializeWatcher()
 	WATCH_OBJECT("spacePartitioning/enabled", this, &Cellappmgr::spacePartitioningEnabled);
 	WATCH_OBJECT("spacePartitioning/confirmedApps", this, &Cellappmgr::spacePartitioningConfirmedApps);
 	WATCH_OBJECT("spacePartitioning/managedSpaces", this, &Cellappmgr::managedSpaceCount);
+	WATCH_OBJECT("spacePartitioning/dynamicEnabled", this, &Cellappmgr::spaceBalanceEnabled);
+	WATCH_OBJECT("spacePartitioning/automaticSplitRequests", this, &Cellappmgr::automaticSplitRequests);
 	WATCH_OBJECT("cellRecovery/waitingForExit", this, &Cellappmgr::lostPartitionCellsWaiting);
 	WATCH_OBJECT("cellRecovery/confirmedExits", this, &Cellappmgr::lostPartitionCellsExited);
 	WATCH_OBJECT("cellRecovery/preparedReplacements", this, &Cellappmgr::preparedCellReplacements);
@@ -368,6 +370,8 @@ void Cellappmgr::handleGameTick()
 	threadPool_.onMainThreadTick();
 	networkInterface().processChannels(&CellappmgrInterface::messageHandlers);
 	updateSpaceLayouts();
+	if (spaceBalanceEnabled())
+		updateSpaceBalance();
 }
 
 //-------------------------------------------------------------------------------------
@@ -379,6 +383,11 @@ bool Cellappmgr::initializeBegin()
 		g_serverConfig.getCellApp().use_coordinate_system,
 		g_serverConfig.getCellApp().coordinateSystem_hasY);
 	const bool automatic = spacePartitioningEnabled() && config.cellappmgr_space_partitioning_auto_handoff;
+	if (spaceBalanceEnabled() && !automatic)
+	{
+		ERROR_MSG("Cellappmgr::initializeBegin: dynamic space partitioning requires enabled and autoHandoff.\n");
+		return false;
+	}
 	if (!SpacePartitioning::validHandoffMargin(automatic,
 		config.cellappmgr_space_partitioning_handoff_margin, g_serverConfig.getCellApp().ghostDistance))
 	{
@@ -456,16 +465,24 @@ void Cellappmgr::forwardMessage(Network::Channel* pChannel, MemoryStream& s)
 }
 
 //-------------------------------------------------------------------------------------
-COMPONENT_ID Cellappmgr::findFreeCellapp(SPACE_ID spaceID, const SpaceLayout::Transaction* replacement)
+COMPONENT_ID Cellappmgr::findFreeCellapp(SPACE_ID spaceID, const SpaceLayout::Transaction* replacement,
+	float maximumLoad, COMPONENT_ID exclude)
 {
+	const bool loadLimited = std::isfinite(maximumLoad);
+	const uint64 now = loadLimited ? timestamp() : 0;
+	const uint64 second = loadLimited ? stampsPerSecond() : 0;
 	const auto eligible = [&](COMPONENT_ID id, Cellapp& app)
 	{
-		if ((app.flags() & APP_FLAGS_NOT_PARTCIPATING_LOAD_BALANCING) || app.isDestroyed() ||
+		if (id == exclude || (app.flags() & APP_FLAGS_NOT_PARTCIPATING_LOAD_BALANCING) || app.isDestroyed() ||
 			!app.spacePartitioningConfirmed() || app.initProgress() <= 1.f)
+			return false;
+		if (loadLimited && (app.assignedSpaces() || !app.balanceLoadFresh(now, second) || app.load() > maximumLoad))
+			return false;
+		if (spaceID && (app.hasAssignedSpace(spaceID) || !componentReady(id)))
 			return false;
 		if (!replacement)
 			return true;
-		if (replacement->layout.cellForApp(id) || app.hasAssignedSpace(spaceID) || !componentReady(id))
+		if (replacement->layout.cellForApp(id))
 			return false;
 		const auto rejected = replacement->rejectedReplacements.find(id);
 		if (rejected == replacement->rejectedReplacements.end())
@@ -978,6 +995,9 @@ void Cellappmgr::updateCellapp(Network::Channel* pChannel, COMPONENT_ID componen
 	cellapp.flags(flags);
 	cellapp.activeWitnesses(activeWitnesses);
 	cellapp.pendingWitnesses(pendingWitnesses);
+	if (spaceBalanceEnabled())
+		cellapp.observeBalanceLoad(timestamp(), stampsPerSecond(),
+			g_serverConfig.getCellAppMgr().cellappmgr_space_balance_load_threshold);
 
 	sourceInfos->appFlags = flags;
 	

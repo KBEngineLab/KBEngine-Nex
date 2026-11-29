@@ -1,4 +1,5 @@
 #include "server/space_layout.h"
+#include "server/space_balance.h"
 #include "server/cell_handoff.h"
 #include "server/cell_recovery.h"
 #include "server/cell_backup.h"
@@ -18,10 +19,125 @@ bool check(bool condition, const char* name)
 }
 }
 
+static bool checkAutomaticEnrollmentRetry()
+{
+	using namespace KBEngine;
+	using namespace KBEngine::SpaceLayout;
+	constexpr COMPONENT_ID owner = 8001, peer = 8002;
+	constexpr uint64 firstVersion = 1, retryVersion = firstVersion + 1;
+
+	Transaction enrollment;
+	enrollment.autoBalance = true;
+	enrollment.layout.owner = owner;
+	enrollment.layout.nodes = {{LEAF, 0.f, 1, owner}};
+	enrollment.version = firstVersion;
+	if (!check(SpaceBalance::canStartEnrollment(nullptr, owner), "automatic_enrollment_first_probe") ||
+		!check(!SpaceBalance::canStartEnrollment(&enrollment, owner), "automatic_enrollment_pending"))
+		return false;
+
+	// 首次 PREPARE 被拒绝后管理器保留旧记录，但同一个 Space 必须仍能重新纳管。
+	enrollment.advance(FAILED, 2);
+	if (!check(SpaceBalance::canStartEnrollment(&enrollment, owner), "automatic_enrollment_failed_retry") ||
+		!check(!SpaceBalance::canStartEnrollment(&enrollment, peer), "automatic_enrollment_different_owner") ||
+		!check(!enrollment.canRestart(firstVersion) && enrollment.canRestart(retryVersion),
+			"automatic_enrollment_requires_newer_version") ||
+		!check(!SpaceBalance::canSplitAutomatically(enrollment, owner, 2),
+			"automatic_enrollment_cannot_split_failed_layout"))
+		return false;
+
+	for (bool Transaction::* flag : {&Transaction::activated, &Transaction::suspended, &Transaction::shutdownRequested})
+	{
+		enrollment.*flag = true;
+		if (!check(!SpaceBalance::canStartEnrollment(&enrollment, owner), "automatic_enrollment_cannot_replace"))
+			return false;
+		enrollment.*flag = false;
+	}
+	enrollment.autoBalance = false;
+	if (!check(!SpaceBalance::canStartEnrollment(&enrollment, owner), "automatic_enrollment_keeps_manual_layout"))
+		return false;
+	enrollment.autoBalance = true;
+	enrollment.version = std::numeric_limits<uint64>::max();
+	if (!check(!SpaceBalance::canStartEnrollment(&enrollment, owner), "automatic_enrollment_version_exhausted"))
+		return false;
+	enrollment.version = firstVersion;
+
+	Transaction retry;
+	retry.autoBalance = true;
+	retry.layout = enrollment.layout;
+	retry.version = retryVersion;
+	if (!check(!retry.confirm(owner, firstVersion, PREPARING), "automatic_enrollment_ignores_stale_confirmation") ||
+		!check(retry.confirm(owner, retryVersion, PREPARING), "automatic_enrollment_retry_prepared"))
+		return false;
+	retry.advance(COMMITTING, 3);
+	if (!check(retry.confirm(owner, retryVersion, COMMITTING), "automatic_enrollment_retry_committed"))
+		return false;
+	retry.advance(ACTIVE, 4);
+	retry.activated = true;
+	Layout expanded = retry.layout;
+	return check(!SpaceBalance::canStartEnrollment(&retry, owner) &&
+		SpaceBalance::canSplitAutomatically(retry, owner, 4) &&
+		expanded.splitCell(1, X, 0.f, peer) && expanded.cellForApp(peer),
+		"automatic_enrollment_retry_can_expand");
+}
+
 int main()
 {
 	using namespace KBEngine;
 	using namespace KBEngine::SpaceLayout;
+	if (!checkAutomaticEnrollmentRetry())
+		return 1;
+
+	SpaceBalance::LoadWindow pressure;
+	pressure.observe(10, 1, 0.9f, 0.65f);
+	pressure.observe(13, 1, 0.9f, 0.65f);
+	if (!check(!pressure.sustained(15, 1), "automatic_split_ignores_short_pressure") ||
+		!check(pressure.sustained(16, 1), "automatic_split_sustained_pressure") ||
+		!check(!pressure.sustained(19, 1), "automatic_split_stale_pressure"))
+		return 1;
+	pressure.observe(17, 1, 0.5f, 0.65f);
+	pressure.observe(18, 1, 0.9f, 0.65f);
+	if (!check(!pressure.sustained(20, 1), "automatic_split_pressure_hysteresis"))
+		return 1;
+	std::vector<float> xs(10, 0.f), zs{-30.f, -30.f, -30.f, 30.f, 30.f, 30.f, 30.f, 30.f, 30.f, 30.f};
+	const auto cut = SpaceBalance::chooseCut(xs, zs, Bounds{}, 2.f);
+	Bounds narrow;
+	narrow.minZ = 1.f;
+	if (!check(cut.axis == Z && cut.position == 0.f && cut.useful == 3, "automatic_split_balanced_cut") ||
+		!check(SpaceBalance::chooseCut(xs, zs, Bounds{}, 31.f).axis == LEAF, "automatic_split_no_gain_in_margin") ||
+		!check(SpaceBalance::chooseCut(xs, zs, narrow, 2.f).axis == LEAF, "automatic_split_rejects_cut_outside_cell"))
+		return 1;
+
+	Packet balance;
+	balance.sender = 8001;
+	balance.spaceID = 7;
+	balance.balanceProbe = 10;
+	auto readBalance = [&](Operation op, bool valid)
+	{
+		balance.operation = op;
+		MemoryStream stream;
+		balance.write(stream);
+		Packet decoded;
+		return decoded.read(stream) == valid && (!valid || (decoded.operation == op &&
+			decoded.balanceProbe == balance.balanceProbe && decoded.version == balance.version &&
+			decoded.revision == balance.revision));
+	};
+	if (!check(readBalance(BALANCE_PROBE, true), "automatic_split_unmanaged_probe") ||
+		!check(readBalance(BALANCE_PLAN, false), "automatic_split_plan_requires_version"))
+		return 1;
+	balance.version = 1;
+	balance.revision = 1;
+	balance.balanceAxis = Z;
+	balance.boundaryPosition = cut.position;
+	balance.layout.owner = 8001;
+	balance.layout.nodes = {{LEAF, 0.f, 1, 8001}};
+	balance.resources.scriptModule = "Space";
+	if (!check(readBalance(BALANCE_PLAN, true), "automatic_split_versioned_plan") ||
+		!check(readBalance(BALANCE_ENROLL, true), "automatic_split_single_cell_enrollment"))
+		return 1;
+	balance.layout.nodes.front().cellID = 2;
+	if (!check(readBalance(BALANCE_ENROLL, false), "automatic_split_enrollment_requires_initial_cell"))
+		return 1;
+
 	Layout layout;
 	layout.owner = 8001;
 	layout.nodes = {

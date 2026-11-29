@@ -38,6 +38,10 @@ public:
 		return spaces_.size();
 	}
 
+	SPACE_ID onlySpaceId() const {
+		return spaces_.size() == 1 ? spaces_.begin()->first : 0;
+	}
+
 	void updateSpaceData(SPACE_ID spaceID, const std::string& scriptModuleName, const std::string& geomappingPath, bool deleted);
 
 	Space* getSpace(SPACE_ID id) {

@@ -76,7 +76,8 @@ public:
 	void finalise();
 
 	/** 找出一个最空闲的cellapp */
-	COMPONENT_ID findFreeCellapp(SPACE_ID spaceID = 0, const SpaceLayout::Transaction* replacement = nullptr);
+	COMPONENT_ID findFreeCellapp(SPACE_ID spaceID = 0, const SpaceLayout::Transaction* replacement = nullptr,
+		float maximumLoad = std::numeric_limits<float>::infinity(), COMPONENT_ID exclude = 0);
 	void updateBestCellapp();
 
 	/** 网络接口
@@ -118,6 +119,8 @@ public:
 	void manageSpaceLayout(Network::Channel* channel, MemoryStream& stream);
 	void reqCellRecoveryScope(Network::Channel* channel, MemoryStream& stream);
 	uint64 managedSpaceCount() const { return spaceLayouts_.size(); }
+	bool spaceBalanceEnabled() const;
+	uint64 automaticSplitRequests() const { return automaticSplitRequests_; }
 
 	Cellapp& getCellapp(COMPONENT_ID cid);
 	std::map< COMPONENT_ID, Cellapp >& cellapps();
@@ -176,7 +179,8 @@ protected:
 	void reportBoundaryMove(SPACE_ID spaceID, COMPONENT_ID owner, uint64 version, uint64 revision, const char* error);
 	void finishBoundaryMove(SPACE_ID spaceID, SpaceLayout::Transaction& transaction, const char* error);
 	const char* requestSpaceSplit(SPACE_ID spaceID, SpaceLayout::Transaction& transaction,
-		uint64 version, uint64 boundaryRevision, CELL_ID cell, uint8 axis, float position);
+		uint64 version, uint64 boundaryRevision, CELL_ID cell, uint8 axis, float position,
+		float maximumTargetLoad = std::numeric_limits<float>::infinity());
 	void handleSpaceSplitAck(const SpaceLayout::Packet& packet, SpaceLayout::Transaction& transaction,
 		Network::Channel* channel);
 	void stopSpaceSplit(SPACE_ID spaceID, SpaceLayout::Transaction& transaction, const char* reason);
@@ -187,6 +191,9 @@ protected:
 	void stopSpaceMerge(SPACE_ID spaceID, SpaceLayout::Transaction& transaction, const char* reason);
 	void finishSpaceMerge(SPACE_ID spaceID, SpaceLayout::Transaction& transaction);
 	void updateSpaceLayouts();
+	void updateSpaceBalance();
+	bool matchesSpaceBalanceProbe(const SpaceLayout::Packet& packet, const Network::Channel& channel) const;
+	void handleSpaceBalancePlan(const SpaceLayout::Packet& packet, const Network::Channel& channel);
 	bool updateCellReplacement(SPACE_ID spaceID, SpaceLayout::Transaction& transaction, uint64 now);
 	void checkCellReplacement(SPACE_ID spaceID, SpaceLayout::Transaction& transaction, uint64 now);
 	void cancelCellReplacement(SPACE_ID spaceID, SpaceLayout::Transaction& transaction, const char* reason);
@@ -240,6 +247,17 @@ protected:
 	std::map<std::pair<COMPONENT_ID, uint64>, std::unique_ptr<CellRecovery::ProcessWatch>> disconnectedCellProcesses_;
 	uint64 nextSpaceLayoutCheck_ = 0;
 	SPACE_ID lastReplacementSpaceChecked_ = 0;
+	struct BalanceProbe
+	{
+		SPACE_ID space;
+		COMPONENT_ID source;
+		uint64 session, id, version, revision, expires;
+	};
+	std::optional<BalanceProbe> balanceProbe_;
+	uint64 balanceProbeId_ = 0;
+	uint64 nextBalanceCheck_ = 0;
+	uint64 automaticSplitRequests_ = 0;
+	COMPONENT_ID lastBalanceSource_ = 0;
 
 	// 通过工具查看space
 	SpaceViewers						spaceViewers_;

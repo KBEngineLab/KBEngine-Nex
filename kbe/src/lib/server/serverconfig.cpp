@@ -1702,6 +1702,36 @@ bool ServerConfig::loadConfig(std::string fileName)
 				}
 				_cellAppMgrInfo.cellappmgr_space_partitioning_handoff_margin = margin;
 			}
+			TiXmlNode* dynamicNode = xml->enterNode(node, "dynamic");
+			if (dynamicNode != NULL)
+			{
+				if (TiXmlNode* enabled = xml->enterNode(dynamicNode, "enabled"))
+				{
+					const std::string value = strutil::toLower(strutil::kbe_trim(xml->getValStr(enabled)));
+					if (value != "true" && value != "false")
+					{
+						ERROR_MSG(fmt::format("ServerConfig::loadConfig: invalid spacePartitioning/dynamic/enabled in {}.\n", fileName));
+						return false;
+					}
+					_cellAppMgrInfo.cellappmgr_space_balance_enabled = value == "true";
+				}
+				if (TiXmlNode* threshold = xml->enterNode(dynamicNode, "loadThreshold"))
+				{
+					const std::string value = strutil::kbe_trim(xml->getValStr(threshold));
+					const char* start = value.c_str();
+					char* end = nullptr;
+					errno = 0;
+					const float load = std::strtof(start, &end);
+					if (end == start || *end != '\0' || errno == ERANGE || !std::isfinite(load) ||
+						load <= 0.f || load > 1.f)
+					{
+						ERROR_MSG(fmt::format("ServerConfig::loadConfig: spacePartitioning/dynamic/loadThreshold must be in (0, 1], file={}.\n",
+							fileName));
+						return false;
+					}
+					_cellAppMgrInfo.cellappmgr_space_balance_load_threshold = load;
+				}
+			}
 		}
 	}
 	

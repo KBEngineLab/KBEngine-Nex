@@ -32,7 +32,8 @@ enum Operation : uint8
 	SPLIT_PREPARE, SPLIT_STAGE, SPLIT_READY, SPLIT_APPLY, SPLIT_APPLIED, SPLIT_COMPLETE, SPLIT_CANCEL, SPLIT_DRAINED,
 	SPLIT_DISCARDED, SPLIT_CHECK_TARGET,
 	MERGE_PREPARE, MERGE_READY, MERGE_DRAIN, MERGE_DRAINED, MERGE_CHECK,
-	MERGE_APPLY, MERGE_APPLIED, MERGE_REMOVED, MERGE_CANCEL, MERGE_BLOCKED, MERGE_CANCELLED, MERGE_RESUME
+	MERGE_APPLY, MERGE_APPLIED, MERGE_REMOVED, MERGE_CANCEL, MERGE_BLOCKED, MERGE_CANCELLED, MERGE_RESUME,
+	BALANCE_PROBE, BALANCE_ENROLL, BALANCE_PLAN
 };
 
 inline const char* stateName(State state)
@@ -440,6 +441,8 @@ struct Packet
 	uint64 revision = 0;
 	uint16 boundaryIndex = 0;
 	float boundaryPosition = 0.f;
+	uint64 balanceProbe = 0;
+	uint8 balanceAxis = LEAF;
 	uint64 splitAttempt = 0;
 	COMPONENT_ID splitSource = 0;
 	COMPONENT_ID splitTarget = 0;
@@ -464,12 +467,19 @@ struct Packet
 		case REPLACEMENT_CHECK: case REPLACEMENT_CHECKED: case REPLACEMENT_COMMIT:
 			stream << replacedCellApp << replacedLayoutVersion << replacementCellApp;
 			break;
-		case REPLACEMENT_PREPARE:
-			stream << replacedCellApp << replacedLayoutVersion;
-			[[fallthrough]];
-		case REQUEST: case PREPARE:
+		case REPLACEMENT_PREPARE: case BALANCE_ENROLL: case REQUEST: case PREPARE:
+			if (operation == REPLACEMENT_PREPARE)
+				stream << replacedCellApp << replacedLayoutVersion;
+			else if (operation == BALANCE_ENROLL)
+				stream << balanceProbe;
 			layout.write(stream);
 			resources.write(stream);
+			break;
+		case BALANCE_PROBE:
+			stream << balanceProbe;
+			break;
+		case BALANCE_PLAN:
+			stream << balanceProbe << balanceAxis << boundaryPosition;
 			break;
 		case SPLIT_PREPARE: case SPLIT_STAGE:
 			stream << splitAttempt << splitSource << splitTarget;
@@ -545,7 +555,8 @@ struct Packet
 			return false;
 		BoundedStreamReader reader(stream);
 		if (!reader.read(sender) || sender == 0 || !reader.read(operation) ||
-			!reader.read(spaceID) || spaceID == 0 || !reader.read(version) || version == 0 ||
+			!reader.read(spaceID) || spaceID == 0 || !reader.read(version) ||
+			(version == 0 && operation != BALANCE_PROBE) ||
 			!reader.read(revision))
 			return false;
 		uint8 accepted = 0;
@@ -557,15 +568,28 @@ struct Packet
 				!reader.read(replacementCellApp) || !replacementCellApp || replacementCellApp == replacedCellApp)
 				return false;
 			break;
-		case REPLACEMENT_PREPARE:
-			if (!reader.read(replacedCellApp) || !replacedCellApp ||
-				!reader.read(replacedLayoutVersion) || !replacedLayoutVersion || replacedLayoutVersion >= version)
+		case REPLACEMENT_PREPARE: case BALANCE_ENROLL: case REQUEST: case PREPARE:
+			if (operation == REPLACEMENT_PREPARE && (!reader.read(replacedCellApp) || !replacedCellApp ||
+				!reader.read(replacedLayoutVersion) || !replacedLayoutVersion || replacedLayoutVersion >= version))
 				return false;
-			[[fallthrough]];
-		case REQUEST: case PREPARE:
+			if (operation == BALANCE_ENROLL && (revision != 1 || !reader.read(balanceProbe) || !balanceProbe))
+				return false;
 			if (!layout.read(reader) || !resources.read(reader))
 				return false;
 			if (operation == REPLACEMENT_PREPARE && layout.cellForApp(replacedCellApp))
+				return false;
+			if (operation == BALANCE_ENROLL &&
+				(layout.owner != sender || layout.nodes.size() != 1 || layout.nodes.front().cellID != 1))
+				return false;
+			break;
+		case BALANCE_PROBE:
+			if ((!version && revision) || !reader.read(balanceProbe) || !balanceProbe)
+				return false;
+			break;
+		case BALANCE_PLAN:
+			if (!reader.read(balanceProbe) || !balanceProbe || !reader.read(balanceAxis) ||
+				(balanceAxis != X && balanceAxis != Z) || !reader.read(boundaryPosition) ||
+				!std::isfinite(boundaryPosition))
 				return false;
 			break;
 		case SPLIT_PREPARE: case SPLIT_STAGE:
@@ -755,6 +779,8 @@ struct Transaction
 	bool suspended = false;
 	bool shutdownRequested = false;
 	bool activated = false;
+	bool autoBalance = false;
+	uint64 nextBalanceAt = 0;
 	std::string error;
 	std::set<COMPONENT_ID> acknowledged;
 	std::optional<Replacement> replacement;
@@ -770,6 +796,11 @@ struct Transaction
 	uint64 lastReplacementVersion = 0;
 	uint64 replacementRetryAt = 0;
 	std::map<COMPONENT_ID, uint64> rejectedReplacements;
+
+	bool canRestart(uint64 requestedVersion) const
+	{
+		return state == FAILED && !suspended && requestedVersion > version;
+	}
 
 	bool isSplitMigrating() const
 	{

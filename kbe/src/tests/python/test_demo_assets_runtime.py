@@ -23,6 +23,7 @@ from performance.log_metrics import DEFAULT_PATTERNS
 from performance.run import resolve_management_admin_token, wait_for_cluster_ready_for_login
 from performance.topology import build_local_cluster_components, platform_executable_name
 from runtime_console import RuntimeConsole
+from space_balance_runtime import verify_automatic_split
 from space_boundary_runtime import verify_boundary_move
 from space_partition_load import stop_demo_bot_actions, verify_partition_load
 from space_boundary_compare import verify_boundary_compare
@@ -382,7 +383,7 @@ def verify_demo(entries, run_root, environment, args, output, password):
             )
             require(original_route["connected"] and original_route["dbid"] > 0,
                     "传送前角色缺少客户端连接或有效数据库 ID")
-            if args.boundary_compare_window_ms is None:
+            if args.boundary_compare_window_ms is None and not args.auto_split_space:
                 final, target, route = verify_demo_teleport(
                     consoles[7001], snapshot, initial, source, original_route, avatar_count,
                 )
@@ -390,6 +391,7 @@ def verify_demo(entries, run_root, environment, args, output, password):
                 # 不引入第 97 个客户端，也不提前通过显式传送复用跨 Cell 连接。
                 final, target, route = initial, None, None
             layout_result = None
+            automatic_layout = None
             verify_after_logout = None
             load_result = None
             load_passed = True
@@ -412,6 +414,14 @@ def verify_demo(entries, run_root, environment, args, output, password):
                         cells, consoles[7001], load_bots_consoles, infos, processes, source, players, args, token, output,
                         base_info=infos[7001],
                     )
+            elif args.auto_split_space:
+                owner = next(entity for rows in initial.values() for entity in rows
+                             if entity["type"] == "Space" and entity["real"] and entity["space"] == source["space"])
+                manager = infos[6000]
+                require(manager["pid"] == owned[6000]["process"].pid,
+                        "发现的 CellAppMgr 不属于本次测试")
+                endpoint = f"{manager['host']}:{manager['internal_port']}"
+                automatic_layout = verify_automatic_split(cells, owner, args.repository_root, endpoint, environment)
             elif args.fixed_space_layout:
                 original_space = next(
                     entity for entity in initial[source["cid"]]
@@ -581,6 +591,8 @@ def verify_demo(entries, run_root, environment, args, output, password):
                 )
             if load_result is not None:
                 result["partition_load"] = load_result
+            if automatic_layout is not None:
+                result["automatic_space_layout"] = automatic_layout
             (output / "result.json").write_text(
                 json.dumps(result, indent=2) + "\n", encoding="utf-8"
             )
@@ -624,6 +636,8 @@ def main():
                         help="验证双 Cell 边界移动、静止实体迁移和在途交接")
     parser.add_argument("--split-space", action="store_true",
                         help="验证运维新增 Cell、准备期间的资源更新和实体迁移")
+    parser.add_argument("--auto-split-space", action="store_true",
+                        help="验证单 Cell 高负载时引擎自动纳管、切分并迁移 Real")
     parser.add_argument("--merge-space", action="store_true",
                         help="扩容后验证合并、排空和再次扩容")
     parser.add_argument("--check-adjustment-aoi", action="store_true",
@@ -638,10 +652,15 @@ def main():
                         help="采样后重复跨越四区交汇处的垂直切分线")
     parser.add_argument("--boundary-compare-window-ms", type=int, choices=(0, 1000),
                         help="96 个真实 TCP 客户端、两 Cell 的旁观者位置延迟对照")
-    parser.add_argument("--cellapp-count", type=int, choices=(2, 4), default=2)
+    parser.add_argument("--cellapp-count", type=int, choices=(2, 3, 4), default=2)
     parser.add_argument("--keep-space-layout-on-shutdown", action="store_true",
                         help="保留已启用的区域直接正常关服，检查 Cell 资源不会阻止退出")
     args = parser.parse_args()
+    require(not args.auto_split_space or (
+        args.space_partitioning == "true" and not (
+            args.fixed_space_layout or args.partition_rejection or args.partition_load_bots
+        )
+    ), "自动切分检查要求开启分割，不与固定布局或其他压测同时运行")
     if args.boundary_compare_window_ms is not None:
         require(args.partition_load_bots == 96 and args.cellapp_count == 2 and args.coordinate_y == "false"
                 and args.partition_bot_processes == 1 and args.space_partitioning == "true"
@@ -754,12 +773,18 @@ def main():
             partitioning = ET.SubElement(manager, "spacePartitioning")
         set_xml_value(partitioning, "enabled", args.space_partitioning)
         if (
-            args.handoff_destroy_timer or args.move_space_boundary or args.split_space
+            args.handoff_destroy_timer or args.move_space_boundary or args.split_space or args.auto_split_space
             or (args.fixed_space_layout and args.cellapp_count == 4)
             or (args.partition_load_bots and args.space_partitioning == "true")
         ):
             set_xml_value(partitioning, "autoHandoff", "true")
             set_xml_value(partitioning, "handoffMargin", "2")
+        if args.auto_split_space:
+            dynamic = partitioning.find("dynamic")
+            if dynamic is None:
+                dynamic = ET.SubElement(partitioning, "dynamic")
+            set_xml_value(dynamic, "enabled", "true")
+            set_xml_value(dynamic, "loadThreshold", "0.35")
     password = uuid.uuid4().hex
     # 压测过滤实体创建日志，直接使用本轮配置的 Bots 控制台端口。
     args.bots_console_ports = {}

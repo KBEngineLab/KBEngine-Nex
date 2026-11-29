@@ -26,6 +26,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "common/common.h"
 #include "helper/debug_helper.h"
 #include "helper/watcher.h"
+#include "server/space_balance.h"
 
 #include <set>
 
@@ -64,6 +65,23 @@ public:
 	void reserveSpaceCreation(SPACE_ID spaceID) { pendingSpaceCreations_.insert(spaceID); }
 	void confirmSpaceCreation(SPACE_ID spaceID) { pendingSpaceCreations_.erase(spaceID); }
 	std::size_t assignedSpaces() const { return numSpaces() + pendingSpaceCreations_.size(); }
+	SPACE_ID balanceSpace() const { return pendingSpaceCreations_.empty() ? spaces_.onlySpaceId() : 0; }
+	void observeBalanceLoad(uint64 now, uint64 second, float threshold)
+	{
+		const SPACE_ID space = balanceSpace();
+		if (space != sampledBalanceSpace_)
+		{
+			sampledBalanceSpace_ = space;
+			balanceLoad_.highSince = 0;
+		}
+		balanceLoad_.observe(now, second, load_, threshold);
+	}
+	bool balanceLoadFresh(uint64 now, uint64 second) const { return balanceLoad_.fresh(now, second); }
+	bool hasSustainedSpaceLoad(SPACE_ID space, uint64 now, uint64 second) const
+	{
+		return space && sampledBalanceSpace_ == space && balanceSpace() == space &&
+			balanceLoad_.sustained(now, second);
+	}
 
 	uint32 flags() const { return flags_; }
 	void flags(uint32 v) { flags_ = v; }
@@ -102,6 +120,8 @@ protected:
 	// CellApp 上报确认前保留异步创建请求，防止负载快照覆盖分配器的在途决策。
 	// Retain asynchronous placement reservations until CellApp confirms the Space.
 	std::set<SPACE_ID> pendingSpaceCreations_;
+	SPACE_ID sampledBalanceSpace_ = 0;
+	SpaceBalance::LoadWindow balanceLoad_;
 };
 
 }
