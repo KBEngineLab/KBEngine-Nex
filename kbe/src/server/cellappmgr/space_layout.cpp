@@ -141,6 +141,8 @@ void Cellappmgr::requestBoundaryMove(SpaceLayout::Packet& packet, SpaceLayout::T
 		error = "Space must be active with automatic Cell handoff enabled";
 	else if (transaction->version != packet.version || transaction->boundaryRevision != packet.revision)
 		error = "Space layout version or boundary revision is not current";
+	else if (timestamp() < transaction->recoveryQuietUntil)
+		error = "Space is cooling down after Cell recovery";
 	else if (transaction->boundaryConfirmation)
 		error = "the previous boundary move is still awaiting confirmation";
 	else if (transaction->split || transaction->merge)
@@ -256,6 +258,8 @@ const char* Cellappmgr::requestSpaceSplit(SPACE_ID spaceID, SpaceLayout::Transac
 		return "Space must be active with automatic Cell handoff enabled";
 	if (transaction.version != version || transaction.boundaryRevision != boundaryRevision)
 		return "Space layout changed; run space show again";
+	if (timestamp() < transaction.recoveryQuietUntil)
+		return "Space is cooling down after Cell recovery";
 	if (transaction.boundaryConfirmation || transaction.split || transaction.merge)
 		return "another layout adjustment is in progress";
 	if (boundaryRevision == std::numeric_limits<uint64>::max() ||
@@ -415,6 +419,8 @@ const char* Cellappmgr::requestSpaceMerge(SPACE_ID spaceID, SpaceLayout::Transac
 		return "Space must be active with automatic Cell handoff enabled";
 	if (transaction.version != version || transaction.boundaryRevision != revision)
 		return "Space layout changed; run space show again";
+	if (timestamp() < transaction.recoveryQuietUntil)
+		return "Space is cooling down after Cell recovery";
 	if (transaction.boundaryConfirmation || transaction.split || transaction.isSplitMigrating() || transaction.merge)
 		return "another layout adjustment is in progress";
 	if (revision == std::numeric_limits<uint64>::max() ||
@@ -666,18 +672,24 @@ void Cellappmgr::onSpaceLayoutRequest(Network::Channel* channel, MemoryStream& s
 		return;
 
 	auto found = spaceLayouts_.find(packet.spaceID);
-	if (packet.operation == REPLACEMENT_CHECKED)
+	if (packet.operation == REPLACEMENT_CHECKED || packet.operation == SHRINK_CHECKED)
 	{
 		if (found == spaceLayouts_.end() || source->pChannel != channel)
 			return;
 		auto& transaction = found->second;
 		auto& replacement = transaction.replacement;
 		if (replacement && replacement->stage == Replacement::Checking &&
+			replacement->shrinks() == (packet.operation == SHRINK_CHECKED) &&
 			packet.version == replacement->version && packet.revision == transaction.revision &&
 			packet.replacedLayoutVersion == transaction.version && packet.replacedCellApp == replacement->lost &&
 			packet.replacementCellApp == replacement->target && sender != replacement->lost &&
 			transaction.layout.cellForApp(sender))
+		{
 			replacement->checked.insert(sender);
+			if (replacement->shrinks())
+				replacement->shrinkPeers.insert_or_assign(sender,
+					Replacement::Peer{channel->sessionEpoch(), packet.replacementProcess});
+		}
 		return;
 	}
 	if (found != spaceLayouts_.end() && found->second.replacement &&
@@ -1043,7 +1055,7 @@ bool Cellappmgr::updateCellReplacement(SPACE_ID spaceID, SpaceLayout::Transactio
 		return false;
 
 	auto& components = Components::getSingleton();
-	if (transaction.replacement)
+	if (transaction.replacement && !transaction.replacement->shrinks())
 	{
 		const auto& replacement = *transaction.replacement;
 		const auto* channel = components.findComponentChannel(CELLAPP_TYPE, replacement.target);
@@ -1099,6 +1111,15 @@ bool Cellappmgr::updateCellReplacement(SPACE_ID spaceID, SpaceLayout::Transactio
 	const uint64 previousVersion = std::max(transaction.version, transaction.lastReplacementVersion);
 	if (previousVersion == std::numeric_limits<uint64>::max())
 		return true;
+	if (transaction.layout.nodes.size() > 1)
+	{
+		// 没有已经就绪的原位候选时，直接由存活节点接管，不等待新的资源加载。
+		const uint64 version = previousVersion + 1;
+		transaction.lastReplacementVersion = version;
+		transaction.replacement = Replacement{failed, 0, 0, version, now, Replacement::Checking};
+		checkCellReplacement(spaceID, transaction, now);
+		return true;
+	}
 	const auto target = findFreeCellapp(spaceID, &transaction);
 	auto* channel = components.findComponentChannel(CELLAPP_TYPE, target);
 	if (!channel || channel->isDestroyed() || channel->condemn() != 0)
@@ -1145,6 +1166,21 @@ void Cellappmgr::checkCellReplacement(SPACE_ID spaceID, SpaceLayout::Transaction
 	packet.replacedCellApp = replacement.lost;
 	packet.replacedLayoutVersion = transaction.version;
 	packet.replacementCellApp = replacement.target;
+	const bool shrink = replacement.shrinks();
+	if (shrink)
+	{
+		for (auto peer = replacement.shrinkPeers.begin(); peer != replacement.shrinkPeers.end();)
+		{
+			const auto* channel = Components::getSingleton().findComponentChannel(CELLAPP_TYPE, peer->first);
+			if (channel && channel->sessionEpoch() == peer->second.session)
+			{
+				++peer;
+				continue;
+			}
+			replacement.checked.erase(peer->first);
+			peer = replacement.shrinkPeers.erase(peer);
+		}
+	}
 	if (replacement.checked.size() + 1 != previous.size())
 	{
 		if (now - replacement.started > 30 * stampsPerSecond())
@@ -1152,7 +1188,7 @@ void Cellappmgr::checkCellReplacement(SPACE_ID spaceID, SpaceLayout::Transaction
 			cancelCellReplacement(spaceID, transaction, "participants did not finish pending transfers");
 			return;
 		}
-		packet.operation = REPLACEMENT_CHECK;
+		packet.operation = shrink ? SHRINK_CHECK : REPLACEMENT_CHECK;
 		for (const auto cid : previous)
 			if (cid != replacement.lost && !replacement.checked.count(cid))
 				sendSpaceLayout(cid, packet);
@@ -1160,11 +1196,26 @@ void Cellappmgr::checkCellReplacement(SPACE_ID spaceID, SpaceLayout::Transaction
 	}
 
 	auto layout = transaction.layout;
-	if (!layout.replaceCellApp(replacement.lost, replacement.target))
+	if (!(shrink ? layout.removeFailedCell(replacement.lost) :
+		layout.replaceCellApp(replacement.lost, replacement.target)))
+	{
+		cancelCellReplacement(spaceID, transaction, "recovery layout is invalid");
 		return;
+	}
 	// 从这里起新版本是唯一布局。之后的失败只能暂停，不能取消成临时 Space 或退回旧版本。
 	transaction.committedReplacement = Transaction::CommittedReplacement{replacement.lost,
 		transaction.version, replacement.target, replacement.targetSession, replacement.process};
+	if (shrink)
+	{
+		auto& committed = *transaction.committedReplacement;
+		committed.shrinkVersion = replacement.version;
+		committed.shrinkLayout = layout;
+		committed.shrinkPeers = std::move(replacement.shrinkPeers);
+		transaction.lastRetiredCellID = std::max(transaction.lastRetiredCellID,
+			transaction.layout.cellForApp(replacement.lost)->cellID);
+		transaction.recoveryQuietUntil = now + SpaceBalance::COOLDOWN_SECONDS * stampsPerSecond();
+		transaction.splitMigration = Transaction::SplitMigration::None;
+	}
 	transaction.layout = std::move(layout);
 	transaction.version = replacement.version;
 	transaction.boundaryRevision = 0;
@@ -1172,14 +1223,17 @@ void Cellappmgr::checkCellReplacement(SPACE_ID spaceID, SpaceLayout::Transaction
 	transaction.advance(COMMITTING, now);
 	transaction.suspended = false;
 	transaction.error.clear();
-	packet.operation = REPLACEMENT_COMMIT;
+	packet.operation = shrink ? SHRINK_COMMIT : REPLACEMENT_COMMIT;
+	if (shrink)
+		packet.layout = transaction.layout;
 	bool sent = true;
 	for (const auto cid : transaction.layout.participants())
 		sent = sendSpaceLayout(cid, packet) && sent;
 	if (!sent)
 		failSpaceLayout(spaceID, transaction, "replacement commit connection is unavailable", true);
-	INFO_MSG(fmt::format("Cellappmgr::cellRecovery: replacement committed, space={}, oldVersion={}, version={}, lost={}, target={}.\n",
-		spaceID, packet.replacedLayoutVersion, packet.version, packet.replacedCellApp, packet.replacementCellApp));
+	INFO_MSG(fmt::format("Cellappmgr::cellRecovery: {} committed, space={}, oldVersion={}, version={}, lost={}, target={}, cells={}.\n",
+		shrink ? "shrink" : "replacement", spaceID, packet.replacedLayoutVersion, packet.version,
+		packet.replacedCellApp, packet.replacementCellApp, transaction.layout.participants().size()));
 }
 
 void Cellappmgr::cancelCellReplacement(SPACE_ID spaceID, SpaceLayout::Transaction& transaction, const char* reason)
@@ -1188,7 +1242,8 @@ void Cellappmgr::cancelCellReplacement(SPACE_ID spaceID, SpaceLayout::Transactio
 	if (!transaction.replacement || transaction.replacement->stage == Replacement::Cancelling)
 		return;
 	auto& replacement = *transaction.replacement;
-	auto* channel = Components::getSingleton().findComponentChannel(CELLAPP_TYPE, replacement.target);
+	auto* channel = replacement.shrinks() ? nullptr :
+		Components::getSingleton().findComponentChannel(CELLAPP_TYPE, replacement.target);
 	Packet packet;
 	packet.sender = componentID_;
 	packet.operation = REPLACEMENT_CANCEL;
@@ -1206,6 +1261,11 @@ void Cellappmgr::cancelCellReplacement(SPACE_ID spaceID, SpaceLayout::Transactio
 	replacement.stage = Replacement::Cancelling;
 	INFO_MSG(fmt::format("Cellappmgr::cellRecovery: cancelling replacement, space={}, version={}, target={}: {}.\n",
 		spaceID, replacement.version, replacement.target, reason));
+	if (replacement.shrinks())
+	{
+		transaction.replacement.reset();
+		transaction.replacementRetryAt = timestamp() + stampsPerSecond();
+	}
 }
 
 uint64 Cellappmgr::preparedCellReplacements() const
@@ -1213,7 +1273,7 @@ uint64 Cellappmgr::preparedCellReplacements() const
 	return std::count_if(spaceLayouts_.begin(), spaceLayouts_.end(), [](const auto& entry)
 	{
 		const auto& replacement = entry.second.replacement;
-		return replacement && (replacement->stage == SpaceLayout::Replacement::Ready ||
+		return replacement && !replacement->shrinks() && (replacement->stage == SpaceLayout::Replacement::Ready ||
 			replacement->stage == SpaceLayout::Replacement::Checking);
 	});
 }
@@ -1428,7 +1488,7 @@ void Cellappmgr::reqCellRecoveryScope(Network::Channel* channel, MemoryStream& s
 		}
 		else
 		{
-			const auto& transaction = layout->second;
+			auto& transaction = layout->second;
 			result.scope = CellRecovery::Scope::MANAGED;
 			// 正在关闭的布局不能再恢复实体。
 			const auto& committed = transaction.committedReplacement;
@@ -1438,6 +1498,22 @@ void Cellappmgr::reqCellRecoveryScope(Network::Channel* channel, MemoryStream& s
 			{
 				result.scope = CellRecovery::Scope::CONFIRMED_EXIT;
 				result.layoutVersion = committed->originalVersion;
+				if (committed->shrinkLayout)
+				{
+					if (query.restoring && !isShuttingdown() && transaction.state == SpaceLayout::ACTIVE &&
+						transaction.version == committed->shrinkVersion)
+					{
+						transaction.recoveryQuietUntil = timestamp() + SpaceBalance::COOLDOWN_SECONDS * stampsPerSecond();
+						result.replacementVersion = transaction.version;
+						result.committed = true;
+						auto& plan = result.shrink.emplace();
+						plan.layout = *committed->shrinkLayout;
+						for (const auto& [cid, peer] : committed->shrinkPeers)
+							plan.processes.emplace(cid, peer.process);
+					}
+					result.write(*bundle);
+					continue;
+				}
 				const auto targetLoss = lostPartitionCells_.find(committed->target);
 				if (targetLoss != lostPartitionCells_.end() && targetLoss->second.exited &&
 					targetLoss->second.session == committed->targetSession)

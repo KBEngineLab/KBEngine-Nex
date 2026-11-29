@@ -245,6 +245,22 @@ int main()
 		two.nodes.size() == 1 && two.cellAt(500.f, 800.f)->cellID == 1, "merge_root_keeps_space"))
 		return 1;
 
+	Layout three;
+	three.owner = 8001;
+	three.nodes = {{X, 0.f}, {LEAF, 0.f, 1, 8001}, {Z, 10.f}, {LEAF, 0.f, 2, 8002}, {LEAF, 0.f, 3, 8003}};
+	auto shrinkOwner = three;
+	auto shrinkPeer = three;
+	if (!check(!shrinkOwner.removeFailedCell(8999) && shrinkOwner.removeFailedCell(8001) &&
+		shrinkOwner.owner == 8002 && shrinkOwner.nodes.size() == 3 &&
+		shrinkOwner.cellAt(-100.f, 9.f)->cellID == 2 && shrinkOwner.cellAt(-100.f, 10.f)->cellID == 3 &&
+		shrinkOwner.cellAt(100.f, 9.f)->cellID == 2 && !shrinkOwner.cellForApp(8001),
+		"fault_shrink_promotes_neighbor_subtree_and_transfers_owner") ||
+		!check(shrinkPeer.removeFailedCell(8003) && shrinkPeer.owner == 8001 &&
+			shrinkPeer.cellAt(1.f, 20.f)->cellID == 2 && shrinkPeer.cellAt(-1.f, 20.f)->cellID == 1 &&
+			shrinkPeer.removeFailedCell(8002) && shrinkPeer.cellAt(100.f, 100.f)->cellID == 1 &&
+			!shrinkPeer.removeFailedCell(8001), "fault_shrink_keeps_surviving_owner_and_last_cell"))
+		return 1;
+
 	Packet request;
 	request.sender = 8001;
 	request.operation = REQUEST;
@@ -724,6 +740,43 @@ int main()
 	commitReplacement.replacementCellApp = commitReplacement.replacedCellApp;
 	commitReplacement.write(commitMessage);
 	if (!check(!decodedCommit.read(commitMessage), "replacement_commit_rejects_lost_target"))
+		return 1;
+
+	Packet shrinkCheck = commitReplacement;
+	shrinkCheck.operation = SHRINK_CHECKED;
+	shrinkCheck.replacementProcess = 924;
+	MemoryStream shrinkMessage;
+	shrinkCheck.write(shrinkMessage);
+	Packet decodedShrink;
+	if (!check(decodedShrink.read(shrinkMessage) && decodedShrink.operation == SHRINK_CHECKED &&
+		decodedShrink.replacedCellApp == 8001 && decodedShrink.replacementProcess == 924 &&
+		!decodedShrink.replacementCellApp, "shrink_checks_identify_each_surviving_process"))
+		return 1;
+	shrinkCheck.operation = SHRINK_COMMIT;
+	shrinkCheck.layout = shrinkOwner;
+	shrinkMessage.clear(false);
+	shrinkCheck.write(shrinkMessage);
+	if (!check(decodedShrink.read(shrinkMessage) && decodedShrink.operation == SHRINK_COMMIT &&
+		decodedShrink.layout.owner == shrinkOwner.owner &&
+		decodedShrink.layout.cellAt(-20.f, 10.f)->cellappID == 8003,
+		"shrink_commit_carries_authoritative_boundaries"))
+		return 1;
+	CellRecovery::ScopeResult shrinkScope{10, CellRecovery::Scope::CONFIRMED_EXIT, 7, 0, 9, true};
+	shrinkScope.shrink.emplace(CellRecovery::ShrinkPlan{shrinkOwner, {{8002, 924}, {8003, 925}}});
+	MemoryStream shrinkReply;
+	shrinkReply << COMPONENT_ID(8001) << uint64(19) << uint16(1);
+	shrinkScope.write(shrinkReply);
+	BoundedStreamReader shrinkReader(shrinkReply);
+	if (!check(reply.read(shrinkReader) && reply.scopes.front().shrink &&
+		reply.scopes.front().shrink->layout.cellAt(-20.f, 10.f)->cellappID == 8003 &&
+		reply.scopes.front().shrink->processes.at(8003) == 925,
+		"committed_shrink_routes_backups_by_position_to_bound_processes"))
+		return 1;
+	shrinkReply.clear(false);
+	shrinkReply << COMPONENT_ID(8002) << uint64(19) << uint16(1);
+	shrinkScope.write(shrinkReply);
+	BoundedStreamReader lostInShrink(shrinkReply);
+	if (!check(!reply.read(lostInShrink), "reject_shrink_plan_with_old_cellapp"))
 		return 1;
 
 	const CellRecovery::StageKey key{8001, 10, 7, 9, 123};

@@ -1362,8 +1362,14 @@ void Entity::onRecoveryCellBackup(Network::Channel& channel, MemoryStream& strea
 		return;
 
 	// 恢复副本不依赖脚本可修改的 cellData，也不随普通存档改写。
+	Vector3 position;
+	if (!script::ScriptVector3::convertPyObjectToVector3(position, PyDict_GetItemString(decoded.get(), "position")) ||
+		!std::isfinite(position.x) || !std::isfinite(position.z))
+		return;
 	auto& backup = *recoveryCellBackup_;
 	backup.data.assign(data, data + length);
+	backup.x = position.x;
+	backup.z = position.z;
 	backup.digest = digest;
 	backup.request = 0;
 	installCellDataAttr(decoded.get());
@@ -2053,6 +2059,12 @@ const std::vector<uint8>* Entity::partitionRecoveryCellData(const CellRecovery::
 		!backup->owns(loss->cellapp, loss->cellSession, loss->space, cellBackupGeneration_))
 		return nullptr;
 	return &backup->data;
+}
+
+void Entity::partitionRecoveryPosition(float& x, float& z) const
+{
+	x = recoveryCellBackup_->x;
+	z = recoveryCellBackup_->z;
 }
 
 bool Entity::routeRecoveredCell(const CellRecovery::LostReal& expected, COMPONENT_ID target)

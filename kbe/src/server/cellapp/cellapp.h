@@ -103,6 +103,9 @@ public:
 	void onSpaceLayout(Network::Channel* pChannel, MemoryStream& stream);
 	void reqStageRecoveryCellBackup(Network::Channel* channel, MemoryStream& stream);
 	void discardStagedRecoveryBackups(SPACE_ID space, uint64 version) { stagedRecoveryBackups_.erase(space, version); }
+	bool takeRecoveryInstallBudget(size_t bytes);
+	bool takeRecoveryActivationBudget() { return recoveryActivationsThisTick_ < 8 && ++recoveryActivationsThisTick_; }
+	bool takeRecoveryAdmissionBudget() { return recoveryAdmissionsThisTick_ < 8 && ++recoveryAdmissionsThisTick_; }
 	void onBoundaryGhost(Network::Channel* pChannel, MemoryStream& stream);
 	bool sendSpaceLayout(const SpaceLayout::Packet& packet);
 	bool sendSpaceLayout(const SpaceLayout::Packet& packet, Network::Channel* channel);
@@ -449,6 +452,10 @@ protected:
 	bool								spacePartitioningRejected_;
 	uint64								spacePartitioningRequestTime_;
 	CellRecovery::StagedBackups			stagedRecoveryBackups_;
+	size_t recoveryInstallsThisTick_ = 0;
+	size_t recoveryBytesThisTick_ = 0;
+	size_t recoveryActivationsThisTick_ = 0;
+	size_t recoveryAdmissionsThisTick_ = 0;
 	uint64 stagedRecoveryBackups() const { return stagedRecoveryBackups_.size(); }
 };
 

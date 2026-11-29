@@ -32,7 +32,7 @@ inline bool canSplitAutomatically(const SpaceLayout::Transaction& transaction, C
 		(transaction.splitMigration == Transaction::SplitMigration::None ||
 		 transaction.splitMigration == Transaction::SplitMigration::Complete) &&
 		transaction.layout.nodes.size() < MAX_AUTO_CELLS * 2 - 1 &&
-		transaction.layout.cellForApp(source) && now >= transaction.nextBalanceAt;
+		transaction.layout.cellForApp(source) && now >= transaction.nextBalanceAt && now >= transaction.recoveryQuietUntil;
 }
 
 struct LoadWindow

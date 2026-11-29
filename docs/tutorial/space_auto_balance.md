@@ -40,3 +40,14 @@
 本功能只覆盖自动新增 Cell，不自动移动已有边界或退役 Cell。新 Cell 仍会装载场景资源，
 边界也会产生额外 Ghost 和跨区通信。若地图多个热点紧密相邻，切分不一定能降低 Tick 压力；
 上线前应对照检查 Tick P95/P99、Real/Ghost 数、进程内存、Witness 队列和内部网络流量。
+
+## CellApp 故障缩容
+
+已启用分割的多 Cell Space，在管理器确认单个 CellApp 进程退出后，由存活 Cell 接管失效区。
+Space ID 和存活 Cell 的编号不变，也不会重建存活 Real。普通实体按有效备份中的坐标恢复；
+如果掉的是布局属主，Space 业务实体会恢复到新属主。只有 Ghost、没有有效备份的实体不会重建。
+
+断链不等于退出。CellAppMgr 的 `cellRecovery/waitingForExit` 表示仍在等待退出确认，
+此时布局保持暂停。当前退出确认依赖管理器监视本机进程；异机运行、PID 命名空间隔离或
+管理器无法打开进程监视时，不能指望自动缩容。恢复首版不预加载多 Cell 热备，也不自动处理
+同一 Space 的连续故障。部署时应让 CellAppMgr、CellApp、BaseApp 使用同一构建。

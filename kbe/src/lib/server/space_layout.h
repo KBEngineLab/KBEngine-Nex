@@ -33,7 +33,8 @@ enum Operation : uint8
 	SPLIT_DISCARDED, SPLIT_CHECK_TARGET,
 	MERGE_PREPARE, MERGE_READY, MERGE_DRAIN, MERGE_DRAINED, MERGE_CHECK,
 	MERGE_APPLY, MERGE_APPLIED, MERGE_REMOVED, MERGE_CANCEL, MERGE_BLOCKED, MERGE_CANCELLED, MERGE_RESUME,
-	BALANCE_PROBE, BALANCE_ENROLL, BALANCE_PLAN
+	BALANCE_PROBE, BALANCE_ENROLL, BALANCE_PLAN,
+	SHRINK_CHECK, SHRINK_CHECKED, SHRINK_COMMIT
 };
 
 inline const char* stateName(State state)
@@ -116,6 +117,44 @@ struct Layout
 			if (owner == lost)
 				owner = target;
 			// 分区边界和 Cell 编号不变，存活节点仍按原编号核对迁移。
+			return true;
+		}
+		return false;
+	}
+
+	bool removeFailedCell(COMPONENT_ID lost)
+	{
+		Layout next = *this;
+		if (nodes.size() < 3 || !next.validate())
+			return false;
+
+		for (size_t parent = 0; parent < next.nodes.size(); ++parent)
+		{
+			if (next.nodes[parent].axis == LEAF)
+				continue;
+			const size_t left = parent + 1;
+			const size_t right = next.rightChildren_[parent];
+			const auto isLost = [&](size_t index)
+			{
+				return next.nodes[index].axis == LEAF && next.nodes[index].cellappID == lost;
+			};
+			if (!isLost(left) && !isLost(right))
+				continue;
+
+			const size_t leaf = isLost(left) ? left : right;
+			if (next.owner == lost)
+			{
+				size_t survivor = leaf == left ? right : left;
+				while (next.nodes[survivor].axis != LEAF)
+					++survivor;
+				next.owner = next.nodes[survivor].cellappID;
+			}
+			// 提升整个相邻子树，保留存活 Cell 的编号和子树内的边界。
+			next.nodes.erase(next.nodes.begin() + leaf);
+			next.nodes.erase(next.nodes.begin() + parent);
+			if (!next.validate())
+				return false;
+			*this = std::move(next);
 			return true;
 		}
 		return false;
@@ -210,7 +249,8 @@ struct Layout
 		return findBounds(cursor, Bounds(), cid, result);
 	}
 
-	void write(MemoryStream& stream) const
+	template<class Stream>
+	void write(Stream& stream) const
 	{
 		stream << owner << static_cast<uint16>(nodes.size());
 		for (const Node& node : nodes)
@@ -467,6 +507,16 @@ struct Packet
 		case REPLACEMENT_CHECK: case REPLACEMENT_CHECKED: case REPLACEMENT_COMMIT:
 			stream << replacedCellApp << replacedLayoutVersion << replacementCellApp;
 			break;
+		case SHRINK_COMMIT:
+			layout.write(stream);
+			stream << replacedCellApp << replacedLayoutVersion;
+			break;
+		case SHRINK_CHECKED:
+			stream << replacementProcess;
+			[[fallthrough]];
+		case SHRINK_CHECK:
+			stream << replacedCellApp << replacedLayoutVersion;
+			break;
 		case REPLACEMENT_PREPARE: case BALANCE_ENROLL: case REQUEST: case PREPARE:
 			if (operation == REPLACEMENT_PREPARE)
 				stream << replacedCellApp << replacedLayoutVersion;
@@ -566,6 +616,15 @@ struct Packet
 			if (!reader.read(replacedCellApp) || !replacedCellApp ||
 				!reader.read(replacedLayoutVersion) || !replacedLayoutVersion || replacedLayoutVersion >= version ||
 				!reader.read(replacementCellApp) || !replacementCellApp || replacementCellApp == replacedCellApp)
+				return false;
+			break;
+		case SHRINK_COMMIT: case SHRINK_CHECKED: case SHRINK_CHECK:
+			if ((operation == SHRINK_COMMIT && !layout.read(reader)) ||
+				(operation == SHRINK_CHECKED && (!reader.read(replacementProcess) || !replacementProcess)))
+				return false;
+			if (!reader.read(replacedCellApp) || !replacedCellApp ||
+				!reader.read(replacedLayoutVersion) || !replacedLayoutVersion || replacedLayoutVersion >= version ||
+				(operation == SHRINK_COMMIT && layout.cellForApp(replacedCellApp)))
 				return false;
 			break;
 		case REPLACEMENT_PREPARE: case BALANCE_ENROLL: case REQUEST: case PREPARE:
@@ -717,8 +776,16 @@ struct Replacement
 	uint64 version = 0;
 	uint64 started = 0;
 	Stage stage = Preparing;
-	std::set<COMPONENT_ID> checked;
+	std::set<COMPONENT_ID> checked{};
 	uint64 process = 0;
+	struct Peer
+	{
+		uint64 session;
+		uint64 process;
+	};
+	// 零目标表示由原布局的存活节点接管，不为该 Space 创建临时区域。
+	bool shrinks() const { return target == 0; }
+	std::map<COMPONENT_ID, Peer> shrinkPeers{};
 
 	bool matches(COMPONENT_ID cid, uint64 session, uint64 attempt) const
 	{
@@ -781,6 +848,7 @@ struct Transaction
 	bool activated = false;
 	bool autoBalance = false;
 	uint64 nextBalanceAt = 0;
+	uint64 recoveryQuietUntil = 0;
 	std::string error;
 	std::set<COMPONENT_ID> acknowledged;
 	std::optional<Replacement> replacement;
@@ -791,6 +859,9 @@ struct Transaction
 		COMPONENT_ID target;
 		uint64 targetSession;
 		uint64 process;
+		uint64 shrinkVersion = 0;
+		std::optional<Layout> shrinkLayout{};
+		std::map<COMPONENT_ID, Replacement::Peer> shrinkPeers{};
 	};
 	std::optional<CommittedReplacement> committedReplacement;
 	uint64 lastReplacementVersion = 0;

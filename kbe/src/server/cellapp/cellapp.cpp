@@ -619,6 +619,8 @@ void Cellapp::handleGameTick()
 
 	EntityApp<Entity>::handleGameTick();
 
+	recoveryInstallsThisTick_ = recoveryBytesThisTick_ = 0;
+	recoveryActivationsThisTick_ = recoveryAdmissionsThisTick_ = 0;
 	Witness::beginUpdateTick();
 	updatables_.update();
 	Spaces::update();
@@ -1963,7 +1965,7 @@ void Cellapp::_onCreateCellEntityFromBaseapp(std::string& entityType, ENTITY_ID 
 	//	spaceID, entityType.c_str(), entityID, componentID);
 
 	Space* space = Spaces::findSpace(spaceID);
-	if(space != NULL && space->canAcceptNewEntities())
+	if (space && space->canAcceptNewEntities() && space->canAdmitAfterShrink())
 	{
 		// 解包cellData信息.
 		PyObject* cellData = NULL;

@@ -154,11 +154,12 @@ public:
 	void bindReplacementManager(const Network::Channel& channel, const SpaceLayout::Packet& packet);
 	bool canStageRecovery(const CellRecovery::StageKey& key) const;
 	bool matchesRecovery(const CellRecovery::StageKey& key) const;
-	enum class RecoveryInstallResult { Rejected, Installed, Busy };
-	RecoveryInstallResult installRecoveryEntity(const CellRecovery::StageKey& key, COMPONENT_ID base, uint64 baseProcess,
+	enum class RecoveryResult { Rejected, Accepted, Busy };
+	RecoveryResult installRecoveryEntity(const CellRecovery::StageKey& key, COMPONENT_ID base, uint64 baseProcess,
 		ENTITY_SCRIPT_UID type, uint64 routingEpoch, bool ownsSpace, const std::string& data);
-	bool finishRecoveryEntity(const CellRecovery::StageKey& key, COMPONENT_ID base, uint64 baseProcess,
+	RecoveryResult finishRecoveryEntity(const CellRecovery::StageKey& key, COMPONENT_ID base, uint64 baseProcess,
 		bool activate, bool hasClient);
+	bool canAdmitAfterShrink() const;
 	bool checkReplacement(const SpaceLayout::Packet& packet);
 	bool commitReplacement(const SpaceLayout::Packet& packet, Network::Channel* manager);
 	void cancelReplacementCheck(uint64 version);
@@ -332,6 +333,7 @@ protected:
 	uint64						replacedLayoutVersion_ = 0;
 	uint64						replacementCheckVersion_ = 0;
 	bool						replacementTemporary_ = false;
+	uint64						shrinkAdmissionUntil_ = 0;
 	struct RecoveryInstallation
 	{
 		COMPONENT_ID base;

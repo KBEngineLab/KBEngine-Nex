@@ -619,25 +619,24 @@ protected:
 		COMPONENT_ID target = 0;
 		uint64 version = 0;
 		uint64 targetProcess = 0;
-		uint64 targetSession = 0;
 		uint64 nextQuery = 0;
 		size_t nextEntity = 0;
+		size_t activating = 0;
 		bool committed = false;
 		bool mayInstall = false;
 		bool retired = false;
+		std::optional<CellRecovery::ShrinkPlan> shrink;
 		struct Pending
 		{
-			uint64 retryAt;
+			COMPONENT_ID target;
+			uint64 process;
+			uint64 session = 0;
+			uint64 retryAt = 0;
 			bool discarding = false;
 		};
 		std::map<ENTITY_ID, Pending> awaiting;
 
-		void resetProgress(uint64 session)
-		{
-			targetSession = session;
-			nextEntity = 0;
-			awaiting.clear();
-		}
+		bool hasTarget(COMPONENT_ID cid) const { return shrink ? shrink->processes.count(cid) != 0 : target == cid; }
 	};
 	using CellRecoveryGroup = std::pair<COMPONENT_ID, SPACE_ID>;
 	std::map<CellRecoveryGroup, CellRecoveryStaging> cellRecoveryStaging_;
@@ -676,6 +675,7 @@ protected:
 	void processConfirmedCellLosses();
 	void processCellRecoveryStaging();
 	void processRecoveryActivations();
+	void releaseRecoveryActivation(const CellRecovery::StageKey& key);
 	void reconnectRecoveryPeer();
 	void forgetRecoveryPeer(COMPONENT_ID cid);
 	void deferCellLoss(Network::Channel& channel);

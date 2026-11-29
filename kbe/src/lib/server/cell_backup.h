@@ -58,6 +58,7 @@ struct CellBackup
 	uint64 retryAt = 0;
 	BackupDigest digest{};
 	std::vector<uint8> data;
+	float x = 0.f, z = 0.f;
 
 	BackupStamp stamp() const { return {space, generation, request}; }
 

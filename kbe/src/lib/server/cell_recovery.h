@@ -2,6 +2,7 @@
 #define KBE_SERVER_CELL_RECOVERY_H
 
 #include "server/bounded_stream_reader.h"
+#include "server/space_layout.h"
 #include "entitydef/common.h"
 
 #include <map>
@@ -54,6 +55,7 @@ struct ScopeHeader
 struct Query : ScopeHeader
 {
 	std::vector<SPACE_ID> spaces;
+	bool restoring = false;
 
 	bool read(BoundedStreamReader& reader)
 	{
@@ -68,9 +70,43 @@ struct Query : ScopeHeader
 				return false;
 			previous = space;
 		}
+		uint8 restore = 0;
+		if (!reader.empty() && (count != 1 || !reader.read(restore) || restore != 1))
+			return false;
+		restoring = restore != 0;
 		return reader.empty();
 	}
 
+};
+
+struct ShrinkPlan
+{
+	SpaceLayout::Layout layout;
+	std::map<COMPONENT_ID, uint64> processes;
+
+	template<class Stream>
+	void write(Stream& stream) const
+	{
+		layout.write(stream);
+		for (const auto& [cid, process] : processes)
+			stream << cid << process;
+	}
+
+	bool read(BoundedStreamReader& reader)
+	{
+		if (!layout.read(reader))
+			return false;
+		processes.clear();
+		for (size_t i = 0, count = layout.participants().size(); i < count; ++i)
+		{
+			COMPONENT_ID cid = 0;
+			uint64 process = 0;
+			if (!reader.read(cid) || !reader.read(process) || !process || !layout.cellForApp(cid) ||
+				!processes.emplace(cid, process).second)
+				return false;
+		}
+		return true;
+	}
 };
 
 struct ScopeResult
@@ -83,12 +119,15 @@ struct ScopeResult
 	bool committed = false;
 	uint64 replacementProcess = 0;
 	bool replacementExited = false;
+	std::optional<ShrinkPlan> shrink{};
 
 	template<class Stream>
 	void write(Stream& stream) const
 	{
 		stream << space << static_cast<uint8>(scope) << layoutVersion << replacement << replacementVersion
-			<< static_cast<uint8>(committed) << replacementProcess << static_cast<uint8>(replacementExited);
+			<< static_cast<uint8>(shrink ? 2 : committed) << replacementProcess << static_cast<uint8>(replacementExited);
+		if (shrink)
+			shrink->write(stream);
 	}
 
 	bool read(BoundedStreamReader& reader)
@@ -98,12 +137,16 @@ struct ScopeResult
 		if (!reader.read(space) || !space || !reader.read(value) ||
 			value > static_cast<uint8>(Scope::REMOVED) || !reader.read(layoutVersion) ||
 			!reader.read(replacement) || !reader.read(replacementVersion) || !reader.read(active) ||
-			!reader.read(replacementProcess) || !reader.read(exited) || active > 1 || exited > 1 ||
-			(active && (!replacement || !replacementProcess || exited)) || (exited && replacement))
+			!reader.read(replacementProcess) || !reader.read(exited) || active > 2 || exited > 1 ||
+			(active == 1 && (!replacement || !replacementProcess || exited)) || (exited && replacement))
 			return false;
 		committed = active != 0;
 		replacementExited = exited != 0;
 		scope = static_cast<Scope>(value);
+		shrink.reset();
+		if (active == 2)
+			return scope == Scope::CONFIRMED_EXIT && layoutVersion && replacementVersion > layoutVersion &&
+				!replacement && !replacementProcess && !exited && shrink.emplace().read(reader);
 		return (scope == Scope::CONFIRMED_EXIT) == (layoutVersion != 0) &&
 			(!replacementExited || layoutVersion) && (!replacementProcess || replacement) &&
 			(replacement ? layoutVersion && replacementVersion > layoutVersion : !replacementVersion);
@@ -123,7 +166,8 @@ struct Reply : ScopeHeader
 		SPACE_ID previous = 0;
 		for (auto& scope : scopes)
 		{
-			if (!scope.read(reader) || scope.space <= previous)
+			if (!scope.read(reader) || scope.space <= previous ||
+				(scope.shrink && scope.shrink->layout.cellForApp(lost)))
 				return false;
 			previous = scope.space;
 		}
