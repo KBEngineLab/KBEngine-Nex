@@ -117,6 +117,41 @@ int32 Entity::_scriptCallbacksBufferCount = 0;
 int32 Entity::_scriptCallbacksBufferNum = 0;
 
 //-------------------------------------------------------------------------------------
+int Entity::setUndeclaredScriptAttribute(PyObject* attr, PyObject* value)
+{
+	const int result = ScriptObject::onScriptSetAttribute(attr, value);
+	if (result != 0 || !Cellapp::getSingleton().spacePartitioningEnabled() ||
+		!isReal() || isDestroyed() || !pScriptModule_)
+		return result;
+
+	Py_ssize_t length = 0;
+	const char* utf8 = PyUnicode_AsUTF8AndSize(attr, &length);
+	if (!utf8)
+	{
+		PyErr_Clear();
+		return result;
+	}
+
+	const std::string_view name(utf8, length);
+	if (pScriptModule_->isTempProperty(name))
+		return result;
+
+	// 直接查找描述符，避免为了诊断再次执行脚本的 getter。
+	PyObject* descriptor = _PyType_Lookup(Py_TYPE(this), attr);
+	if ((descriptor && PyDescr_IsData(descriptor)) || _PyType_Lookup(Entity::getScriptType(), attr))
+		return result;
+
+	const std::string_view diagnosticName = name.substr(0, 128);
+	if (pScriptModule_->markUndeclaredPropertyWarning(diagnosticName))
+	{
+		WARNING_MSG(fmt::format("Entity::setUndeclaredScriptAttribute: {}.{:?} is not declared in <Properties> "
+			"or <TempProperties>; it will not be transferred between Cells (entityID={}).\n",
+			pScriptModule_->getName(), diagnosticName, id()));
+	}
+	return result;
+}
+
+//-------------------------------------------------------------------------------------
 Entity::Entity(ENTITY_ID id, const ScriptDefModule* pScriptModule,
 	PyTypeObject* pyType, bool isInitialised) :
 ScriptObject(pyType, isInitialised),

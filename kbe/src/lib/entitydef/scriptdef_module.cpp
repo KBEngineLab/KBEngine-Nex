@@ -83,6 +83,34 @@ ScriptDefModule::~ScriptDefModule()
 }
 
 //-------------------------------------------------------------------------------------
+void ScriptDefModule::addTempProperty(const char* name)
+{
+	tempProperties_.emplace(name);
+}
+
+//-------------------------------------------------------------------------------------
+bool ScriptDefModule::isTempProperty(std::string_view name) const
+{
+	return tempProperties_.find(name) != tempProperties_.end();
+}
+
+//-------------------------------------------------------------------------------------
+bool ScriptDefModule::markUndeclaredPropertyWarning(std::string_view name)
+{
+	// 脚本可动态生成属性名，限制每个类型的日志条数与去重集合的大小。
+	constexpr size_t MAX_WARNED_PROPERTIES = 64;
+	if (warnedUndeclaredProperties_.size() >= MAX_WARNED_PROPERTIES)
+		return false;
+
+	const auto next = warnedUndeclaredProperties_.lower_bound(name);
+	if (next != warnedUndeclaredProperties_.end() && *next == name)
+		return false;
+
+	warnedUndeclaredProperties_.emplace_hint(next, name);
+	return true;
+}
+
+//-------------------------------------------------------------------------------------
 void ScriptDefModule::finalise(void)
 {
 	S_RELEASE(scriptType_);

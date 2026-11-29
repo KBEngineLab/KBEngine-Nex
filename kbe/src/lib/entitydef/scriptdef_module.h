@@ -22,6 +22,9 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #ifndef KBE_SCRIPT_DEF_MODULE_H
 #define KBE_SCRIPT_DEF_MODULE_H
 
+#include <set>
+#include <string_view>
+
 #include "common/common.h"
 #if KBE_PLATFORM == PLATFORM_WIN32
 #pragma warning (disable : 4910)
@@ -114,6 +117,10 @@ public:
 	INLINE PROPERTYDESCRIPTION_UIDMAP& getPersistentPropertyDescriptions_uidmap();
 
 	ScriptDefModule::PROPERTYDESCRIPTION_MAP& getPropertyDescrs();
+
+	void addTempProperty(const char* name);
+	bool isTempProperty(std::string_view name) const;
+	bool markUndeclaredPropertyWarning(std::string_view name);
 
 	bool addPropertyDescription(const char* attrName, 
 									PropertyDescription* propertyDescription, 
@@ -225,6 +232,10 @@ protected:
 	// 这个模块的名称
 	std::string							name_;
 	std::string							defSourceFile_;
+
+	// 在开启space分割的情况下，未在def里定义的属性会报警告，写入TempProperties里可以忽略警告
+	std::set<std::string, std::less<>>	tempProperties_;
+	std::set<std::string, std::less<>>	warnedUndeclaredProperties_;
 
 	// 组件描述使用独立索引，避免改变普通属性和方法的查找语义。
 	// Component descriptors use separate indexes so ordinary property and method lookup is unchanged.

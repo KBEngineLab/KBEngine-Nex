@@ -67,7 +67,10 @@ class Entity : public script::ScriptObject
 {
 	/** 子类化 将一些py操作填充进派生类 */
 	BASE_SCRIPT_HREADER(Entity, ScriptObject)	
-	ENTITY_HEADER(Entity)
+	ENTITY_HEADER_WITH_ATTRIBUTE_FALLBACK(Entity, setUndeclaredScriptAttribute)
+
+private:
+	int setUndeclaredScriptAttribute(PyObject* attr, PyObject* value);
 
 public:
 	typedef std::vector<ENTITY_ID> WITNESS_IDS;

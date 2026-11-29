@@ -76,72 +76,76 @@
 		}
 		
 		//---------------------------------------------------------------------------------
+		private int takeReadOffset(UInt32 size)
+		{
+			// 池化缓冲区可能比消息大，读取边界必须以本次消息的写入位置为准。
+			if (rpos < 0 || rpos > wpos || size > (UInt32)(wpos - rpos))
+				throw new System.IO.EndOfStreamException("KBE message ended before the requested field could be read.");
+
+			int offset = rpos;
+			rpos += (int)size;
+			return offset;
+		}
+
 		public SByte readInt8()
 		{
-			return (SByte)datas_[rpos++];
+			return (SByte)datas_[takeReadOffset(1)];
 		}
 	
 		public Int16 readInt16()
 		{
-			rpos += 2;
-			return BitConverter.ToInt16(datas_, rpos - 2);
+			return BitConverter.ToInt16(datas_, takeReadOffset(2));
 		}
 			
 		public Int32 readInt32()
 		{
-			rpos += 4;
-			return BitConverter.ToInt32(datas_, rpos - 4);
+			return BitConverter.ToInt32(datas_, takeReadOffset(4));
 		}
 	
 		public Int64 readInt64()
 		{
-			rpos += 8;
-			return BitConverter.ToInt64(datas_, rpos - 8);
+			return BitConverter.ToInt64(datas_, takeReadOffset(8));
 		}
 		
 		public Byte readUint8()
 		{
-			return datas_[rpos++];
+			return datas_[takeReadOffset(1)];
 		}
 	
 		public UInt16 readUint16()
 		{
-			rpos += 2;
-			return BitConverter.ToUInt16(datas_, rpos - 2);
+			return BitConverter.ToUInt16(datas_, takeReadOffset(2));
 		}
 
 		public UInt32 readUint32()
 		{
-			rpos += 4;
-			return BitConverter.ToUInt32(datas_, rpos - 4);
+			return BitConverter.ToUInt32(datas_, takeReadOffset(4));
 		}
 		
 		public UInt64 readUint64()
 		{
-			rpos += 8;
-			return BitConverter.ToUInt64(datas_, rpos - 8);
+			return BitConverter.ToUInt64(datas_, takeReadOffset(8));
 		}
 		
 		public float readFloat()
 		{
-			rpos += 4;
-			return BitConverter.ToSingle(datas_, rpos - 4);
+			return BitConverter.ToSingle(datas_, takeReadOffset(4));
 		}
 
 		public double readDouble()
 		{
-			rpos += 8;
-			return BitConverter.ToDouble(datas_, rpos - 8);
+			return BitConverter.ToDouble(datas_, takeReadOffset(8));
 		}
 		
 		public string readString()
 		{
-			int offset = rpos;
-			while(datas_[rpos++] != 0)
-			{
-			}
+			int offset = takeReadOffset(0);
+			int terminator = Array.IndexOf(datas_, (byte)0, offset, wpos - offset);
+			if (terminator < 0)
+				throw new System.IO.EndOfStreamException("KBE message ended before the string terminator.");
 
-			return _converter.GetString(datas_, offset, rpos - offset - 1);
+			rpos = terminator + 1;
+			return _converter.GetString(datas_, offset, terminator - offset);
 		}
 	
 		public string readUnicode()
@@ -152,10 +156,10 @@
 		public byte[] readBlob()
 		{
 			UInt32 size = readUint32();
+			int offset = takeReadOffset(size);
 			byte[] buf = new byte[size];
 			
-			Array.Copy(datas_, rpos, buf, 0, size);
-			rpos += (int)size;
+			Array.Copy(datas_, offset, buf, 0, size);
 			return buf;
 		}
 	
@@ -431,7 +435,7 @@
 		//---------------------------------------------------------------------------------
 		public UInt32 length()
 		{
-			return (UInt32)(wpos - rpos);
+			return rpos >= wpos ? 0 : (UInt32)(wpos - rpos);
 		}
 	
 		//---------------------------------------------------------------------------------

@@ -1437,6 +1437,13 @@ bool EntityDef::loadAllDefDescriptions(const std::string& moduleName,
 									  TiXmlNode* defNode, 
 									  ScriptDefModule* pScriptModule)
 {
+	if (const TiXmlElement* tempProperties = defxml->getRootElement()->FirstChildElement("TempProperties"))
+	{
+		for (const TiXmlElement* property = tempProperties->FirstChildElement(); property;
+			property = property->NextSiblingElement())
+			pScriptModule->addTempProperty(property->Value());
+	}
+
 	// 加载属性描述
 	if(!loadDefPropertys(moduleName, defxml, defxml->enterNode(defNode, "Properties"), pScriptModule))
 		return false;

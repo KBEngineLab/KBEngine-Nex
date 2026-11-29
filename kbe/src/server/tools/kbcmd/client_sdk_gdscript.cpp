@@ -879,7 +879,8 @@ bool ClientSDKGDScript::writeEntityProcessMessagesMethod(ScriptDefModule* pEntit
 			PropertyDescription* p = it->second;
 			if (p->getDataType()->type() != DATA_TYPE_ENTITY_COMPONENT)
 				continue;
-			sourcefileBody_ += fmt::format("\t\t\t\t{}:\n\t\t\t\t\t{}.onUpdatePropertys(_t_child_utype, _stream, -1)\n\t\t\t\t\tcontinue\n", p->getUType(), p->getName());
+			// 这组属性头只描述一个组件字段，下一组属性头由实体读取。
+			sourcefileBody_ += fmt::format("\t\t\t\t{}:\n\t\t\t\t\t{}.onUpdatePropertys(_t_child_utype, _stream, 1)\n\t\t\t\t\tcontinue\n", p->getUType(), p->getName());
 		}
 		sourcefileBody_ += "\t\t\t\t_:\n\t\t\t\t\t_stream.rpos -= 1 if sm.usePropertyDescrAlias else 2\n\t\telse:\n\t\t\tDbg.ERROR_MSG(\"unknown property utype \" + str(_t_utype))\n\t\t\tbreak\n\t\tmatch (prop.properUtype):\n";
 		// Initial property deserialization must only populate state. Runtime callbacks are

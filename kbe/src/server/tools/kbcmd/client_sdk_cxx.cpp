@@ -2988,8 +2988,9 @@ bool ClientSDKCXX::writeEntityProcessMessagesMethod(ScriptDefModule* pEntityScri
 
 
 				fileBody() += fmt::format("\t\t\t\tcase {}:\n", pPropertyDescription->getUType());
-				fileBody() += fmt::format("\t\t\t\t\t{}->onUpdatePropertys(properUtype, stream, -1);\n", pPropertyDescription->getName());
-				fileBody() += fmt::format("\t\t\t\t\tbreak;\n");
+				// 这组属性头只描述一个组件字段，下一组属性头由实体读取。
+				fileBody() += fmt::format("\t\t\t\t\t{}->onUpdatePropertys(properUtype, stream, 1);\n", pPropertyDescription->getName());
+				fileBody() += fmt::format("\t\t\t\t\tcontinue;\n");
 			}
 
 			fileBody() += fmt::format("\t\t\t}}\n");

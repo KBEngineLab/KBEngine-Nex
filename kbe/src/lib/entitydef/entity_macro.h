@@ -307,7 +307,9 @@ namespace KBEngine{
 #define ENTITY_FLAGS_BOUNDARY_GHOST					0x00000020
 #define ENTITY_FLAGS_APPLYING_GHOST_PROPERTY		0x00000040
 
-#define ENTITY_HEADER(CLASS)																				\
+#define ENTITY_HEADER(CLASS) ENTITY_HEADER_WITH_ATTRIBUTE_FALLBACK(CLASS, ScriptObject::onScriptSetAttribute)
+
+#define ENTITY_HEADER_WITH_ATTRIBUTE_FALLBACK(CLASS, SET_UNDECLARED_ATTRIBUTE)								\
 protected:																									\
 	ENTITY_ID										id_;													\
 	ScriptDefModule*								pScriptModule_;											\
@@ -900,7 +902,7 @@ public:																										\
 			}																								\
 		}																									\
 																											\
-		return ScriptObject::onScriptSetAttribute(attr, value);												\
+		return SET_UNDECLARED_ATTRIBUTE(attr, value);														\
 	}																										\
 																											\
 	PyObject * onScriptGetAttribute(PyObject* attr);														\

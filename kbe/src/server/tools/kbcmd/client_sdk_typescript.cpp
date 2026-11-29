@@ -3425,8 +3425,9 @@ bool ClientSDKTypeScript::writeEntityProcessMessagesMethod(ScriptDefModule* pEnt
 
 
 			sourcefileBody_ += fmt::format("\t\t\t\t\tcase {}:\n", pPropertyDescription->getUType());
-			sourcefileBody_ += fmt::format("\t\t\t\t\t\tthis.{}!.onUpdatePropertys(_t_child_utype, stream, -1);\n", pPropertyDescription->getName());
-			sourcefileBody_ += fmt::format("\t\t\t\t\t\tbreak;\n");
+			// 这组属性头只描述一个组件字段，下一组属性头由实体读取。
+			sourcefileBody_ += fmt::format("\t\t\t\t\t\tthis.{}!.onUpdatePropertys(_t_child_utype, stream, 1);\n", pPropertyDescription->getName());
+			sourcefileBody_ += fmt::format("\t\t\t\t\t\tcontinue;\n");
 		}
 
 		sourcefileBody_ += fmt::format("\t\t\t\t\tdefault:\n");
