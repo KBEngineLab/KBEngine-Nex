@@ -36,7 +36,8 @@ namespace KBEngine{
 class FMH_Baseapp_onEntityGetCellFrom_onCreateCellEntityInNewSpaceFromBaseapp : public ForwardMessageOverHandler
 {
 public:
-	FMH_Baseapp_onEntityGetCellFrom_onCreateCellEntityInNewSpaceFromBaseapp(Entity* e, SPACE_ID spaceID, PyObject* params);
+	FMH_Baseapp_onEntityGetCellFrom_onCreateCellEntityInNewSpaceFromBaseapp(Entity* e, SPACE_ID spaceID,
+		PyObject* params, bool restore);
 	~FMH_Baseapp_onEntityGetCellFrom_onCreateCellEntityInNewSpaceFromBaseapp();
 
 	virtual void process();
@@ -45,6 +46,7 @@ private:
 	Entity* _e;
 	SPACE_ID _spaceID;
 	PyObject* _params;
+	bool _restore;
 };
 
 class FMH_Baseapp_onEntityGetCellFrom_onCreateCellEntityFromBaseapp : public ForwardMessageOverHandler

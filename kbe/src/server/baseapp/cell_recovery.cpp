@@ -39,6 +39,19 @@ void Baseapp::onCellProcessExit(Network::Channel* channel, COMPONENT_ID cid, uin
 	}
 	// 保留到本轮传送登记和下一次重试都能看到退出确认。
 	recentCellProcessExits_[{cid, process}] = now + 30 * stampsPerSecond();
+	for (auto& [key, staging] : cellRecoveryStaging_)
+	{
+		const auto target = staging.targets.find(cid);
+		if (staging.loss.managerSession == channel->sessionEpoch() && target != staging.targets.end() &&
+			target->second.process == process)
+			staging.confirmTargetExit(target->second);
+	}
+	for (auto& [id, activation] : recoveryActivations_)
+	{
+		if (activation.managerSession == channel->sessionEpoch() && activation.target == cid &&
+			activation.targetProcess == process)
+			activation.targetExited = true;
+	}
 }
 
 bool Baseapp::hasConfirmedCellProcessExit(COMPONENT_ID cid, uint64 process) const
@@ -82,7 +95,10 @@ void Baseapp::deferCellLoss(Network::Channel& channel)
 		{
 			auto& group = loss.pending[entity->spaceID()];
 			group.routed.push_back(entity->id());
-			group.managed = group.managed || recoveryActivations_.count(entity->id()) != 0;
+			// 换图回执可能仍在等待确认，但旧 Space 的恢复记录不能代表新 Space 已分区。
+			const auto activation = recoveryActivations_.find(entity->id());
+			group.managed = group.managed || (activation != recoveryActivations_.end() &&
+				activation->second.target == cid && activation->second.key.space == entity->spaceID());
 		}
 		// 路由可能已切到存活目标，也可能仍指向存活源，但两种情况都需要核对交接。
 		if (entity->hasCellHandoffWith(cid))
@@ -163,6 +179,7 @@ void Baseapp::onCellRecoveryScope(Network::Channel* channel, MemoryStream& strea
 		return;
 
 	using CellRecovery::Scope;
+	using Retirement = CellRecoveryStaging::Retirement;
 	for (auto& result : reply.scopes)
 	{
 		const auto entry = cellRecoveryStaging_.find({reply.lost, result.space});
@@ -171,46 +188,54 @@ void Baseapp::onCellRecoveryScope(Network::Channel* channel, MemoryStream& strea
 		auto& staging = entry->second;
 		if (staging.loss.cellSession != reply.session || staging.loss.managerSession != channel->sessionEpoch())
 			continue;
-		// 原管理器已删除布局，目标 Space 已删除或进程已退出，无需继续等待清理回执。
 		if (result.scope == Scope::REMOVED)
 		{
-			cellRecoveryStaging_.erase(entry);
+			staging.retire(Retirement::Gone);
 			continue;
 		}
-		staging.mayInstall = result.committed;
-		if (result.replacementExited && staging.committed && staging.loss.layoutVersion == result.layoutVersion)
+		if (staging.retirement == Retirement::Gone)
+			continue;
+		staging.mayInstall = false;
+		if (result.scope != Scope::CONFIRMED_EXIT || staging.loss.layoutVersion != result.layoutVersion ||
+			staging.loss.cellProcess != result.sourceProcess)
 		{
-			forgetRecoveryPeer(staging.target);
-			cellRecoveryStaging_.erase(entry);
+			staging.retire(Retirement::Discard);
 			continue;
 		}
-		if (result.scope != Scope::CONFIRMED_EXIT || staging.loss.layoutVersion != result.layoutVersion)
-		{
-			if (staging.committed && !staging.awaiting.empty())
-				staging.retired = true;
-			else
-				cellRecoveryStaging_.erase(entry);
+		if (staging.retirement != Retirement::None)
 			continue;
-		}
 		if (result.replacement == reply.lost)
 			continue;
-		if (staging.committed && !result.committed)
+		// 存活目标可能需要先重连才能丢弃旧安装，不能等旧安装清空后才登记地址。
+		for (const auto& [cid, address] : reply.targetRoutes)
+			queueRecoveryPeer(cid, address);
+		if (staging.committed)
 		{
-			// 缩容后的第二次故障会暂停布局。清理已发出的安装，不再等待继续提交。
-			if (staging.shrink)
-				staging.retired = true;
-			continue;
+			if (!result.committed || result.replacementVersion < staging.version)
+				continue;
+			if (result.replacementVersion > staging.version)
+			{
+				// 已切换路由的实体另走激活；对未切换的先清理旧安装，再按新布局重发备份。
+				staging.replanning = true;
+				if (staging.hasPendingInstall())
+					continue;
+			}
+			else if (staging.replanning)
+				continue;
 		}
+		staging.mayInstall = result.committed;
 		if (staging.target != result.replacement || staging.version != result.replacementVersion ||
 			staging.committed != result.committed)
 		{
 			staging.target = result.replacement;
 			staging.version = result.replacementVersion;
 			staging.committed = result.committed;
+			staging.replanning = false;
 			staging.targetProcess = result.replacementProcess;
 			staging.shrink = std::move(result.shrink);
 			staging.nextEntity = 0;
-			staging.awaiting.clear();
+			staging.lastTarget = 0;
+			staging.targets.clear();
 		}
 	}
 
@@ -238,7 +263,8 @@ void Baseapp::onCellRecoveryScope(Network::Channel* channel, MemoryStream& strea
 					pending->second.key.space == space && pending->second.managerSession == loss.managerSession;
 			});
 		};
-		if (scope == Scope::MANAGED || scope == Scope::RETIRED || scope == Scope::CONFIRMED_EXIT)
+		if (scope == Scope::MANAGED || scope == Scope::RETIRED || scope == Scope::CONFIRMED_EXIT ||
+			scope == Scope::CLOSING)
 		{
 			if (!candidates.managed)
 			{
@@ -250,8 +276,13 @@ void Baseapp::onCellRecoveryScope(Network::Channel* channel, MemoryStream& strea
 			if (scope == Scope::CONFIRMED_EXIT)
 			{
 				if (!candidates.handoffs.empty() || !candidates.routed.empty())
-					confirmedCellLosses_.push_back({reply.lost, loss.session, loss.managerSession, space, result.layoutVersion,
-						std::move(candidates.handoffs), std::move(candidates.routed)});
+					confirmedCellLosses_.push_back({reply.lost, loss.session, result.sourceProcess, loss.managerSession,
+						space, result.layoutVersion, std::move(candidates.handoffs), std::move(candidates.routed)});
+			}
+			else if (scope == Scope::CLOSING)
+			{
+				// 重连也不会补发断链期间的 onLoseCell，保留路由直到收到 REMOVED。
+				continue;
 			}
 			else if (scope == Scope::MANAGED && !components.findComponentChannel(CELLAPP_TYPE, reply.lost))
 				continue;
@@ -262,11 +293,11 @@ void Baseapp::onCellRecoveryScope(Network::Channel* channel, MemoryStream& strea
 		}
 		else if (scope == Scope::REMOVED)
 		{
-			// 删完的布局已没有版本可查，只清理已登记的激活等待，不再恢复实体。
+			// 布局已经删除，即使 Base 尚未收到退出确认，也不再保留指向此 Space 的旧路由。
 			INFO_MSG(fmt::format("Baseapp::cellRecovery: Space already removed, space={}, cellapp={}.\n",
 				space, reply.lost));
-			if (hasPendingActivation())
-				confirmedCellLosses_.push_back({reply.lost, loss.session, loss.managerSession, space, 0,
+			if (!candidates.routed.empty())
+				confirmedCellLosses_.push_back({reply.lost, loss.session, 0, loss.managerSession, space, 0,
 					{}, std::move(candidates.routed)});
 		}
 		else if (scope == Scope::LEGACY && !candidates.managed && candidates.handoffs.empty())
@@ -311,34 +342,53 @@ void Baseapp::processConfirmedCellLosses()
 	{
 		auto& batch = confirmedCellLosses_.front();
 		const auto* cell = components.findComponentChannel(CELLAPP_TYPE, batch.lost);
+		// 已删除的 Space 与进程是否在线无关，仍按原 Space 和 Cell 路由核对实体。
 		if (batch.managerSession != manager->sessionEpoch() ||
-			(cell && !cell->isDestroyed() && cell->condemn() == 0))
+			(batch.version && cell && !cell->isDestroyed() && cell->condemn() == 0))
 		{
 			confirmedCellLosses_.pop_front();
 			continue;
 		}
 		const bool isHandoff = !batch.handoffs.empty();
 		auto& ids = isHandoff ? batch.handoffs : batch.routed;
-		const CellRecovery::LostReal loss{batch.lost, batch.session, batch.space, batch.version, batch.managerSession};
+		const CellRecovery::LostReal loss{batch.lost, batch.session, batch.process, batch.space, batch.version,
+			batch.managerSession};
 		SmartPointer<Entity> entity(findEntity(ids.back()));
 		const auto activation = recoveryActivations_.find(ids.back());
+		bool awaitTeleport = false;
 		if (activation != recoveryActivations_.end() && activation->second.target == batch.lost &&
-			activation->second.key.space == batch.space &&
-			(!batch.version || activation->second.key.replacementVersion == batch.version) &&
+			(activation->second.key.space == batch.space ||
+			 (batch.version && activation->second.resumingTeleport)) &&
+			(!batch.version || (activation->second.key.replacementVersion <= batch.version &&
+				activation->second.targetProcess == batch.process)) &&
 			activation->second.managerSession == batch.managerSession)
 		{
-			if (entity)
-				entity->cancelPartitionRestore();
-			releaseRecoveryActivation(activation->second.key);
-			recoveryActivations_.erase(activation);
+			if (!batch.version && activation->second.resumingTeleport && entity && entity->cellEntityCall() &&
+				entity->cellEntityCall()->componentID() == batch.lost)
+			{
+				// 旧 Space 删除时，目标进程可能还在等待 Base 应用新 Space 的快照。
+				activation->second.spaceRemoved = true;
+				activation->second.retryAt = 0;
+				awaitTeleport = true;
+			}
+			else
+			{
+				if (entity)
+					entity->cancelPartitionRestore();
+				releaseRecoveryActivation(activation->second.key);
+				recoveryActivations_.erase(activation);
+			}
 		}
 		if (entity && batch.version)
 		{
-			if (isHandoff)
-				entity->onPartitionCellExit(loss);
+			entity->onPartitionCellExit(loss);
 			if (recoverPartitionReal(*entity, loss))
 				++batch.lostReals;
 		}
+		else if (!awaitTeleport && entity && !entity->isDestroyed() && !entity->hasPendingCellTransfer() &&
+			entity->spaceID() == batch.space && entity->cellEntityCall() &&
+			entity->cellEntityCall()->componentID() == batch.lost)
+			entity->loseCell();
 		ids.pop_back();
 		if (batch.handoffs.empty() && batch.routed.empty())
 		{
@@ -373,6 +423,8 @@ bool Baseapp::recoverPartitionReal(Entity& entity, const CellRecovery::LostReal&
 
 void Baseapp::processCellRecoveryStaging()
 {
+	using Retirement = CellRecoveryStaging::Retirement;
+	using CellRecovery::RestoreAction;
 	auto entry = cellRecoveryStaging_.upper_bound(lastStagingGroup_);
 	if (entry == cellRecoveryStaging_.end())
 		entry = cellRecoveryStaging_.begin();
@@ -384,20 +436,11 @@ void Baseapp::processCellRecoveryStaging()
 	const bool managerMatches = manager && !manager->isDestroyed() && manager->condemn() == 0 &&
 		manager->sessionEpoch() == loss.managerSession;
 	if ((manager && !managerMatches) || isShuttingdown())
-		staging.retired = true;
+		staging.retire(Retirement::Discard);
 
 	const auto now = timestamp();
-	if (staging.retired && !staging.committed)
-	{
-		cellRecoveryStaging_.erase(entry);
-		return;
-	}
-	if (staging.retired && staging.awaiting.empty())
-	{
-		cellRecoveryStaging_.erase(entry);
-		return;
-	}
-	if (managerMatches && now >= staging.nextQuery)
+	const bool retired = staging.retirement != Retirement::None;
+	if (staging.retirement != Retirement::Gone && managerMatches && !isShuttingdown() && now >= staging.nextQuery)
 	{
 		// READY 可以晚于丢失确认，也可能因替代节点变化而撤销。只向原管理器查询。
 		staging.nextQuery = now + stampsPerSecond();
@@ -406,130 +449,164 @@ void Baseapp::processCellRecoveryStaging()
 		(*bundle) << loss.cellapp << loss.cellSession << uint16(1) << loss.space << uint8(1);
 		manager->send(bundle);
 	}
-	if (!staging.target && !staging.shrink)
-		return;
-
-	using CellRecovery::RestoreAction;
-	// 每 Tick 只处理一组，最多检查八个实体。单份大备份独占本 Tick 的发送量。
 	constexpr size_t maxPerTick = 8;
 	constexpr size_t maxBytesPerTick = 1024 * 1024;
+	const bool maySend = !retired && managerMatches && (!staging.committed || staging.mayInstall) &&
+		(staging.target || staging.shrink);
+	const auto loseOldRoute = [&](ENTITY_ID id)
+	{
+		if (auto* entity = findEntity(id); entity && entity->isLostPartitionReal(loss))
+			entity->loseCell();
+	};
+	// 单独推进备份分流。离线目标不占发送名额，也不阻塞尚未分流的实体。
+	for (size_t work = 0; (retired || maySend) && work < maxPerTick &&
+		staging.nextEntity < staging.entities.size(); ++work)
+	{
+		const auto id = staging.entities[staging.nextEntity++];
+		if (retired)
+		{
+			loseOldRoute(id);
+			continue;
+		}
+		auto* entity = findEntity(id);
+		if (!entity || !entity->partitionRecoveryCellData(loss))
+			continue;
+		COMPONENT_ID target = staging.target;
+		uint64 process = staging.targetProcess;
+		if (staging.shrink)
+		{
+			const auto& plan = *staging.shrink;
+			float x = 0.f, z = 0.f;
+			entity->partitionRecoveryPosition(x, z);
+			const auto* cell = plan.layout.cellAt(x, z);
+			// 属主的业务实体不按坐标分流，否则新的属主无法接管业务 Space。
+			target = entity->isCreatedSpace() ? plan.layout.owner : cell ? cell->cellappID : 0;
+			const auto found = plan.processes.find(target);
+			if (found == plan.processes.end())
+			{
+				loseOldRoute(id);
+				continue;
+			}
+			process = found->second;
+		}
+		auto& queue = staging.targets[target];
+		queue.process = process;
+		queue.queued.push_back(id);
+	}
+
 	size_t remaining = maxPerTick;
 	size_t bytes = 0;
-	const auto send = [&](Network::Channel& target, CellRecoveryStaging::Pending& pending,
-		Entity& entity, const std::vector<uint8>& backup)
+	const auto send = [&](Network::Channel& channel, uint64 process, Entity& entity, const std::vector<uint8>& backup)
 	{
 		if (bytes && backup.size() > maxBytesPerTick - bytes)
 			return false;
 		auto* bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
 		bundle->newMessage(CellappInterface::reqStageRecoveryCellBackup);
 		CellRecovery::StageKey{loss.cellapp, loss.space, loss.layoutVersion, staging.version, entity.id()}.write(*bundle);
-		CellRecovery::RecoveryProcesses{CellRecovery::recoveryProcessID(), pending.process}.write(*bundle);
+		CellRecovery::RecoveryProcesses{CellRecovery::recoveryProcessID(), process}.write(*bundle);
 		(*bundle) << static_cast<uint8>(staging.committed ? RestoreAction::Install : RestoreAction::Stage)
 			<< static_cast<uint8>(entity.isCreatedSpace()) << entity.pScriptModule()->getUType()
 			<< entity.recoveryRoutingEpoch();
 		bundle->appendBlob(backup.data(), backup.size());
-		pending.session = target.sessionEpoch();
-		pending.retryAt = now + 3 * stampsPerSecond();
-		target.send(bundle);
+		channel.send(bundle);
 		bytes += backup.size();
 		return true;
 	};
-
-	for (auto pending = staging.awaiting.begin(); pending != staging.awaiting.end() && remaining &&
-		bytes < maxBytesPerTick;)
+	const auto retryAt = now + 3 * stampsPerSecond();
+	bool hasOutstanding = false;
+	if (staging.retirement != Retirement::Gone)
 	{
-		auto& request = pending->second;
-		if (staging.shrink && hasConfirmedCellProcessExit(request.target, request.process))
+		auto peer = staging.targets.upper_bound(staging.lastTarget);
+		// 等回执的窗口按目标隔离，实际工作和备份字节仍共用整个 BaseApp 的 Tick 预算。
+		for (size_t checked = 0, count = staging.targets.size(); checked < count && remaining &&
+			bytes < maxBytesPerTick; ++checked)
 		{
-			const auto id = pending->first;
-			pending = staging.awaiting.erase(pending);
-			--remaining;
-			if (auto* entity = findEntity(id); entity && entity->partitionRecoveryCellData(loss))
-				entity->loseCell();
-			continue;
-		}
-		auto* target = components.findComponentChannel(CELLAPP_TYPE, request.target);
-		if (!target || target->isDestroyed() || target->condemn() != 0 ||
-			(request.retryAt > now && request.session == target->sessionEpoch()))
-		{
-			++pending;
-			continue;
-		}
-		--remaining;
-		auto* entity = findEntity(pending->first);
-		const auto* backup = entity ? entity->partitionRecoveryCellData(loss) : nullptr;
-		if (request.discarding || staging.retired || !backup)
-		{
-			if (staging.committed)
+			if (peer == staging.targets.end())
+				peer = staging.targets.begin();
+			auto& [cid, queue] = *peer++;
+			staging.lastTarget = cid;
+			if (!queue.exited && queue.process && hasConfirmedCellProcessExit(cid, queue.process))
+				staging.confirmTargetExit(queue);
+			auto* channel = components.findComponentChannel(CELLAPP_TYPE, cid);
+			const bool connected = channel && !channel->isDestroyed() && channel->condemn() == 0;
+			for (auto pending = queue.awaiting.begin(); pending != queue.awaiting.end() && remaining &&
+				bytes < maxBytesPerTick;)
 			{
-				request.discarding = true;
-				request.session = target->sessionEpoch();
-				request.retryAt = now + 3 * stampsPerSecond();
-				sendRecoveryAction(*target, {loss.cellapp, loss.space, loss.layoutVersion, staging.version, pending->first},
-					request.process, RestoreAction::Discard);
+				const auto id = pending->first;
+				if (queue.exited)
+				{
+					pending = queue.awaiting.erase(pending);
+					--remaining;
+					if (retired)
+						loseOldRoute(id);
+					continue;
+				}
+				auto& request = pending->second;
+				if (!connected || (request.retryAt > now && request.session == channel->sessionEpoch()))
+				{
+					++pending;
+					continue;
+				}
+				auto* entity = findEntity(id);
+				const auto* backup = entity ? entity->partitionRecoveryCellData(loss) : nullptr;
+				if (request.discarding || retired || staging.replanning || !backup)
+				{
+					--remaining;
+					if (!staging.committed)
+					{
+						pending = queue.awaiting.erase(pending);
+						continue;
+					}
+					request.discarding = true;
+					sendRecoveryAction(*channel, {loss.cellapp, loss.space, loss.layoutVersion, staging.version, id},
+						queue.process, RestoreAction::Discard);
+				}
+				else
+				{
+					if (!maySend || staging.replanning)
+					{
+						++pending;
+						continue;
+					}
+					--remaining;
+					if (!send(*channel, queue.process, *entity, *backup))
+						break;
+				}
+				request.session = channel->sessionEpoch();
+				request.retryAt = retryAt;
 				++pending;
 			}
-			else
-				pending = staging.awaiting.erase(pending);
-		}
-		else
-		{
-			if (managerMatches && (!staging.committed || staging.mayInstall))
-				send(*target, request, *entity, *backup);
-			++pending;
-		}
-	}
-	while (managerMatches && !staging.retired && (!staging.committed || staging.mayInstall) &&
-		remaining && bytes < maxBytesPerTick && staging.awaiting.size() < maxPerTick &&
-		staging.nextEntity < staging.entities.size())
-	{
-		--remaining;
-		const auto id = staging.entities[staging.nextEntity];
-		auto* entity = findEntity(id);
-		const auto* backup = entity ? entity->partitionRecoveryCellData(loss) : nullptr;
-		if (backup)
-		{
-			CellRecoveryStaging::Pending request{staging.target, staging.targetProcess};
-			if (staging.shrink)
+			while (!retired && !staging.replanning && !queue.exited && maySend && connected &&
+				remaining && bytes < maxBytesPerTick && !queue.queued.empty() && queue.awaiting.size() < maxPerTick)
 			{
-				const auto& plan = *staging.shrink;
-				float x = 0.f, z = 0.f;
-				entity->partitionRecoveryPosition(x, z);
-				const auto* cell = plan.layout.cellAt(x, z);
-				// 布局属主的业务实体必须恢复到新属主，普通实体按备份坐标选择当前区域。
-				request.target = entity->isCreatedSpace() ? plan.layout.owner : cell ? cell->cellappID : 0;
-				const auto process = plan.processes.find(request.target);
-				if (process == plan.processes.end())
+				--remaining;
+				const auto id = queue.queued.front();
+				auto* entity = findEntity(id);
+				const auto* backup = entity ? entity->partitionRecoveryCellData(loss) : nullptr;
+				if (backup)
 				{
-					++staging.nextEntity;
-					entity->loseCell();
-					continue;
+					if (!send(*channel, queue.process, *entity, *backup))
+						break;
+					queue.awaiting.emplace(id, CellRecoveryStaging::Pending{channel->sessionEpoch(), retryAt});
 				}
-				request.process = process->second;
-				if (hasConfirmedCellProcessExit(request.target, request.process))
-				{
-					++staging.nextEntity;
-					entity->loseCell();
-					continue;
-				}
+				queue.queued.pop_front();
 			}
-			auto* target = components.findComponentChannel(CELLAPP_TYPE, request.target);
-			if (target && !target->isDestroyed() && target->condemn() == 0 &&
-				!send(*target, request, *entity, *backup))
-				break;
-			staging.awaiting.emplace(id, request);
 		}
-		++staging.nextEntity;
+		hasOutstanding = std::any_of(staging.targets.begin(), staging.targets.end(), [&](const auto& peer)
+		{
+			const auto& queue = peer.second;
+			return (staging.committed && !queue.awaiting.empty()) || (!retired && !queue.queued.empty());
+		});
 	}
-	if (staging.committed && staging.nextEntity == staging.entities.size() && staging.awaiting.empty() &&
-		!staging.activating)
+	if ((retired || (staging.committed && !staging.replanning)) && staging.nextEntity == staging.entities.size() &&
+		!hasOutstanding && !staging.activating)
 		cellRecoveryStaging_.erase(entry);
 }
 
 void Baseapp::releaseRecoveryActivation(const CellRecovery::StageKey& key)
 {
 	const auto staging = cellRecoveryStaging_.find({key.lost, key.space});
-	if (staging != cellRecoveryStaging_.end() && staging->second.version == key.replacementVersion &&
+	if (staging != cellRecoveryStaging_.end() && staging->second.loss.layoutVersion == key.originalVersion &&
 		staging->second.activating)
 		--staging->second.activating;
 }
@@ -537,13 +614,17 @@ void Baseapp::releaseRecoveryActivation(const CellRecovery::StageKey& key)
 void Baseapp::onStageRecoveryCellBackup(Network::Channel* channel, MemoryStream& stream)
 {
 	using CellRecovery::RestoreAction;
+	using Retirement = CellRecoveryStaging::Retirement;
 	BoundedStreamReader reader(stream);
 	CellRecovery::StageKey key;
 	CellRecovery::RecoveryProcesses processes;
 	uint8 action = 0;
 	uint8 accepted = 0;
+	uint8 resumeTeleport = 0;
 	const bool parsed = key.read(reader) && processes.read(reader) && reader.read(action) &&
-		action <= static_cast<uint8>(RestoreAction::Discard) && reader.read(accepted) && accepted <= 1 && reader.empty();
+		action <= static_cast<uint8>(RestoreAction::ResumeTeleport) && reader.read(accepted) && accepted <= 1 &&
+		(reader.empty() || (action == static_cast<uint8>(RestoreAction::Activate) && accepted &&
+			reader.read(resumeTeleport) && resumeTeleport == 1 && reader.empty()));
 	stream.done();
 	auto& components = Components::getSingleton();
 	if (!parsed || !channel || channel->isExternal() || channel->isDestroyed() ||
@@ -551,26 +632,59 @@ void Baseapp::onStageRecoveryCellBackup(Network::Channel* channel, MemoryStream&
 		processes.base != CellRecovery::recoveryProcessID())
 		return;
 	const auto operation = static_cast<RestoreAction>(action);
-	if (operation == RestoreAction::Activate || operation == RestoreAction::Discard)
+	if (operation == RestoreAction::Activate || operation == RestoreAction::Discard ||
+		operation == RestoreAction::ResumeTeleport)
 	{
 		const auto pending = recoveryActivations_.find(key.entity);
 		if (pending != recoveryActivations_.end() && pending->second.key == key &&
 			pending->second.targetProcess == processes.target && pending->second.target == channel->componentID() &&
 			pending->second.session == channel->sessionEpoch())
 		{
+			if (pending->second.resumingTeleport)
+			{
+				if (operation == RestoreAction::ResumeTeleport && accepted)
+				{
+					const bool spaceRemoved = pending->second.spaceRemoved;
+					releaseRecoveryActivation(key);
+					recoveryActivations_.erase(pending);
+					auto* entity = findEntity(key.entity);
+					if (spaceRemoved && entity && entity->spaceID() == key.space && entity->cellEntityCall() &&
+						entity->cellEntityCall()->componentID() == channel->componentID())
+						entity->loseCell();
+				}
+				return;
+			}
+			if (operation == RestoreAction::ResumeTeleport)
+				return;
 			if (pending->second.discarding != (operation == RestoreAction::Discard))
 				return;
-			releaseRecoveryActivation(key);
-			recoveryActivations_.erase(pending);
-			if (operation == RestoreAction::Discard)
-				return;
+			const auto staging = cellRecoveryStaging_.find({key.lost, key.space});
+			const bool gone = staging != cellRecoveryStaging_.end() &&
+				staging->second.loss.layoutVersion == key.originalVersion && staging->second.retirement == Retirement::Gone;
 			SmartPointer<Entity> entity(findEntity(key.entity));
-			if (!entity || entity->spaceID() != key.space || !entity->cellEntityCall() ||
-				entity->cellEntityCall()->componentID() != channel->componentID())
+			const bool applies = operation == RestoreAction::Activate && entity && entity->partitionRestorePending() &&
+				entity->spaceID() == key.space && entity->cellEntityCall() &&
+				entity->cellEntityCall()->componentID() == channel->componentID();
+			const bool resume = applies && accepted && !gone && resumeTeleport;
+			if (resume)
+			{
+				pending->second.resumingTeleport = true;
+				pending->second.retryAt = timestamp() + 3 * stampsPerSecond();
+			}
+			else
+			{
+				releaseRecoveryActivation(key);
+				recoveryActivations_.erase(pending);
+			}
+			if (!applies)
 				return;
-			if (accepted)
+			if (accepted && !gone)
 			{
 				entity->finishPartitionRestore();
+				// Base 已解除恢复等待，Cell 才能执行回调里提交的跨 Space 传送。
+				if (resume && !entity->isDestroyed() && entity->cellEntityCall() &&
+					entity->cellEntityCall()->componentID() == channel->componentID() && entity->spaceID() == key.space)
+					sendRecoveryAction(*channel, key, processes.target, RestoreAction::ResumeTeleport);
 				INFO_MSG(fmt::format("Baseapp::cellRecovery: restored entity={}, space={}, version={}, target={}.\n",
 					key.entity, key.space, key.replacementVersion, channel->componentID()));
 			}
@@ -582,7 +696,7 @@ void Baseapp::onStageRecoveryCellBackup(Network::Channel* channel, MemoryStream&
 			}
 			return;
 		}
-		if (operation == RestoreAction::Activate)
+		if (operation != RestoreAction::Discard)
 			return;
 	}
 
@@ -591,24 +705,30 @@ void Baseapp::onStageRecoveryCellBackup(Network::Channel* channel, MemoryStream&
 		return;
 	auto& staging = entry->second;
 	if ((operation != RestoreAction::Stage) != staging.committed || key.originalVersion != staging.loss.layoutVersion ||
-		key.replacementVersion != staging.version)
+		key.replacementVersion != staging.version || staging.retirement == Retirement::Gone)
 		return;
-	const auto pending = staging.awaiting.find(key.entity);
-	if (pending == staging.awaiting.end() || pending->second.discarding != (operation == RestoreAction::Discard) ||
-		channel->componentID() != pending->second.target || channel->sessionEpoch() != pending->second.session ||
-		processes.target != pending->second.process)
+	const auto target = channel->componentID();
+	const auto peer = staging.targets.find(target);
+	if (peer == staging.targets.end() || processes.target != peer->second.process)
+		return;
+	auto& queue = peer->second;
+	const auto pending = queue.awaiting.find(key.entity);
+	if (pending == queue.awaiting.end() || pending->second.discarding != (operation == RestoreAction::Discard) ||
+		channel->sessionEpoch() != pending->second.session)
 		return;
 	auto& request = pending->second;
-	const auto target = request.target;
-	const auto targetProcess = request.process;
+	const auto targetProcess = queue.process;
 	const auto targetSession = request.session;
 	if (operation == RestoreAction::Discard)
 	{
 		if (accepted)
 		{
-			staging.awaiting.erase(pending);
+			queue.awaiting.erase(pending);
 			INFO_MSG(fmt::format("Baseapp::cellRecovery: discarded installation, entity={}, space={}, version={}, target={}.\n",
 				key.entity, key.space, key.replacementVersion, target));
+			if (auto* entity = findEntity(key.entity); staging.retirement != Retirement::None &&
+				entity && entity->isLostPartitionReal(staging.loss))
+				entity->loseCell();
 		}
 		return;
 	}
@@ -617,16 +737,17 @@ void Baseapp::onStageRecoveryCellBackup(Network::Channel* channel, MemoryStream&
 	if (operation == RestoreAction::Install && accepted)
 	{
 		const auto* manager = components.getCellappmgrChannel();
-		if (isShuttingdown() || staging.retired || !staging.mayInstall || !manager ||
+		if (isShuttingdown() || staging.retirement != Retirement::None || staging.replanning ||
+			queue.exited || hasConfirmedCellProcessExit(target, targetProcess) || !manager ||
 			manager->isDestroyed() || manager->condemn() != 0 || manager->sessionEpoch() != staging.loss.managerSession ||
-			!entity || !entity->routeRecoveredCell(staging.loss, target))
+			!entity || !entity->routeRecoveredCell(staging.loss, *channel, targetProcess))
 		{
 			request.discarding = true;
 			request.retryAt = timestamp() + 3 * stampsPerSecond();
 			sendRecoveryAction(*channel, key, targetProcess, RestoreAction::Discard);
 			return;
 		}
-		staging.awaiting.erase(pending);
+		queue.awaiting.erase(pending);
 		const bool hasClient = entity->pScriptModule()->hasClient() && static_cast<Proxy*>(entity)->hasClient();
 		if (hasClient)
 		{
@@ -642,8 +763,12 @@ void Baseapp::onStageRecoveryCellBackup(Network::Channel* channel, MemoryStream&
 		sendRecoveryAction(*channel, key, targetProcess, RestoreAction::Activate, hasClient);
 		return;
 	}
-	staging.awaiting.erase(pending);
-	if (!entity || !entity->partitionRecoveryCellData(staging.loss))
+	// 暂停或重规划期间的拒绝不能判定备份无效。原方案恢复后可重发，换版则按旧安装清理。
+	if (operation == RestoreAction::Install && staging.retirement == Retirement::None &&
+		(staging.replanning || !staging.mayInstall || queue.exited))
+		return;
+	queue.awaiting.erase(pending);
+	if (!entity || !entity->isLostPartitionReal(staging.loss))
 		return;
 	if (accepted)
 	{
@@ -674,6 +799,30 @@ void Baseapp::processRecoveryActivations()
 		auto current = pending++;
 		lastRecoveryActivation_ = current->first;
 		auto& activation = current->second;
+		const auto staging = cellRecoveryStaging_.find({activation.key.lost, activation.key.space});
+		const bool gone = staging != cellRecoveryStaging_.end() &&
+			staging->second.loss.layoutVersion == activation.key.originalVersion &&
+			staging->second.retirement == CellRecoveryStaging::Retirement::Gone;
+		auto* entity = findEntity(current->first);
+		const bool sameCell = entity && entity->cellEntityCall() &&
+			entity->cellEntityCall()->componentID() == activation.target;
+		const bool currentRoute = sameCell && entity->spaceID() == activation.key.space;
+		activation.spaceRemoved |= gone;
+		// 目标的进程退出由 Space 级查询收口；不能在布局明确前丢掉新路由的备份。
+		const bool recentlyExited = hasConfirmedCellProcessExit(activation.target, activation.targetProcess);
+		const bool removedRouteExited = activation.resumingTeleport && activation.spaceRemoved && currentRoute &&
+			(recentlyExited || activation.targetExited);
+		if (recentlyExited && !removedRouteExited)
+			continue;
+		if (activation.spaceRemoved && (!activation.resumingTeleport || !sameCell || removedRouteExited))
+		{
+			const bool loseOldRoute = currentRoute && (entity->partitionRestorePending() || activation.resumingTeleport);
+			releaseRecoveryActivation(activation.key);
+			recoveryActivations_.erase(current);
+			if (loseOldRoute)
+				entity->loseCell();
+			continue;
+		}
 		if (now < activation.retryAt)
 			continue;
 		auto* channel = components.findComponentChannel(CELLAPP_TYPE, activation.target);
@@ -681,9 +830,19 @@ void Baseapp::processRecoveryActivations()
 		if (!channel || channel->isDestroyed() || channel->condemn() != 0)
 			continue;
 		activation.session = channel->sessionEpoch();
-		auto* entity = findEntity(current->first);
-		if (!entity || entity->spaceID() != activation.key.space ||
-			!entity->cellEntityCall() || entity->cellEntityCall()->componentID() != activation.target)
+		if (activation.resumingTeleport)
+		{
+			// 本地换图已更新 Space 时仍允许补发，直到 Cell 确认收到新路由的应用回执。
+			if (sameCell)
+				sendRecoveryAction(*channel, activation.key, activation.targetProcess, CellRecovery::RestoreAction::ResumeTeleport);
+			else
+			{
+				releaseRecoveryActivation(activation.key);
+				recoveryActivations_.erase(current);
+			}
+			continue;
+		}
+		if (!currentRoute)
 		{
 			activation.discarding = true;
 			sendRecoveryAction(*channel, activation.key, activation.targetProcess, CellRecovery::RestoreAction::Discard);
@@ -692,6 +851,33 @@ void Baseapp::processRecoveryActivations()
 		const bool hasClient = entity->pScriptModule()->hasClient() && static_cast<Proxy*>(entity)->hasClient();
 		sendRecoveryAction(*channel, activation.key, activation.targetProcess, CellRecovery::RestoreAction::Activate, hasClient);
 	}
+}
+
+void Baseapp::queueRecoveryPeer(COMPONENT_ID cid, const SpaceLayout::CellPeerRoute& address)
+{
+	auto* channel = Components::getSingleton().findComponentChannel(CELLAPP_TYPE, cid);
+	if (channel && !channel->isDestroyed() && channel->condemn() == 0)
+		return;
+	const Network::Address endpoint(address.internalIP, address.internalPort);
+	const auto saved = recoveryPeers_.find(cid);
+	if (saved != recoveryPeers_.end() && *saved->second.pIntAddr == endpoint)
+		return;
+
+	// 目标可能在本 Base 得到方案前就断链，此时只能用管理器确认的注册地址。
+	forgetRecoveryPeer(cid);
+	auto& peer = recoveryPeers_[cid];
+	peer.uid = getUserUID();
+	peer.cid = cid;
+	peer.componentType = CELLAPP_TYPE;
+	peer.pid = address.pid;
+	peer.globalOrderid = address.globalOrder;
+	peer.groupOrderid = address.groupOrder;
+	peer.gus = address.gus;
+	peer.extradata3 = 0;
+	peer.pIntAddr.reset(new Network::Address(endpoint));
+	peer.pExtAddr.reset(new Network::Address(address.externalIP, address.externalPort));
+	std::memcpy(peer.username, address.username.c_str(), address.username.size() + 1);
+	std::memcpy(peer.externalAddressEx, address.externalAddress.c_str(), address.externalAddress.size() + 1);
 }
 
 void Baseapp::forgetRecoveryPeer(COMPONENT_ID cid)

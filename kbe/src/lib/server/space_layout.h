@@ -451,7 +451,8 @@ struct CellPeerRoute
 	COMPONENT_GUS gus = 0;
 	std::string username, externalAddress;
 
-	void write(MemoryStream& stream) const
+	template<class Stream>
+	void write(Stream& stream) const
 	{
 		stream << internalIP << internalPort << externalIP << externalPort
 			<< pid << globalOrder << groupOrder << gus;
@@ -496,6 +497,7 @@ struct Packet
 	Layout layout;
 	Resources resources;
 	std::map<COMPONENT_ID, CellPeerRoute> cellPeerRoutes;
+	std::map<COMPONENT_ID, uint64> retiredRecoverySources;
 	bool success = true;
 	std::string error, key, value;
 
@@ -504,12 +506,17 @@ struct Packet
 		stream << sender << operation << spaceID << version << revision;
 		switch (operation)
 		{
-		case REPLACEMENT_CHECK: case REPLACEMENT_CHECKED: case REPLACEMENT_COMMIT:
+		case REPLACEMENT_CHECK: case REPLACEMENT_CHECKED:
 			stream << replacedCellApp << replacedLayoutVersion << replacementCellApp;
+			break;
+		case REPLACEMENT_COMMIT:
+			stream << replacedCellApp << replacedLayoutVersion << replacementCellApp;
+			writeRecoverySources(stream);
 			break;
 		case SHRINK_COMMIT:
 			layout.write(stream);
 			stream << replacedCellApp << replacedLayoutVersion;
+			writeRecoverySources(stream);
 			break;
 		case SHRINK_CHECKED:
 			stream << replacementProcess;
@@ -599,6 +606,33 @@ struct Packet
 		}
 	}
 
+	void writeRecoverySources(MemoryStream& stream) const
+	{
+		stream << static_cast<uint32>(retiredRecoverySources.size());
+		for (const auto& [source, originalVersion] : retiredRecoverySources)
+			stream << source << originalVersion;
+	}
+
+	bool readRecoverySources(BoundedStreamReader& reader)
+	{
+		uint32 count = 0;
+		if (!reader.read(count) || count > reader.remaining() / (sizeof(COMPONENT_ID) + sizeof(uint64)))
+			return false;
+		retiredRecoverySources.clear();
+		for (uint32 i = 0; i < count; ++i)
+		{
+			COMPONENT_ID source = 0;
+			uint64 originalVersion = 0;
+			if (!reader.read(source) || !source || source == replacedCellApp ||
+				(operation == REPLACEMENT_COMMIT && source == replacementCellApp) ||
+				!reader.read(originalVersion) || !originalVersion || originalVersion >= replacedLayoutVersion ||
+				(operation == SHRINK_COMMIT && layout.cellForApp(source)) ||
+				!retiredRecoverySources.emplace(source, originalVersion).second)
+				return false;
+		}
+		return true;
+	}
+
 	bool read(const MemoryStream& stream)
 	{
 		if (stream.length() > MAX_PACKET_BYTES)
@@ -615,7 +649,8 @@ struct Packet
 		case REPLACEMENT_CHECK: case REPLACEMENT_CHECKED: case REPLACEMENT_COMMIT:
 			if (!reader.read(replacedCellApp) || !replacedCellApp ||
 				!reader.read(replacedLayoutVersion) || !replacedLayoutVersion || replacedLayoutVersion >= version ||
-				!reader.read(replacementCellApp) || !replacementCellApp || replacementCellApp == replacedCellApp)
+				!reader.read(replacementCellApp) || !replacementCellApp || replacementCellApp == replacedCellApp ||
+				(operation == REPLACEMENT_COMMIT && !readRecoverySources(reader)))
 				return false;
 			break;
 		case SHRINK_COMMIT: case SHRINK_CHECKED: case SHRINK_CHECK:
@@ -624,7 +659,7 @@ struct Packet
 				return false;
 			if (!reader.read(replacedCellApp) || !replacedCellApp ||
 				!reader.read(replacedLayoutVersion) || !replacedLayoutVersion || replacedLayoutVersion >= version ||
-				(operation == SHRINK_COMMIT && layout.cellForApp(replacedCellApp)))
+				(operation == SHRINK_COMMIT && (layout.cellForApp(replacedCellApp) || !readRecoverySources(reader))))
 				return false;
 			break;
 		case REPLACEMENT_PREPARE: case BALANCE_ENROLL: case REQUEST: case PREPARE:
@@ -856,17 +891,59 @@ struct Transaction
 	{
 		COMPONENT_ID lost;
 		uint64 originalVersion;
+		uint64 sourceProcess;
 		COMPONENT_ID target;
 		uint64 targetSession;
 		uint64 process;
 		uint64 shrinkVersion = 0;
 		std::optional<Layout> shrinkLayout{};
 		std::map<COMPONENT_ID, Replacement::Peer> shrinkPeers{};
+		bool published = false;
 	};
 	std::optional<CommittedReplacement> committedReplacement;
+	struct RecoverySource
+	{
+		uint64 version = 0;
+		uint64 process = 0;
+	};
+	// 保留旧来源的退出证明，让尚未恢复的实体可以按当前布局重新安装。
+	std::map<COMPONENT_ID, RecoverySource> retiredRecoverySources;
 	uint64 lastReplacementVersion = 0;
 	uint64 replacementRetryAt = 0;
 	std::map<COMPONENT_ID, uint64> rejectedReplacements;
+
+	bool canStartCellRecovery(uint64 now) const
+	{
+		return activated && state == FAILED && suspended && !shutdownRequested && now >= replacementRetryAt;
+	}
+
+	bool needsRecoveryCommitReplay() const { return committedReplacement && !committedReplacement->published; }
+
+	void recordCommittedReplacement(CommittedReplacement recovery)
+	{
+		if (committedReplacement)
+			retiredRecoverySources.emplace(committedReplacement->lost,
+				RecoverySource{committedReplacement->originalVersion, committedReplacement->sourceProcess});
+		committedReplacement = std::move(recovery);
+	}
+
+	const CommittedReplacement* committedRecoveryFor(COMPONENT_ID cid) const
+	{
+		return committedReplacement && committedReplacement->lost == cid ? &*committedReplacement : nullptr;
+	}
+
+	RecoverySource recoverySource(COMPONENT_ID cid) const
+	{
+		if (const auto* committed = committedRecoveryFor(cid))
+			return {committed->originalVersion, committed->sourceProcess};
+		const auto source = retiredRecoverySources.find(cid);
+		return source == retiredRecoverySources.end() ? RecoverySource{} : source->second;
+	}
+
+	bool hasRecoverySource(COMPONENT_ID cid) const
+	{
+		return recoverySource(cid).version != 0;
+	}
 
 	bool canRestart(uint64 requestedVersion) const
 	{

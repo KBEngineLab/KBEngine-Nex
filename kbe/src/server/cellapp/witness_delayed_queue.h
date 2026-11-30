@@ -27,7 +27,7 @@ public:
 		if (buckets_.empty())
 		{
 			// One extra bucket prevents the maximum delay from colliding with the current tick bucket.
-			// 多一个桶可避免最大延迟与当前 Tick 的桶发生碰撞。
+			// 多一个bucket可避免最大延迟与当前 Tick 的bucket发生碰撞。
 			buckets_.resize(static_cast<std::size_t>(maximumIntervalTicks) + 1);
 			lastActivatedTick_ = currentTick;
 		}

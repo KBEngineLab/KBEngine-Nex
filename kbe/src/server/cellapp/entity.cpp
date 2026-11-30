@@ -272,14 +272,16 @@ void Entity::onInitializeScript()
 //-------------------------------------------------------------------------------------
 void Entity::installCoordinateNodes(CoordinateSystem* pCoordinateSystem)
 {
-	if(g_kbeSrvConfig.getCellApp().use_coordinate_system)
-		pCoordinateSystem->insert((KBEngine::CoordinateNode*)pEntityCoordinateNode());
+	auto* node = pEntityCoordinateNode();
+	if (g_kbeSrvConfig.getCellApp().use_coordinate_system && node && !node->pCoordinateSystem())
+		pCoordinateSystem->insert(node);
 }
 
 //-------------------------------------------------------------------------------------
 void Entity::uninstallCoordinateNodes(CoordinateSystem* pCoordinateSystem)
 {
-	if(g_kbeSrvConfig.getCellApp().use_coordinate_system)
+	if (g_kbeSrvConfig.getCellApp().use_coordinate_system &&
+		pEntityCoordinateNode() && pEntityCoordinateNode()->pCoordinateSystem() == pCoordinateSystem)
 	{
 		pCoordinateSystem->remove((KBEngine::CoordinateNode*)pEntityCoordinateNode());
 		pEntityCoordinateNode_ = new EntityCoordinateNode(this);
@@ -296,6 +298,10 @@ void Entity::onCoordinateNodesDestroy(EntityCoordinateNode* pEntityCoordinateNod
 //-------------------------------------------------------------------------------------
 void Entity::onDestroy(bool callScript)
 {
+	Cellapp::getSingleton().forgetLocalTeleport(id());
+	targetTeleportBackup_ = {};
+	activatingRecovery_ = false;
+	deferredRecoveryTeleport_.reset();
 	handoffCopies_.reset();
 	if(callScript && isReal())
 	{
@@ -1369,11 +1375,23 @@ void Entity::onRemoteMethodCall_(PropertyDescription* pComponentPropertyDescript
 //-------------------------------------------------------------------------------------
 void Entity::addCellDataToStream(COMPONENT_TYPE sendTo, uint32 flags, MemoryStream* mstream, bool useAliasID)
 {
+	EntityDef::context().currComponentType = g_componentType;
+	addPositionAndDirectionToStream(*mstream, useAliasID);
+	addCellPropertiesToStream(flags, mstream, useAliasID);
+}
+
+void Entity::addTeleportBackupToStream(MemoryStream& stream, const Position3D& pos, const Direction3D& dir)
+{
+	ADD_POSDIR_TO_STREAM(stream, pos, dir.dir);
+	addCellPropertiesToStream(ENTITY_CELL_DATA_FLAGS, &stream, false);
+}
+
+void Entity::addCellPropertiesToStream(uint32 flags, MemoryStream* mstream, bool useAliasID)
+{
 	// Cell 实体属性流中的组件必须保留 Cell 域，sendTo 仅描述本次流的接收方。
 	// Components in a Cell entity stream remain in the Cell domain; sendTo only identifies this stream's recipient.
 	EntityDef::context().currComponentType = g_componentType;
 
-	addPositionAndDirectionToStream(*mstream, useAliasID);
 	PyObjectPtr cellData(PyObject_GetAttrString(this, "__dict__"), PyObjectPtr::STEAL_REF);
 
 	ScriptDefModule::PROPERTYDESCRIPTION_MAP& propertyDescrs =
@@ -4244,6 +4262,7 @@ void Entity::teleportRefEntity(Entity* entity, Position3D& pos, Direction3D& dir
 		onTeleportFailure();
 		return;
 	}
+	EntityPtr target(entity);
 	
 	SPACE_ID lastSpaceID = this->spaceID();
 	
@@ -4279,7 +4298,12 @@ void Entity::teleportRefEntity(Entity* entity, Position3D& pos, Direction3D& dir
 		Space* space = Spaces::findSpace(spaceID);
 
 		// 如果要跳转的space不存在或者引用的entity是这个space的创建者且已经销毁， 那么都应该是跳转失败
-		if(space == NULL || !space->canAcceptNewEntities() || entity->isDestroyed())
+		if (!currspace || !currspace->isGood())
+		{
+			onTeleportFailure();
+			return;
+		}
+		if (space == NULL || !space->canAcceptNewEntities() || entity->isDestroyed())
 		{
 			if (entity->isDestroyed())
 			{
@@ -4301,11 +4325,29 @@ void Entity::teleportRefEntity(Entity* entity, Position3D& pos, Direction3D& dir
 			return;
 		}
 
+		auto& app = Cellapp::getSingleton();
+		const bool publishRoute = app.spacePartitioningEnabled() && baseEntityCall();
+		if (publishRoute && !app.prepareLocalTeleport(*this, spaceID, pos, dir, entity))
+		{
+			if (!isDestroyed())
+				onTeleportFailure();
+			return;
+		}
+
+		if (publishRoute)
+			Entity::bufferCallback(true);
 		currspace->removeEntity(this);
 		this->setPositionAndDirection(pos, dir);
 		space->addEntityAndEnterWorld(this);
+		if (publishRoute)
+		{
+			// 在目标 Space 的脚本能够再次换图前，先发布与目标位置绑定的快照。
+			app.publishLocalTeleport(*this);
+			Entity::bufferCallback(false);
+		}
 
-		onTeleportSuccess(entity, lastSpaceID);
+		if (!isDestroyed())
+			onTeleportSuccess(entity, lastSpaceID, !publishRoute);
 	}
 }
 
@@ -4519,6 +4561,23 @@ void Entity::teleportLocal(PyObject_ptr nearbyMBRef, Position3D& pos, Direction3
 }
 
 //-------------------------------------------------------------------------------------
+bool Entity::finishRecoveryActivation()
+{
+	activatingRecovery_ = hasDeferredRecoveryTeleport();
+	return activatingRecovery_;
+}
+
+void Entity::resumeRecoveryTeleport()
+{
+	activatingRecovery_ = false;
+	auto pending = std::move(deferredRecoveryTeleport_);
+	const auto* space = Spaces::findSpace(spaceID());
+	if (pending && !isDestroyed() && isReal() && space && space->isGood())
+		executeTeleport(pending->nearby.get(), pending->pos, pending->dir);
+	else if (pending && !isDestroyed() && isReal())
+		onTeleportFailure();
+}
+
 void Entity::teleport(PyObject_ptr nearbyMBRef, Position3D& pos, Direction3D& dir)
 {
 	// 当前目标仍在等 BaseApp 确认，不能先行离开本次交接的 Space。
@@ -4544,8 +4603,7 @@ void Entity::teleport(PyObject_ptr nearbyMBRef, Position3D& pos, Direction3D& di
 			4.2: 当前entity有base部分， 那么我们需要改变base所映射的cell部分(并且在未正式切换关系时baseapp上所有送达cell的消息都应该不被丢失)， 为了安全我们需要做一些工作
 	*/
 
-	Py_INCREF(this);
-
+	EntityPtr held(this);
 	// 前置回调是同步决策点，必须在任何本地移动或跨进程迁移状态变更之前执行一次。
 	// The pre-teleport callback is a synchronous decision point and must run once before any local move or cross-process migration state change.
 	if (!onTeleport())
@@ -4555,55 +4613,48 @@ void Entity::teleport(PyObject_ptr nearbyMBRef, Position3D& pos, Direction3D& di
 		if (!isDestroyed())
 			onTeleportFailure();
 
-		Py_DECREF(this);
 		return;
 	}
 
-	// 如果为None则是entity自己想在本space上跳转到某位置
-	if(nearbyMBRef == Py_None)
+	executeTeleport(nearbyMBRef, pos, dir);
+}
+
+void Entity::executeTeleport(PyObject* nearbyMBRef, Position3D& pos, Direction3D& dir)
+{
+	if (nearbyMBRef == Py_None)
 	{
-		// 直接执行操作
 		teleportLocal(nearbyMBRef, pos, dir);
+		return;
 	}
+
+	Entity* nearby = nullptr;
+	EntityCall* mailbox = nullptr;
+	if (PyObject_TypeCheck(nearbyMBRef, Entity::getScriptType()))
+		nearby = static_cast<Entity*>(nearbyMBRef);
+	else if (PyObject_TypeCheck(nearbyMBRef, EntityCall::getScriptType()))
+	{
+		mailbox = static_cast<EntityCall*>(nearbyMBRef);
+		nearby = Cellapp::getSingleton().findEntity(mailbox->id());
+	}
+	if (activatingRecovery_ && (nearby || mailbox) && (!nearby || nearby->spaceID() != spaceID()))
+	{
+		// Base 确认激活前仍持有原 Space 路由，换图必须等它解除等待。
+		if (!deferredRecoveryTeleport_)
+			deferredRecoveryTeleport_ = std::make_unique<RecoveryTeleport>(RecoveryTeleport{PyObjectPtr(nearbyMBRef), pos, dir});
+		else
+			onTeleportFailure();
+		return;
+	}
+	if (nearby)
+		teleportRefEntity(nearby, pos, dir);
+	else if (mailbox)
+		teleportRefEntityCall(mailbox, pos, dir);
 	else
 	{
-		//EntityCall* mb = NULL;
-
-		// 如果是entity则一定是在本cellapp上， 可以直接进行操作
-		if(PyObject_TypeCheck(nearbyMBRef, Entity::getScriptType()))
-		{
-			teleportRefEntity(static_cast<Entity*>(nearbyMBRef), pos, dir);
-		}
-		else
-		{
-			// 如果是entityCall, 先检查本cell上是否能够通过这个entityCall的ID找到entity
-			// 如果能找到则也是在本cellapp上可直接进行操作
-			if(PyObject_TypeCheck(nearbyMBRef, EntityCall::getScriptType()))
-			{
-				EntityCall* mb = static_cast<EntityCall*>(nearbyMBRef);
-				Entity* entity = Cellapp::getSingleton().findEntity(mb->id());
-				
-				if(entity)
-				{
-					teleportRefEntity(entity, pos, dir);
-				}
-				else
-				{
-					teleportRefEntityCall(mb, pos, dir);
-				}
-			}
-			else
-			{
-				// 如果不是entity， 也不是entityCall同时也不是None? 那肯定是输入错误
-				PyErr_Format(PyExc_Exception, "%s::teleport: %d, nearbyRef error!\n", scriptName(), id());
-				PyErr_PrintEx(0);
-
-				onTeleportFailure();
-			}
-		}
+		PyErr_Format(PyExc_Exception, "%s::teleport: %d, nearbyRef error!\n", scriptName(), id());
+		PyErr_PrintEx(0);
+		onTeleportFailure();
 	}
-	
-	Py_DECREF(this);
 }
 
 //-------------------------------------------------------------------------------------
@@ -4718,13 +4769,13 @@ void Entity::onTeleportFailure()
 }
 
 //-------------------------------------------------------------------------------------
-void Entity::onTeleportSuccess(PyObject* nearbyEntity, SPACE_ID lastSpaceID)
+void Entity::onTeleportSuccess(PyObject* nearbyEntity, SPACE_ID lastSpaceID, bool notifyBase)
 {
 	const uint64 callbackStart = scriptStageStartStamps();
 	const uint64 callbackSetupStart = scriptStageStartStamps();
 	const uint64 baseNotifyStart = scriptStageStartStamps();
 	EntityCall* mb = this->baseEntityCall();
-	if(mb)
+	if(mb && notifyBase)
 	{
 		_sendBaseTeleportResult(this->id(), mb->componentID(), this->spaceID(), lastSpaceID, true);
 	}

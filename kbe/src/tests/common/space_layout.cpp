@@ -615,25 +615,34 @@ int main()
 
 	MemoryStream scopedExit;
 	scopedExit << COMPONENT_ID(8002) << uint64(19) << uint16(1);
-	CellRecovery::ScopeResult{10, CellRecovery::Scope::CONFIRMED_EXIT, 7, 8005, 9}.write(scopedExit);
+	CellRecovery::ScopeResult{10, CellRecovery::Scope::CONFIRMED_EXIT, 7, 230, 8005, 9}.write(scopedExit);
 	BoundedStreamReader scopedExitReader(scopedExit);
 	CellRecovery::Reply reply;
 	MemoryStream invalidExit;
 	invalidExit << COMPONENT_ID(8002) << uint64(19) << uint16(1);
-	CellRecovery::ScopeResult{10, CellRecovery::Scope::CONFIRMED_EXIT, 0}.write(invalidExit);
+	CellRecovery::ScopeResult{10, CellRecovery::Scope::CONFIRMED_EXIT, 0, 230}.write(invalidExit);
 	BoundedStreamReader invalidExitReader(invalidExit);
+	MemoryStream missingProcess;
+	CellRecovery::ScopeResult{10, CellRecovery::Scope::CONFIRMED_EXIT, 7}.write(missingProcess);
+	BoundedStreamReader missingProcessReader(missingProcess);
 	MemoryStream invalidReplacement;
 	invalidReplacement << COMPONENT_ID(8002) << uint64(19) << uint16(1);
-	CellRecovery::ScopeResult{10, CellRecovery::Scope::CONFIRMED_EXIT, 7, 8005, 7}.write(invalidReplacement);
+	CellRecovery::ScopeResult{10, CellRecovery::Scope::CONFIRMED_EXIT, 7, 230, 8005, 7}.write(invalidReplacement);
 	BoundedStreamReader invalidReplacementReader(invalidReplacement);
 	MemoryStream committedScope;
-	CellRecovery::ScopeResult{10, CellRecovery::Scope::CONFIRMED_EXIT, 7, 8005, 9, true, 231}.write(committedScope);
+	CellRecovery::ScopeResult{10, CellRecovery::Scope::CONFIRMED_EXIT, 7, 230, 8005, 9, true, 231}.write(committedScope);
 	BoundedStreamReader committedScopeReader(committedScope);
 	CellRecovery::ScopeResult committedResult;
 	MemoryStream targetExit;
-	CellRecovery::ScopeResult{10, CellRecovery::Scope::CONFIRMED_EXIT, 7, 0, 0, false, 0, true}.write(targetExit);
+	CellRecovery::ScopeResult{10, CellRecovery::Scope::CONFIRMED_EXIT, 7, 230, 0, 0, false, 0, true}.write(targetExit);
 	BoundedStreamReader targetExitReader(targetExit);
 	CellRecovery::ScopeResult targetExitResult;
+	MemoryStream closingScope;
+	closingScope << COMPONENT_ID(8002) << uint64(19) << uint16(2);
+	CellRecovery::ScopeResult{10, CellRecovery::Scope::CLOSING}.write(closingScope);
+	CellRecovery::ScopeResult{11, CellRecovery::Scope::REMOVED}.write(closingScope);
+	BoundedStreamReader closingReader(closingScope);
+	CellRecovery::Reply closingReply;
 	const CellHandoff::Route route{8001, 8002, 2, 101, 102, 10, 7};
 	auto staleRoute = route;
 	--staleRoute.layoutVersion;
@@ -641,16 +650,21 @@ int main()
 	route.write(handoff);
 	BoundedStreamReader handoffReader(handoff);
 	CellHandoff::Route restoredRoute;
+	CellRecovery::ScopeResult missingProcessResult;
 	if (!check(reply.read(scopedExitReader) && reply.scopes.front().layoutVersion == 7 &&
+		reply.scopes.front().sourceProcess == 230 &&
 		reply.scopes.front().replacement == 8005 && reply.scopes.front().replacementVersion == 9,
 		"versioned_cell_exit_with_ready_replacement") ||
 		!check(!reply.read(invalidExitReader), "reject_unversioned_cell_exit") ||
+		!check(!missingProcessResult.read(missingProcessReader), "reject_cell_exit_without_source_process") ||
 		!check(!reply.read(invalidReplacementReader), "reject_nonadvancing_replacement_version") ||
 		!check(committedResult.read(committedScopeReader) && committedScopeReader.empty() &&
 			committedResult.committed && committedResult.replacementProcess == 231 &&
 			committedResult.replacementVersion == 9, "committed_recovery_scope") ||
 		!check(targetExitResult.read(targetExitReader) && targetExitReader.empty() &&
 			targetExitResult.replacementExited && !targetExitResult.replacement, "confirmed_replacement_exit") ||
+		!check(closingReply.read(closingReader) && closingReply.scopes[0].scope == CellRecovery::Scope::CLOSING &&
+			closingReply.scopes[1].scope == CellRecovery::Scope::REMOVED, "closing_scope_is_not_removed") ||
 		!check(restoredRoute.read(handoffReader) && restoredRoute == route, "versioned_cell_handoff") ||
 		!check(!route.sameAttempt(staleRoute), "reject_stale_handoff_layout"))
 		return 1;
@@ -671,12 +685,67 @@ int main()
 		!check(!dispatch.read(unknownProcessReader), "reject_teleport_reservation_without_target_process"))
 		return 1;
 
+	using PrepareAction = TeleportStatus::PrepareAction;
+	const auto readPrepare = [](PrepareAction action, uint64 targetProcess, uint64 exitedSource, bool partitioning)
+	{
+		MemoryStream stream;
+		TeleportStatus::PrepareRequest{12, 8001, 8002, 4, action, targetProcess, exitedSource}.write(stream, partitioning);
+		BoundedStreamReader reader(stream);
+		TeleportStatus::PrepareRequest request;
+		return request.read(reader, partitioning) && request.entity == 12 &&
+			request.source == 8001 && request.target == 8002 && request.epoch == 4 &&
+			request.action == action && request.targetProcess == targetProcess && request.exitedSourceProcess == exitedSource;
+	};
+	if (!check(readPrepare(PrepareAction::Validate, 0, 0, false), "legacy_teleport_prepare_format") ||
+		!check(readPrepare(PrepareAction::CheckAfterSourceExit, 231, 130, true) &&
+			!readPrepare(PrepareAction::CheckAfterSourceExit, 231, 0, true), "source_exit_check_requires_source_process") ||
+		!check(readPrepare(PrepareAction::DiscardTarget, 231, 0, true) &&
+			!readPrepare(PrepareAction::DiscardTarget, 0, 0, true), "target_discard_requires_target_process"))
+		return 1;
+
+	MemoryStream completedLocalTeleport;
+	TeleportStatus::LocalRoute{20, 32}.write(completedLocalTeleport);
+	BoundedStreamReader localReader(completedLocalTeleport);
+	TeleportStatus::LocalRoute localRoute;
+	MemoryStream readyWithoutSnapshot;
+	TeleportStatus::Prepared{8001, 8002, 4, TeleportStatus::READY, 20}.write(readyWithoutSnapshot);
+	BoundedStreamReader readyMissingSnapshot(readyWithoutSnapshot);
+	MemoryStream readyWithSnapshot;
+	TeleportStatus::Prepared{8001, 8002, 4, TeleportStatus::READY, 20}.write(readyWithSnapshot);
+	readyWithSnapshot << uint64(231);
+	const CellRecovery::BackupDigest targetDigest{1, 2, 3, 4, 5};
+	CellRecovery::writeBackupDigest(readyWithSnapshot, targetDigest);
+	readyWithSnapshot << uint8(1);
+	BoundedStreamReader readyReader(readyWithSnapshot);
+	MemoryStream rejected;
+	TeleportStatus::Prepared{8001, 8002, 4, TeleportStatus::REJECTED, 0, 231}.write(rejected);
+	BoundedStreamReader rejectedReader(rejected);
+	MemoryStream rejectedWithoutProcess;
+	TeleportStatus::Prepared{8001, 8002, 4, TeleportStatus::REJECTED}.write(rejectedWithoutProcess);
+	BoundedStreamReader rejectedMissingProcess(rejectedWithoutProcess);
+	BoundedStreamReader legacyRejection(rejectedWithoutProcess);
+	TeleportStatus::Prepared ready;
+	TeleportStatus::Prepared rejection;
+	uint64 targetProcess = 0;
+	CellRecovery::BackupDigest decodedTargetDigest{};
+	const TeleportStatus::LocalReceipt applied{231, 32};
+	if (!check(localRoute.read(localReader) && localRoute.space == 20 && localRoute.sequence == 32 &&
+			localReader.empty(), "local_teleport_result_roundtrip") ||
+		!check(!applied.needsApply(231, 32) && !applied.needsApply(231, 31) &&
+			applied.needsApply(231, 33) && applied.needsApply(232, 1), "local_teleport_ack_retry_is_idempotent") ||
+		!check(!ready.read(readyMissingSnapshot, true), "managed_teleport_ready_requires_snapshot") ||
+		!check(ready.read(readyReader, true) && ready.space == 20 &&
+			CellRecovery::readBackupSnapshotHeader(readyReader, targetProcess, decodedTargetDigest) &&
+			targetProcess == 231 && decodedTargetDigest == targetDigest && readyReader.remaining() == 1,
+			"managed_teleport_ready_binds_snapshot_to_destination") ||
+		!check(rejection.read(rejectedReader, true) && rejection.process == 231 && rejectedReader.empty() &&
+			!rejection.read(rejectedMissingProcess, true) && rejection.read(legacyRejection, false),
+			"managed_teleport_rejection_identifies_target_process_after_reconnect"))
+		return 1;
+
 	CellRecovery::CellBackup backup;
-	backup.cell = 8002;
-	backup.session = 19;
-	backup.space = 10;
-	backup.generation = 4;
-	backup.request = 31;
+	backup.bindRoute(8002, 19, 230, 10, 4);
+	backup.beginRequest(19, 31, 99);
 	MemoryStream backupStream;
 	backup.stamp().write(backupStream);
 	BoundedStreamReader backupReader(backupStream);
@@ -688,6 +757,57 @@ int main()
 		!check(!backup.matches(8002, 19, {10, 3, 31}), "prior_backup_generation") ||
 		!check(!backup.matches(8002, 19, {20, 4, 31}), "wrong_backup_space") ||
 		!check(!backup.matches(8002, 19, {10, 4, 30}), "prior_backup_request"))
+		return 1;
+
+	CellRecovery::BackupDigest digest{1, 2, 3, 4, 5}, recoveredDigest{};
+	MemoryStream snapshot;
+	snapshot << uint64(230);
+	CellRecovery::writeBackupDigest(snapshot, digest);
+	uint64 snapshotProcess = 0;
+	BoundedStreamReader emptySnapshot(snapshot);
+	if (!check(!CellRecovery::readBackupSnapshotHeader(emptySnapshot, snapshotProcess, recoveredDigest), "empty_route_snapshot"))
+		return 1;
+	snapshot << uint8(42);
+	BoundedStreamReader populatedSnapshot(snapshot);
+	if (!check(CellRecovery::readBackupSnapshotHeader(populatedSnapshot, snapshotProcess, recoveredDigest) &&
+			snapshotProcess == 230 &&
+			populatedSnapshot.remaining() == 1 && recoveredDigest == digest, "route_snapshot_wire_header"))
+		return 1;
+
+	backup.data = {42};
+	backup.digest = digest;
+	backup.bindRoute(8003, 20, 231, 10, 5);
+	if (!check(backup.ownsSnapshot(8003, 231, 10, 5) && !backup.ownsSnapshot(8002, 230, 10, 4) &&
+		!backup.matches(8002, 19, backupReply) && !backup.request && !backup.retryAt &&
+		backup.hasSnapshotOn(20) && backup.digest == digest, "installed_backup_follows_new_route"))
+		return 1;
+	backup.beginRequest(20, 32, 99);
+	if (!check(!backup.canRequest(20, 80) && backup.canRequest(21, 80) &&
+		!backup.hasSnapshotOn(21), "new_session_requests_full_snapshot_without_waiting"))
+		return 1;
+	backup.beginRequest(21, 33, 100);
+	if (!check(backup.ownsSnapshot(8003, 231, 10, 5) && backup.data == std::vector<uint8>{42} &&
+		!backup.ownsSnapshot(8003, 232, 10, 5) && !backup.ownsSnapshot(8003, 0, 10, 5) &&
+		!backup.ownsSnapshot(8003, 231, 10, 4) && !backup.ownsSnapshot(8003, 231, 11, 5) &&
+		backup.matches(8003, 21, {10, 5, 33}) && !backup.matches(8003, 20, {10, 5, 33}) &&
+		!backup.matches(8003, 21, {10, 5, 32}), "installed_backup_survives_reconnect_until_full_reply"))
+		return 1;
+
+	MemoryStream creationStream;
+	CellRecovery::CreationBackupStamp{23, 1}.write(creationStream);
+	BoundedStreamReader creationReader(creationStream);
+	CellRecovery::CreationBackupStamp creationRefresh;
+	backup.pendingCreation = 23;
+	if (!check(creationRefresh.read(creationReader) && creationReader.empty() &&
+		creationRefresh.refresh == 1 && creationRefresh.sequence == 23, "initialized_snapshot_wire_stamp") ||
+		!check(backup.awaitsCreationRefresh(8003, 20, 10, 5, creationRefresh.sequence) &&
+			!backup.awaitsCreationRefresh(8003, 21, 10, 5, creationRefresh.sequence) &&
+			!backup.awaitsCreationRefresh(8003, 20, 11, 5, creationRefresh.sequence) &&
+			!backup.awaitsCreationRefresh(8003, 20, 10, 6, creationRefresh.sequence) &&
+			!backup.awaitsCreationRefresh(8003, 20, 10, 5, 22), "initialized_snapshot_requires_original_creation_and_route"))
+		return 1;
+	backup.bindRoute(8003, 20, 231, 10, 6);
+	if (!check(!backup.awaitsCreationRefresh(8003, 20, 10, 6, 23), "initialized_snapshot_is_not_rebound_with_route"))
 		return 1;
 
 	auto replacementLayout = layout;
@@ -742,6 +862,41 @@ int main()
 	if (!check(!decodedCommit.read(commitMessage), "replacement_commit_rejects_lost_target"))
 		return 1;
 
+	Transaction recovery;
+	recovery.layout = three;
+	recovery.version = 7;
+	recovery.activated = true;
+	recovery.suspended = true;
+	recovery.advance(FAILED, 10);
+	if (!check(recovery.canStartCellRecovery(10) && recovery.layout.removeFailedCell(8001),
+		"first_confirmed_failure_can_shrink"))
+		return 1;
+	recovery.recordCommittedReplacement({8001, 7, 201, 0, 0, 0});
+	recovery.version = 8;
+	recovery.advance(COMMITTING, 11);
+	if (!check(!recovery.canStartCellRecovery(11), "recovery_waits_while_commit_is_in_progress"))
+		return 1;
+	recovery.advance(FAILED, 12);
+	if (!check(recovery.canStartCellRecovery(12) && recovery.needsRecoveryCommitReplay(),
+		"interrupted_commit_can_recover_after_replaying_to_survivors"))
+		return 1;
+	recovery.advance(ACTIVE, 13);
+	recovery.committedReplacement->published = true;
+	recovery.advance(FAILED, 14);
+	recovery.replacementRetryAt = 14;
+	if (!check(!recovery.canStartCellRecovery(13) && recovery.canStartCellRecovery(14) &&
+		!recovery.needsRecoveryCommitReplay() && recovery.layout.removeFailedCell(8002) &&
+		recovery.layout.participants().size() == 1,
+		"published_shrink_allows_second_recovery"))
+		return 1;
+	recovery.recordCommittedReplacement({8002, 8, 202, 0, 0, 0});
+	if (!check(!recovery.committedRecoveryFor(8001) && recovery.recoverySource(8001).version == 7 &&
+		recovery.recoverySource(8001).process == 201 && recovery.recoverySource(8002).process == 202 &&
+		recovery.hasRecoverySource(8001) && recovery.hasRecoverySource(8002) &&
+		!recovery.hasRecoverySource(8003) && recovery.recoverySource(8002).version == 8,
+		"latest_recovery_preserves_both_process_exit_proofs"))
+		return 1;
+
 	Packet shrinkCheck = commitReplacement;
 	shrinkCheck.operation = SHRINK_CHECKED;
 	shrinkCheck.replacementProcess = 924;
@@ -761,16 +916,48 @@ int main()
 		decodedShrink.layout.cellAt(-20.f, 10.f)->cellappID == 8003,
 		"shrink_commit_carries_authoritative_boundaries"))
 		return 1;
-	CellRecovery::ScopeResult shrinkScope{10, CellRecovery::Scope::CONFIRMED_EXIT, 7, 0, 9, true};
+	Packet secondShrink = shrinkCheck;
+	secondShrink.version = 9;
+	secondShrink.replacedCellApp = 8002;
+	secondShrink.replacedLayoutVersion = 8;
+	secondShrink.layout = recovery.layout;
+	secondShrink.retiredRecoverySources.emplace(8001, recovery.recoverySource(8001).version);
+	MemoryStream secondShrinkMessage;
+	secondShrink.write(secondShrinkMessage);
+	Packet decodedSecondShrink;
+	if (!check(decodedSecondShrink.read(secondShrinkMessage) &&
+		decodedSecondShrink.retiredRecoverySources == secondShrink.retiredRecoverySources,
+		"new_shrink_authorizes_previous_source_for_replanned_backups"))
+		return 1;
+	secondShrinkMessage.clear(false);
+	secondShrink.retiredRecoverySources.emplace(8003, 7);
+	secondShrink.write(secondShrinkMessage);
+	if (!check(!decodedSecondShrink.read(secondShrinkMessage), "recovery_sources_exclude_live_cell"))
+		return 1;
+
+	CellRecovery::ScopeResult shrinkScope{10, CellRecovery::Scope::CONFIRMED_EXIT, 7, 201, 0, 9, true};
 	shrinkScope.shrink.emplace(CellRecovery::ShrinkPlan{shrinkOwner, {{8002, 924}, {8003, 925}}});
 	MemoryStream shrinkReply;
 	shrinkReply << COMPONENT_ID(8001) << uint64(19) << uint16(1);
 	shrinkScope.write(shrinkReply);
+	CellPeerRoute recoveryTarget;
+	recoveryTarget.internalIP = 0x7f000001;
+	recoveryTarget.internalPort = 20013;
+	CellRecovery::Reply::writeTargetRoutes(shrinkReply, {{8003, recoveryTarget}});
 	BoundedStreamReader shrinkReader(shrinkReply);
 	if (!check(reply.read(shrinkReader) && reply.scopes.front().shrink &&
 		reply.scopes.front().shrink->layout.cellAt(-20.f, 10.f)->cellappID == 8003 &&
-		reply.scopes.front().shrink->processes.at(8003) == 925,
+		reply.scopes.front().shrink->processes.at(8003) == 925 && reply.targetRoutes.count(8003) == 1 &&
+		reply.targetRoutes.at(8003).internalIP == recoveryTarget.internalIP &&
+		reply.targetRoutes.at(8003).internalPort == recoveryTarget.internalPort,
 		"committed_shrink_routes_backups_by_position_to_bound_processes"))
+		return 1;
+	shrinkReply.clear(false);
+	shrinkReply << COMPONENT_ID(8001) << uint64(19) << uint16(1);
+	shrinkScope.write(shrinkReply);
+	CellRecovery::Reply::writeTargetRoutes(shrinkReply, {{8001, recoveryTarget}});
+	BoundedStreamReader unrelatedRoute(shrinkReply);
+	if (!check(!reply.read(unrelatedRoute), "reject_address_outside_recovery_plan"))
 		return 1;
 	shrinkReply.clear(false);
 	shrinkReply << COMPONENT_ID(8002) << uint64(19) << uint16(1);

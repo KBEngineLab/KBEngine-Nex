@@ -36,6 +36,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "server/script_timers.h"		
 #include "server/cell_handoff.h"
 #include "server/cell_recovery.h"
+#include "server/teleport_status.h"
 	
 namespace KBEngine{
 
@@ -167,6 +168,8 @@ public:
 		创建cell成功回调 
 	*/
 	void onGetCell(Network::Channel* pChannel, COMPONENT_ID componentID);
+	bool acceptInitialCellBackup(Network::Channel& channel, SPACE_ID space, uint64 creation, MemoryStream& stream);
+	void refreshInitialCellBackup(Network::Channel& channel, SPACE_ID space, uint64 creation, MemoryStream& stream);
 
 	/** 
 		丢失cell了的通知 
@@ -224,6 +227,7 @@ public:
 		客户端直接发送消息给cell实体
 	*/
 	void forwardEntityMessageToCellappFromClient(Network::Channel* pChannel, MemoryStream& s);
+	Network::Channel* cellChannelForClientInput();
 	
 	/**
 		发送消息到cellapp上
@@ -235,6 +239,7 @@ public:
 		传送回调
 	*/
 	void onTeleportCB(Network::Channel* pChannel, SPACE_ID spaceID, bool fromCellTeleport);  
+	void onLocalTeleport(Network::Channel* channel, MemoryStream& stream);
 	void onMigrationCellappReserve(Network::Channel* channel, MemoryStream& stream);
 	void onTeleportFailure();  
 	void onTeleportSuccess(SPACE_ID spaceID);
@@ -246,12 +251,13 @@ public:
 		COMPONENT_ID targetCellAppID, uint64 epoch, uint8 refreshWitness);
 	void onMigrationCellappEnd(Network::Channel* pChannel, COMPONENT_ID sourceCellAppID,
 		COMPONENT_ID targetCellAppID, uint64 epoch, SPACE_ID spaceID);
-	void onMigrationCellappPrepared(Network::Channel* pChannel, COMPONENT_ID sourceCellAppID,
-		COMPONENT_ID targetCellAppID, uint64 epoch, uint8 status);
+	void onMigrationCellappPrepared(Network::Channel* channel, MemoryStream& stream);
 	void onCellHandoff(Network::Channel* channel, MemoryStream& stream);
 	bool retryCellHandoff();
 	void onMigrationCellappOver(COMPONENT_ID sourceCellAppID, COMPONENT_ID targetCellAppID);
-	void commitMigrationCellapp(COMPONENT_ID sourceCellAppID, COMPONENT_ID targetCellAppID);
+	void commitMigrationCellapp(COMPONENT_ID sourceCellAppID, COMPONENT_ID targetCellAppID,
+		Network::Channel* channel = nullptr, std::unique_ptr<CellRecovery::CellBackup> backup = {},
+		PyObject* cellData = nullptr);
 	
 	/**
 		设置获取是否自动存档
@@ -284,10 +290,11 @@ public:
 		const MemoryStream& stream);
 	void onPartitionCellExit(const CellRecovery::LostReal& loss);
 	bool markPartitionRealLost(const CellRecovery::LostReal& loss);
+	bool isLostPartitionReal(const CellRecovery::LostReal& expected) const;
 	void loseCell();
 	const std::vector<uint8>* partitionRecoveryCellData(const CellRecovery::LostReal& expected) const;
 	void partitionRecoveryPosition(float& x, float& z) const;
-	bool routeRecoveredCell(const CellRecovery::LostReal& expected, COMPONENT_ID target);
+	bool routeRecoveredCell(const CellRecovery::LostReal& expected, const Network::Channel& target, uint64 targetProcess);
 	bool partitionRestorePending() const { return partitionRestorePending_; }
 	void finishPartitionRestore();
 	void cancelPartitionRestore();
@@ -378,19 +385,26 @@ protected:
 	uint64									migrationTargetSession_ = 0;
 	uint64									migrationTargetProcess_ = 0;
 	uint64									migrationWarningAt_ = 0;
+	std::unique_ptr<CellRecovery::LostReal>	migrationSourceLoss_;
+	bool									migrationDiscardPending_ = false;
 	bool									migrationRollbackPending_ = false;
 	bool									migrationWitnessPending_ = false;
 	bool									retryTeleport();
+	void									resolveRejectedTeleport();
 	void									resetTeleport();
 	void									refreshTeleportWitness();
 	void									requestRecoveryCellBackup();
 	void									resetRecoveryCellBackup();
+	std::unique_ptr<CellRecovery::CellBackup> decodeRecoveryCellBackup(MemoryStream& stream, PyObjectPtr& decoded);
+	void									bindRecoveryCellBackup(std::unique_ptr<CellRecovery::CellBackup> backup,
+												const Network::Channel& channel);
 	std::unique_ptr<CellRecovery::CellBackup>	recoveryCellBackup_;
 	uint64									cellBackupGeneration_ = 0;
+	TeleportStatus::LocalReceipt				localTeleportReceipt_;
 	CellHandoff::Route						cellHandoffRoute_;
 	CellHandoff::Action						cellHandoffAction_ = CellHandoff::NONE;
 	uint64									cellHandoffWarningAt_ = 0;
-	bool									cellHandoffSourceExited_ = false;
+	std::unique_ptr<CellRecovery::LostReal>	cellHandoffSourceLoss_;
 	std::unique_ptr<CellRecovery::LostReal>	cellHandoffTargetLoss_;
 	struct CellHandoffClientMessages
 	{
@@ -399,6 +413,7 @@ protected:
 	};
 	std::unique_ptr<CellHandoffClientMessages> cellHandoffClientMessages_;
 	void									finishCellHandoffSourceRelease();
+	void									restoreCellHandoffSource();
 	std::unique_ptr<CellRecovery::LostReal>	lostPartitionReal_;
 	bool									destroyCellAfterHandoff_ = false;
 	

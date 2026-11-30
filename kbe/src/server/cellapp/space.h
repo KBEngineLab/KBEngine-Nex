@@ -61,6 +61,7 @@ public:
 	*/
 	bool update();
 
+	void registerEntity(Entity* pEntity);
 	void addEntity(Entity* pEntity, bool recordMigrationStages = false);
 	void addEntityToNode(Entity* pEntity);
 
@@ -158,8 +159,8 @@ public:
 	RecoveryResult installRecoveryEntity(const CellRecovery::StageKey& key, COMPONENT_ID base, uint64 baseProcess,
 		ENTITY_SCRIPT_UID type, uint64 routingEpoch, bool ownsSpace, const std::string& data);
 	RecoveryResult finishRecoveryEntity(const CellRecovery::StageKey& key, COMPONENT_ID base, uint64 baseProcess,
-		bool activate, bool hasClient);
-	bool canAdmitAfterShrink() const;
+		bool activate, bool hasClient, bool& resumeTeleport);
+	EntityPtr findRecoveryTeleport(const CellRecovery::StageKey& key, COMPONENT_ID base, uint64 baseProcess);
 	bool checkReplacement(const SpaceLayout::Packet& packet);
 	bool commitReplacement(const SpaceLayout::Packet& packet, Network::Channel* manager);
 	void cancelReplacementCheck(uint64 version);
@@ -331,11 +332,12 @@ protected:
 	uint64						replacementManagerSession_ = 0;
 	COMPONENT_ID				replacedCellApp_ = 0;
 	uint64						replacedLayoutVersion_ = 0;
+	std::map<COMPONENT_ID, uint64> retiredRecoverySources_;
 	uint64						replacementCheckVersion_ = 0;
 	bool						replacementTemporary_ = false;
-	uint64						shrinkAdmissionUntil_ = 0;
 	struct RecoveryInstallation
 	{
+		CellRecovery::StageKey key;
 		COMPONENT_ID base;
 		uint64 baseProcess;
 		EntityPtr entity;

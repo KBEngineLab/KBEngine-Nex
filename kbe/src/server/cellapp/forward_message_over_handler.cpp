@@ -23,65 +23,34 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "entitydef/entities.h"
 #include "common/memorystream.h"
 #include "entity.h"
-#include "space.h"
-#include "spaces.h"
+
+#include <utility>
 
 namespace KBEngine{	
 
 //-------------------------------------------------------------------------------------
 FMH_Baseapp_onEntityGetCellFrom_onCreateCellEntityInNewSpaceFromBaseapp::
-FMH_Baseapp_onEntityGetCellFrom_onCreateCellEntityInNewSpaceFromBaseapp(Entity* e, SPACE_ID spaceID, PyObject* params) :
+FMH_Baseapp_onEntityGetCellFrom_onCreateCellEntityInNewSpaceFromBaseapp(Entity* e, SPACE_ID spaceID,
+	PyObject* params, bool restore) :
 _e(e),
 _spaceID(spaceID),
-_params(params)
+_params(params),
+_restore(restore)
 {
+	Py_INCREF(_e);
 }
 
 //-------------------------------------------------------------------------------------
 FMH_Baseapp_onEntityGetCellFrom_onCreateCellEntityInNewSpaceFromBaseapp::~FMH_Baseapp_onEntityGetCellFrom_onCreateCellEntityInNewSpaceFromBaseapp()
 {
-	if (_params)
-		Py_XDECREF(_params);
+	Py_XDECREF(_params);
+	Py_DECREF(_e);
 }
 
 //-------------------------------------------------------------------------------------
 void FMH_Baseapp_onEntityGetCellFrom_onCreateCellEntityInNewSpaceFromBaseapp::process()
 {
-	KBE_ASSERT(_e != NULL);
-	
-	Space* space = Spaces::findSpace(_spaceID);
-	
-	if(space == NULL || !space->isGood())
-	{
-		ERROR_MSG(fmt::format("FMH_Baseapp_onEntityGetCell::process: not found space({}), {} {}.\n",
-			_spaceID, _e->scriptName(), _e->id()));
-
-		return;
-	}
-
-	_e->spaceID(space->id());
-	_e->initializeEntity(_params);
-	Py_XDECREF(_params);
-	_params = NULL;
-
-	// 添加到space
-	space->addEntityToNode(_e);
-
-	if (_e->clientEntityCall())
-	{
-		// ForwardComponent_MessageBuffer sends onEntityGetCell before invoking this handler.
-		// Send the current Cell snapshot and attach only now, preserving __init__ changes while
-		// keeping the initial BaseApp properties ahead of Witness::onAttach's EnterWorld.
-		// ForwardComponent_MessageBuffer 会先发送 onEntityGetCell 再执行本回调。
-		// 此时才发送 Cell 当前快照并绑定 Witness，既保留 __init__ 变更，
-		// 又保证 BaseApp 初始属性早于 EnterWorld 进入传输队列。
-		KBE_ASSERT(!_e->hasWitness());
-		_e->onGetWitness(true);
-	}
-	else
-	{
-		space->onEnterWorld(_e);
-	}
+	Cellapp::getSingleton().completeNewSpaceCellCreation(*_e, _spaceID, std::exchange(_params, nullptr), _restore);
 }
 
 //-------------------------------------------------------------------------------------

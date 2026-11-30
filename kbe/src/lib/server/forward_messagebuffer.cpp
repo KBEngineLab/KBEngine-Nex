@@ -119,7 +119,8 @@ bool ForwardComponent_MessageBuffer::process()
 				if (!(*itervec)->isOK())
 					return true;
 
-				cinfos->pChannel->send((*itervec)->pBundle);
+				if ((*itervec)->pBundle)
+					cinfos->pChannel->send((*itervec)->pBundle);
 				(*itervec)->pBundle = NULL;
 
 				if((*itervec)->pHandler != NULL)

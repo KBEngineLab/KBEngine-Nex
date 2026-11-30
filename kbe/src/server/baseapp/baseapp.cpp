@@ -3718,40 +3718,63 @@ void Baseapp::reqSetFlags(Network::Channel* pChannel, MemoryStream& s)
 }
 
 //-------------------------------------------------------------------------------------
-void Baseapp::onEntityGetCell(Network::Channel* pChannel, ENTITY_ID id, 
-							  COMPONENT_ID componentID, SPACE_ID spaceID)
+void Baseapp::onEntityGetCell(Network::Channel* channel, MemoryStream& stream)
 {
-	if(pChannel->isExternal())
-		return;
-
-	Entity* pEntity = pEntities_->find(id);
-
-	// DEBUG_MSG("Baseapp::onEntityGetCell: entityID %d.\n", id);
-	
-	// 可能客户端在期间掉线了
-	if(pEntity == NULL)
+	BoundedStreamReader reader(stream);
+	ENTITY_ID id = 0;
+	COMPONENT_ID componentID = 0;
+	SPACE_ID space = 0;
+	CellRecovery::CreationBackupStamp creation;
+	const bool partitioning = g_serverConfig.getCellAppMgr().cellappmgr_space_partitioning_enabled;
+	if (!Components::getSingleton().isExpectedComponentChannel(CELLAPP_TYPE, channel) ||
+		!reader.read(id) || id <= 0 || !reader.read(componentID) || componentID != channel->componentID() ||
+		!reader.read(space) || !space || (partitioning ? !creation.read(reader) : !reader.empty()))
 	{
-		Network::Bundle* pBundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
-
-		(*pBundle).newMessage(CellappInterface::onDestroyCellEntityFromBaseapp);
-		(*pBundle) << id;
-		pChannel->send(pBundle);
-		ERROR_MSG(fmt::format("Baseapp::onEntityGetCell: not found entity({}), I will destroyEntityCell!\n", id));
+		stream.done();
 		return;
 	}
 
-	if(pEntity->spaceID() != spaceID)
-		pEntity->spaceID(spaceID);
+	SmartPointer<Entity> entity(findEntity(id));
+	if (creation.refresh)
+	{
+		stream.read_skip(stream.length() - reader.remaining());
+		if (entity)
+			entity->refreshInitialCellBackup(*channel, space, creation.sequence, stream);
+		stream.done();
+		return;
+	}
+	if (entity && (entity->cellEntityCall() || !entity->pScriptModule()->hasCell()))
+	{
+		stream.done();
+		return;
+	}
+
+	stream.read_skip(stream.length() - reader.remaining());
+	const bool accepted = entity && (!partitioning || entity->acceptInitialCellBackup(*channel, space, creation.sequence, stream));
+	stream.done();
+	if (!accepted)
+	{
+		auto* bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
+		bundle->newMessage(CellappInterface::onDestroyCellEntityFromBaseapp);
+		(*bundle) << id;
+		channel->send(bundle);
+		WARNING_MSG(fmt::format("Baseapp::onEntityGetCell: rejected creation, entity={}, cellapp={}, space={}.\n",
+			id, componentID, space));
+		if (entity && !entity->isDestroyed() && !entity->cellEntityCall())
+			entity->onCreateCellFailure();
+		return;
+	}
+
+	entity->spaceID(space);
 
 	// 如果是有客户端的entity则需要告知客户端， 自身entity已经进入世界了。
-	if(pEntity->clientEntityCall() != NULL)
-	{
-		onClientEntityEnterWorld(static_cast<Proxy*>(pEntity), componentID);
-	}
+	if (entity->clientEntityCall())
+		onClientEntityEnterWorld(static_cast<Proxy*>(entity.get()), componentID);
 
-	pEntity->onGetCell(pChannel, componentID);
-	if (volatileBackpressuredProxies_.find(id) != volatileBackpressuredProxies_.end())
-		notifyCellVolatileUpdates(static_cast<Proxy*>(pEntity), false);
+	if (!entity->isDestroyed())
+		entity->onGetCell(channel, componentID);
+	if (!entity->isDestroyed() && volatileBackpressuredProxies_.count(id))
+		notifyCellVolatileUpdates(static_cast<Proxy*>(entity.get()), false);
 }
 
 //-------------------------------------------------------------------------------------
@@ -5328,12 +5351,19 @@ void Baseapp::onRemoteCallCellMethodFromClient(Network::Channel* pChannel, KBEng
 		return;
 	}
 
-	Network::Bundle* pBundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
+	auto* cell = e->cellChannelForClientInput();
+	if (!cell)
+	{
+		// 故障期间不能把技能等一次性操作延迟投递给恢复后的 Real。
+		s.done();
+		return;
+	}
+	Network::Bundle* pBundle = cell->createSendBundle();
 	(*pBundle).newMessage(CellappInterface::onRemoteCallMethodFromClient);
 	(*pBundle) << srcEntityID;
 	(*pBundle).append(s);
 	
-	e->sendToCellapp(pBundle);
+	cell->send(pBundle);
 	s.done();
 }
 
@@ -5372,7 +5402,8 @@ void Baseapp::onUpdateDataFromClient(Network::Channel* pChannel, KBEngine::Memor
 	KBEngine::Proxy* e = static_cast<KBEngine::Proxy*>
 			(KBEngine::Baseapp::getSingleton().findEntity(srcEntityID));	
 
-	if(e == NULL || e->cellEntityCall() == NULL)
+	auto* cell = e ? e->cellChannelForClientInput() : nullptr;
+	if (!cell)
 	{
 		// The external channel is already bound to srcEntityID, but volatile movement can race
 		// with Cell creation, migration, destruction, or Proxy teardown. It cannot be replayed
@@ -5384,12 +5415,12 @@ void Baseapp::onUpdateDataFromClient(Network::Channel* pChannel, KBEngine::Memor
 		return;
 	}
 
-	Network::Bundle* pBundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
+	Network::Bundle* pBundle = cell->createSendBundle();
 	(*pBundle).newMessage(CellappInterface::onUpdateDataFromClient);
 	(*pBundle) << srcEntityID;
 	(*pBundle).append(s);
 	
-	e->sendToCellapp(pBundle);
+	cell->send(pBundle);
 	s.done();
 }
 
@@ -5422,19 +5453,20 @@ void Baseapp::onUpdateDataFromClientForControlledEntity(Network::Channel* pChann
 	KBEngine::Proxy* e = static_cast<KBEngine::Proxy*>
 			(KBEngine::Baseapp::getSingleton().findEntity(srcEntityID));	
 
-	if(e == NULL || e->cellEntityCall() == NULL)
+	auto* cell = e ? e->cellChannelForClientInput() : nullptr;
+	if (!cell)
 	{
 		++staleClientInputNoCellDrops_;
 		s.done();
 		return;
 	}
 
-	Network::Bundle* pBundle = Network::Bundle::ObjPool().createObject(OBJECTPOOL_POINT);
+	Network::Bundle* pBundle = cell->createSendBundle();
 	(*pBundle).newMessage(CellappInterface::onUpdateDataFromClientForControlledEntity);
 	(*pBundle) << srcEntityID;
 	(*pBundle).append(s);
 	
-	e->sendToCellapp(pBundle);
+	cell->send(pBundle);
 	s.done();
 }
 

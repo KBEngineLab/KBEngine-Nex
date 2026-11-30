@@ -143,10 +143,7 @@ NETWORK_INTERFACE_DECLARE_BEGIN(BaseappInterface)
 	BASEAPP_MESSAGE_DECLARE_STREAM(onCreateEntityRemotelyCallback,					 NETWORK_VARIABLE_MESSAGE)
 
 	// createCellEntity的cell实体创建成功回调。
-	BASEAPP_MESSAGE_DECLARE_ARGS3(onEntityGetCell,									NETWORK_FIXED_MESSAGE,
-									ENTITY_ID,										id,
-									COMPONENT_ID,									componentID,
-									SPACE_ID,										spaceID)
+	BASEAPP_MESSAGE_DECLARE_STREAM(onEntityGetCell, NETWORK_VARIABLE_MESSAGE)
 
 	// createCellEntity的cell实体创建成功回调。
 	BASEAPP_MESSAGE_DECLARE_ARGS1(onCreateCellFailure,								NETWORK_FIXED_MESSAGE,
@@ -340,6 +337,7 @@ NETWORK_INTERFACE_DECLARE_BEGIN(BaseappInterface)
 	ENTITY_MESSAGE_DECLARE_ARGS2(onTeleportCB,										NETWORK_FIXED_MESSAGE,
 								SPACE_ID,											spaceID,
 								bool,												fromCellTeleport)
+	ENTITY_MESSAGE_DECLARE_STREAM(onLocalTeleport, NETWORK_VARIABLE_MESSAGE)
 
 	// 某个entity请求teleport后的回调结果
 	ENTITY_MESSAGE_DECLARE_ARGS1(onGetDBID,											NETWORK_FIXED_MESSAGE,
@@ -361,11 +359,7 @@ NETWORK_INTERFACE_DECLARE_BEGIN(BaseappInterface)
 
 	// Target 在提交点再次确认迁移实体仍然存活，BaseApp 收到成功确认后才切路由并释放 Source。
 	// The Target revalidates the migrating Entity at commit time; BaseApp switches routing and releases Source only after success.
-	ENTITY_MESSAGE_DECLARE_ARGS4(onMigrationCellappPrepared,						NETWORK_FIXED_MESSAGE,
-								COMPONENT_ID,										sourceCellAppID,
-								COMPONENT_ID,										targetCellAppID,
-								uint64,											epoch,
-								uint8,											status)
+	ENTITY_MESSAGE_DECLARE_STREAM(onMigrationCellappPrepared, NETWORK_VARIABLE_MESSAGE)
 
 	ENTITY_MESSAGE_DECLARE_STREAM(onCellHandoff, NETWORK_VARIABLE_MESSAGE)
 	ENTITY_MESSAGE_DECLARE_STREAM(onMigrationCellappReserve, NETWORK_VARIABLE_MESSAGE)

@@ -1,7 +1,7 @@
 #ifndef KBE_SERVER_CELL_RECOVERY_H
 #define KBE_SERVER_CELL_RECOVERY_H
 
-#include "server/bounded_stream_reader.h"
+#include "server/cell_backup.h"
 #include "server/space_layout.h"
 #include "entitydef/common.h"
 
@@ -10,8 +10,6 @@
 
 namespace KBEngine::CellRecovery
 {
-struct CellBackup;
-
 constexpr uint16 MAX_SPACES_PER_QUERY = 64;
 
 enum class Scope : uint8
@@ -21,20 +19,22 @@ enum class Scope : uint8
 	MANAGED,
 	RETIRED,
 	CONFIRMED_EXIT,
-	REMOVED
+	REMOVED,
+	CLOSING
 };
 
 struct LostReal
 {
 	COMPONENT_ID cellapp;
 	uint64 cellSession;
+	uint64 cellProcess;
 	SPACE_ID space;
 	uint64 layoutVersion;
 	uint64 managerSession;
 
 	bool operator==(const LostReal& other) const
 	{
-		return cellapp == other.cellapp && cellSession == other.cellSession &&
+		return cellapp == other.cellapp && cellSession == other.cellSession && cellProcess == other.cellProcess &&
 			space == other.space && layoutVersion == other.layoutVersion &&
 			managerSession == other.managerSession;
 	}
@@ -114,6 +114,7 @@ struct ScopeResult
 	SPACE_ID space = 0;
 	Scope scope = Scope::UNKNOWN;
 	uint64 layoutVersion = 0;
+	uint64 sourceProcess = 0;
 	COMPONENT_ID replacement = 0;
 	uint64 replacementVersion = 0;
 	bool committed = false;
@@ -124,7 +125,7 @@ struct ScopeResult
 	template<class Stream>
 	void write(Stream& stream) const
 	{
-		stream << space << static_cast<uint8>(scope) << layoutVersion << replacement << replacementVersion
+		stream << space << static_cast<uint8>(scope) << layoutVersion << sourceProcess << replacement << replacementVersion
 			<< static_cast<uint8>(shrink ? 2 : committed) << replacementProcess << static_cast<uint8>(replacementExited);
 		if (shrink)
 			shrink->write(stream);
@@ -135,8 +136,8 @@ struct ScopeResult
 		uint8 value = 0;
 		uint8 active = 0, exited = 0;
 		if (!reader.read(space) || !space || !reader.read(value) ||
-			value > static_cast<uint8>(Scope::REMOVED) || !reader.read(layoutVersion) ||
-			!reader.read(replacement) || !reader.read(replacementVersion) || !reader.read(active) ||
+			value > static_cast<uint8>(Scope::CLOSING) || !reader.read(layoutVersion) ||
+			!reader.read(sourceProcess) || !reader.read(replacement) || !reader.read(replacementVersion) || !reader.read(active) ||
 			!reader.read(replacementProcess) || !reader.read(exited) || active > 2 || exited > 1 ||
 			(active == 1 && (!replacement || !replacementProcess || exited)) || (exited && replacement))
 			return false;
@@ -144,6 +145,8 @@ struct ScopeResult
 		replacementExited = exited != 0;
 		scope = static_cast<Scope>(value);
 		shrink.reset();
+		if ((scope == Scope::CONFIRMED_EXIT) != (sourceProcess != 0))
+			return false;
 		if (active == 2)
 			return scope == Scope::CONFIRMED_EXIT && layoutVersion && replacementVersion > layoutVersion &&
 				!replacement && !replacementProcess && !exited && shrink.emplace().read(reader);
@@ -155,7 +158,22 @@ struct ScopeResult
 
 struct Reply : ScopeHeader
 {
+	using TargetRoutes = std::map<COMPONENT_ID, SpaceLayout::CellPeerRoute>;
 	std::vector<ScopeResult> scopes;
+	TargetRoutes targetRoutes;
+
+	template<class Stream>
+	static void writeTargetRoutes(Stream& stream, const TargetRoutes& routes)
+	{
+		if (routes.empty())
+			return;
+		stream << static_cast<uint16>(routes.size());
+		for (const auto& [cid, route] : routes)
+		{
+			stream << cid;
+			route.write(stream);
+		}
+	}
 
 	bool read(BoundedStreamReader& reader)
 	{
@@ -171,12 +189,28 @@ struct Reply : ScopeHeader
 				return false;
 			previous = scope.space;
 		}
+		targetRoutes.clear();
+		if (reader.empty())
+			return true;
+
+		// 只有查询单个已提交恢复方案时才会附带地址，且不得引入方案以外的节点。
+		if (scopes.size() != 1 || !scopes.front().committed || !reader.read(count) ||
+			!count || count > SpaceLayout::MAX_CELLS)
+			return false;
+		const auto& scope = scopes.front();
+		for (uint16 i = 0; i < count; ++i)
+		{
+			COMPONENT_ID cid = 0;
+			SpaceLayout::CellPeerRoute route;
+			if (!reader.read(cid) || !cid || (scope.shrink ? !scope.shrink->processes.count(cid) : cid != scope.replacement) ||
+				!route.read(reader) || !targetRoutes.emplace(cid, std::move(route)).second)
+				return false;
+		}
 		return reader.empty();
 	}
 };
 
-constexpr size_t MAX_STAGED_BACKUP_BYTES = MemoryStream::MAX_SIZE - 128;
-enum class RestoreAction : uint8 { Stage, Install, Activate, Discard };
+enum class RestoreAction : uint8 { Stage, Install, Activate, Discard, ResumeTeleport };
 
 inline uint64 recoveryProcessID()
 {

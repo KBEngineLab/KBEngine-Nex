@@ -105,7 +105,6 @@ public:
 	void discardStagedRecoveryBackups(SPACE_ID space, uint64 version) { stagedRecoveryBackups_.erase(space, version); }
 	bool takeRecoveryInstallBudget(size_t bytes);
 	bool takeRecoveryActivationBudget() { return recoveryActivationsThisTick_ < 8 && ++recoveryActivationsThisTick_; }
-	bool takeRecoveryAdmissionBudget() { return recoveryAdmissionsThisTick_ < 8 && ++recoveryAdmissionsThisTick_; }
 	void onBoundaryGhost(Network::Channel* pChannel, MemoryStream& stream);
 	bool sendSpaceLayout(const SpaceLayout::Packet& packet);
 	bool sendSpaceLayout(const SpaceLayout::Packet& packet, Network::Channel* channel);
@@ -169,6 +168,7 @@ public:
 		baseEntity请求创建在一个新的space中
 	*/
 	void onCreateCellEntityInNewSpaceFromBaseapp(Network::Channel* pChannel, KBEngine::MemoryStream& s);
+	void completeNewSpaceCellCreation(Entity& entity, SPACE_ID spaceID, PyObject* attributes, bool restore);
 
 	/** 网络接口
 		baseEntity请求创建在一个新的space中
@@ -296,6 +296,12 @@ public:
 	void reqTeleportToCellAppCheck(Network::Channel* pChannel, MemoryStream& s);
 	void reqTeleportToCellAppPrepare(Network::Channel* pChannel, MemoryStream& s);
 	void reqTeleportToCellAppOver(Network::Channel* pChannel, MemoryStream& s);
+	void onLocalTeleportApplied(Network::Channel* channel, ENTITY_ID id, uint64 sequence);
+	bool prepareLocalTeleport(Entity& entity, SPACE_ID target, const Position3D& pos, const Direction3D& dir,
+		const Entity* nearby = nullptr);
+	void publishLocalTeleport(Entity& entity);
+	bool hasPendingLocalTeleport(ENTITY_ID id) const;
+	void forgetLocalTeleport(ENTITY_ID id);
 	void onTeleportDispatchPermission(Network::Channel* channel, MemoryStream& stream);
 	void onTeleportPeerProcess(Network::Channel* channel, uint64 process);
 	bool requestTeleportDispatch(Entity& entity, EntityCall& destination, const Position3D& pos,
@@ -324,6 +330,14 @@ public:
 	static PyObject* __py_getFlags(PyObject* self, PyObject* args);
 
 protected:
+	struct CellCreationBackup
+	{
+		uint64 sequence = 0;
+		uint64 session = 0;
+		CellRecovery::BackupDigest digest{};
+	};
+	bool publishCreatedCell(Entity& entity, Network::Channel& channel, SPACE_ID space, CellCreationBackup* creation = nullptr);
+	void refreshCreatedCellBackup(Entity& entity, SPACE_ID space, const CellCreationBackup& creation);
 	struct OutgoingCellHandoff;
 	void processCellHandoffs();
 	bool beginCellHandoff(ENTITY_ID id, bool automatic);
@@ -337,6 +351,7 @@ protected:
 	bool hasPendingPeerCellHandoff(COMPONENT_ID peer) const;
 	uint64 queryCellPeerProcess(Network::Channel& channel);
 	void retryTeleports();
+	void retryLocalTeleports();
 	void restoreTeleportSource(ENTITY_ID id, COMPONENT_ID target, uint64 epoch);
 	struct PendingTeleportDispatch
 	{
@@ -370,6 +385,18 @@ protected:
 		bool restored = false;
 	};
 	std::map<ENTITY_ID, std::unique_ptr<OutgoingTeleport>> outgoingTeleports_;
+	struct LocalTeleport
+	{
+		COMPONENT_ID base = 0;
+		SPACE_ID space = 0;
+		uint64 sequence = 0;
+		uint64 retryAt = 0;
+		MemoryStream::SmartPoolObjectPtr snapshot;
+		CellRecovery::BackupDigest digest{};
+	};
+	std::map<ENTITY_ID, LocalTeleport> localTeleports_;
+	ENTITY_ID lastLocalTeleportRetry_ = 0;
+	uint64 nextLocalTeleportSequence_ = 0;
 	// 源 Cell 确认前，即使目标实体已离开，也要能答复本轮传送结果。
 	using CellOnlyTeleport = std::tuple<COMPONENT_ID, ENTITY_ID, uint64>;
 	std::map<CellOnlyTeleport, uint64> acceptedCellOnlyTeleports_;
@@ -398,7 +425,12 @@ protected:
 	};
 	CellHandoff::CopyBudget handoffCopyBudget_;
 	std::map<ENTITY_ID, std::unique_ptr<OutgoingCellHandoff>> outgoingCellHandoffs_;
-	std::set<ENTITY_ID> admittedCellHandoffs_;
+	struct AdmittedCellHandoff
+	{
+		CellHandoff::Route route;
+		COMPONENT_ID base;
+	};
+	std::map<ENTITY_ID, AdmittedCellHandoff> admittedCellHandoffs_;
 	std::map<ENTITY_ID, IncomingPeerCellHandoff> incomingPeerCellHandoffs_;
 	uint64 nextCellHandoffStartRetry_ = 0;
 	void queueCellPeerReconnect(const Components::ComponentInfos& peer);
@@ -455,7 +487,6 @@ protected:
 	size_t recoveryInstallsThisTick_ = 0;
 	size_t recoveryBytesThisTick_ = 0;
 	size_t recoveryActivationsThisTick_ = 0;
-	size_t recoveryAdmissionsThisTick_ = 0;
 	uint64 stagedRecoveryBackups() const { return stagedRecoveryBackups_.size(); }
 };
 

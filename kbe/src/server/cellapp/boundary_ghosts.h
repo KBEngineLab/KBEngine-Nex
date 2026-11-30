@@ -48,6 +48,7 @@ public:
 	bool retainHandoffSource(Space& space, Entity& entity, uint64 session);
 	void resolveHandoffCopy(Space& space, COMPONENT_ID previous, ENTITY_ID id, uint64 epoch);
 	bool forgetHandoffTarget(ENTITY_ID id, COMPONENT_ID source, uint64 session, uint64 generation);
+	void resetHandoffCopy(Space& space, Entity& entity, COMPONENT_ID target);
 	uint64 handoffCopyGeneration(ENTITY_ID id, COMPONENT_ID target, uint64 session) const;
 	const char* checkHandoffSnapshot(Entity& entity, COMPONENT_ID target, MemoryStream& snapshot) const;
 	void receive(Space& space, COMPONENT_ID source, Network::Channel& channel, MemoryStream& stream);

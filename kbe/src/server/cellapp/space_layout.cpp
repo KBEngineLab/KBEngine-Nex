@@ -900,8 +900,13 @@ bool Space::canStageRecovery(const CellRecovery::StageKey& key) const
 
 bool Space::matchesRecovery(const CellRecovery::StageKey& key) const
 {
-	return key.space == id_ && key.lost == replacedCellApp_ &&
-		key.originalVersion == replacedLayoutVersion_ && key.replacementVersion == layoutVersion_;
+	if (key.space != id_ || key.replacementVersion != layoutVersion_)
+		return false;
+	if (key.lost == replacedCellApp_)
+		return key.originalVersion == replacedLayoutVersion_;
+	const auto retired = retiredRecoverySources_.find(key.lost);
+	return !isPreparingReplacement() && retired != retiredRecoverySources_.end() &&
+		retired->second == key.originalVersion;
 }
 
 bool Space::checkReplacement(const SpaceLayout::Packet& packet)
@@ -922,6 +927,11 @@ bool Space::checkReplacement(const SpaceLayout::Packet& packet)
 bool Space::commitReplacement(const SpaceLayout::Packet& packet, Network::Channel* manager)
 {
 	using namespace SpaceLayout;
+	// 重发只确认已经安装的版本，不得重置状态或下一轮的检查标记。
+	if (!isPreparingReplacement() && layoutVersion_ == packet.version)
+		return replacementManagerChannel() == manager && resourceRevision_ == packet.revision &&
+			replacedCellApp_ == packet.replacedCellApp && replacedLayoutVersion_ == packet.replacedLayoutVersion &&
+			retiredRecoverySources_ == packet.retiredRecoverySources;
 	if (packet.operation == SHRINK_COMMIT)
 	{
 		if (isPreparingReplacement() || layoutState_ != FAILED || layoutShutdownRequested_ ||
@@ -941,10 +951,6 @@ bool Space::commitReplacement(const SpaceLayout::Packet& packet, Network::Channe
 			return false;
 		// 使用管理器最后发布的边界，不把本地尚未确认的调界状态带入新版本。
 		layout_ = packet.layout;
-		bindReplacementManager(*manager, packet);
-		replacementTemporary_ = false;
-		layoutReplica_ = layout_.owner != g_componentID;
-		shrinkAdmissionUntil_ = timestamp() + 10 * stampsPerSecond();
 	}
 	else if (isPreparingReplacement())
 	{
@@ -952,9 +958,7 @@ bool Space::commitReplacement(const SpaceLayout::Packet& packet, Network::Channe
 			packet.version != layoutVersion_ || packet.replacedCellApp != replacedCellApp_ ||
 			packet.replacedLayoutVersion != replacedLayoutVersion_ || packet.replacementCellApp != g_componentID)
 			return false;
-		replacementTemporary_ = false;
 		replacementCheckVersion_ = packet.version;
-		layoutReplica_ = layout_.owner != g_componentID;
 		Cellapp::getSingleton().discardStagedRecoveryBackups(id_, layoutVersion_);
 	}
 	else
@@ -962,8 +966,20 @@ bool Space::commitReplacement(const SpaceLayout::Packet& packet, Network::Channe
 		if (replacementCheckVersion_ != packet.version || layoutVersion_ != packet.replacedLayoutVersion ||
 			!layout_.replaceCellApp(packet.replacedCellApp, packet.replacementCellApp))
 			return false;
-		layoutVersion_ = packet.version;
-		layoutReplica_ = layout_.owner != g_componentID;
+	}
+	bindReplacementManager(*manager, packet);
+	replacementTemporary_ = false;
+	layoutReplica_ = layout_.owner != g_componentID;
+	retiredRecoverySources_ = packet.retiredRecoverySources;
+	// 只保留尚未激活的对象和存活 Real 的回执，供 BaseApp 补发激活。
+	auto& app = Cellapp::getSingleton();
+	for (auto it = recoveryInstallations_.begin(); it != recoveryInstallations_.end();)
+	{
+		const auto* entity = it->second.activated ? app.findEntity(it->first) : nullptr;
+		if (!it->second.entity && (!entity || entity->isDestroyed() || !entity->isReal() || entity->spaceID() != id_))
+			it = recoveryInstallations_.erase(it);
+		else
+			++it;
 	}
 	boundaryRevision_ = 0;
 	pendingBoundaryRevision_ = 0;
@@ -1377,13 +1393,14 @@ void Cellapp::reqStageRecoveryCellBackup(Network::Channel* channel, MemoryStream
 	if (!source || source->componentType != BASEAPP_TYPE ||
 		!Security::isBoundBidirectionalComponentSource(source->cid, source, channel, channel->componentID()) ||
 		!key.read(reader) || !processes.read(reader) ||
-		!reader.read(action) || action > static_cast<uint8>(RestoreAction::Discard) ||
+		!reader.read(action) || action > static_cast<uint8>(RestoreAction::ResumeTeleport) ||
 		!reader.read(flags) || flags > 1)
 	{
 		stream.done();
 		return;
 	}
 	bool accepted = false;
+	bool resumeTeleport = false;
 	auto* space = Spaces::findSpace(key.space);
 	const auto operation = static_cast<RestoreAction>(action);
 	if ((operation != RestoreAction::Stage && processes.target != CellRecovery::recoveryProcessID()) ||
@@ -1404,16 +1421,20 @@ void Cellapp::reqStageRecoveryCellBackup(Network::Channel* channel, MemoryStream
 			return;
 		}
 		const auto* module = EntityDef::findScriptModule(type);
+		// Base 和管理器走不同连接，暂停或换版不代表实体备份失效。
+		// Base 会按管理器新方案清理旧安装，不能用旧版拒绝回执让它销毁实体。
+		if (operation == RestoreAction::Install && space &&
+			(space->layoutVersion() > key.replacementVersion ||
+			 (space->matchesRecovery(key) && space->layoutState() != SpaceLayout::ACTIVE &&
+				space->layoutState() != SpaceLayout::RELEASING)))
+		{
+			stream.done();
+			return;
+		}
 		if (space && space->matchesRecovery(key) && module && module->hasBase() && module->hasCell())
 		{
 			if (operation == RestoreAction::Install)
 			{
-				// Base 和管理器走不同连接，安装请求可能早于 COMPLETE 到达。
-				if (space->layoutState() == SpaceLayout::COMMITTING || space->layoutState() == SpaceLayout::PREPARED)
-				{
-					stream.done();
-					return;
-				}
 				const auto result = space->installRecoveryEntity(key, source->cid, processes.base,
 					type, routingEpoch, flags != 0, data);
 				// 安装名额会在激活或清理后释放。暂不回包，让 Base 按现有间隔重试。
@@ -1433,10 +1454,20 @@ void Cellapp::reqStageRecoveryCellBackup(Network::Channel* channel, MemoryStream
 		stream.done();
 		return;
 	}
-	else if (space && space->matchesRecovery(key))
+	else if (operation == RestoreAction::ResumeTeleport)
+	{
+		if (space)
+		{
+			if (auto entity = space->findRecoveryTeleport(key, source->cid, processes.base))
+				entity->resumeRecoveryTeleport();
+		}
+		// 同进程换图的路由还在等待确认时，Base 保留恢复记录以便重连。
+		accepted = !hasPendingLocalTeleport(key.entity);
+	}
+	else if (space)
 	{
 		const auto result = space->finishRecoveryEntity(key, source->cid, processes.base,
-			operation == RestoreAction::Activate, flags != 0);
+			operation == RestoreAction::Activate, flags != 0, resumeTeleport);
 		if (result == Result::Busy)
 		{
 			stream.done();
@@ -1452,6 +1483,8 @@ void Cellapp::reqStageRecoveryCellBackup(Network::Channel* channel, MemoryStream
 	key.write(*bundle);
 	processes.write(*bundle);
 	(*bundle) << action << static_cast<uint8>(accepted);
+	if (resumeTeleport)
+		(*bundle) << uint8(1);
 	channel->send(bundle);
 }
 
@@ -1467,22 +1500,17 @@ bool Cellapp::takeRecoveryInstallBudget(size_t bytes)
 	return true;
 }
 
-bool Space::canAdmitAfterShrink() const
-{
-	if (!shrinkAdmissionUntil_ || timestamp() >= shrinkAdmissionUntil_)
-		return true;
-	return layoutState_ == SpaceLayout::ACTIVE && Cellapp::getSingleton().takeRecoveryAdmissionBudget();
-}
-
 Space::RecoveryResult Space::installRecoveryEntity(const CellRecovery::StageKey& key,
 	COMPONENT_ID base, uint64 baseProcess,
 	ENTITY_SCRIPT_UID type, uint64 routingEpoch, bool ownsSpace, const std::string& data)
 {
 	using Result = RecoveryResult;
 	const auto existing = recoveryInstallations_.find(key.entity);
-	if (existing != recoveryInstallations_.end())
+	if (existing != recoveryInstallations_.end() && existing->second.key == key)
 		return existing->second.base == base && existing->second.baseProcess == baseProcess &&
 			(existing->second.entity || existing->second.activated) ? Result::Accepted : Result::Rejected;
+	if (existing != recoveryInstallations_.end() && existing->second.entity)
+		return Result::Rejected;
 	auto& app = Cellapp::getSingleton();
 	if (app.isShuttingdown() || !canAcceptNewEntities() || layoutState_ != SpaceLayout::ACTIVE ||
 		!replacementManagerChannel() || data.empty())
@@ -1522,46 +1550,72 @@ Space::RecoveryResult Space::installRecoveryEntity(const CellRecovery::StageKey&
 	entity->routingEpoch(std::max(entity->routingEpoch(), routingEpoch));
 	entity->isSpace(ownsSpace);
 	entity->baseEntityCall(new EntityCall(module, nullptr, base, key.entity, ENTITYCALL_TYPE_BASE));
-	recoveryInstallations_.emplace(key.entity, RecoveryInstallation{base, baseProcess, entity});
+	// 新安装可替换同一实体早已结束的回执，但不能抢占上一轮尚未激活的对象。
+	recoveryInstallations_.insert_or_assign(key.entity, RecoveryInstallation{key, base, baseProcess, entity});
 	++pendingRecoveryActivations_;
 	return Result::Accepted;
 }
 
 Space::RecoveryResult Space::finishRecoveryEntity(const CellRecovery::StageKey& key, COMPONENT_ID base, uint64 baseProcess,
-	bool activate, bool hasClient)
+	bool activate, bool hasClient, bool& resumeTeleport)
 {
 	using Result = RecoveryResult;
 	const auto existing = recoveryInstallations_.find(key.entity);
-	if (existing == recoveryInstallations_.end())
+	if (existing == recoveryInstallations_.end() || !(existing->second.key == key))
 		return activate ? Result::Rejected : Result::Accepted;
 	auto& installation = existing->second;
 	if (installation.base != base || installation.baseProcess != baseProcess)
 		return Result::Rejected;
 	if (!installation.entity)
+	{
+		if (activate && installation.activated)
+			resumeTeleport = !!findRecoveryTeleport(key, base, baseProcess);
 		return installation.activated == activate ? Result::Accepted : Result::Rejected;
+	}
 	auto& app = Cellapp::getSingleton();
-	if (activate && !app.takeRecoveryActivationBudget())
+	// 连续缩容时保留已安装的对象。旧版只能完成已登记的激活，不能再安装新对象。
+	if (activate && !app.isShuttingdown() && isGood() && !layoutShutdownRequested_ && !layoutRemovalPending_ &&
+		(layoutState_ == SpaceLayout::FAILED || layoutState_ == SpaceLayout::COMMITTING))
+		return Result::Busy;
+	const bool canActivate = activate && !app.isShuttingdown() && layoutState_ == SpaceLayout::ACTIVE &&
+		canAcceptEntities() && !app.findEntity(key.entity);
+	if (canActivate && !app.takeRecoveryActivationBudget())
 		return Result::Busy;
 	EntityPtr entity(installation.entity);
 	installation.entity.clear();
 	--pendingRecoveryActivations_;
-	if (!activate || !isGood() || layoutState_ == SpaceLayout::FAILED || app.findEntity(key.entity))
+	if (!canActivate)
 		// 保留处理结果，避免迟到的安装请求在清理后重新占用空间。
 		return activate ? Result::Rejected : Result::Accepted;
 
 	installation.activated = true;
 	app.pEntities()->add(key.entity, entity.get());
-	// 先完成坐标安装，再让脚本处理进场和恢复回调。
+	entity->beginRecoveryActivation();
+	// 坐标安装期间延迟脚本回调；恢复脚本可能销毁实体，入场必须在恢复回放后再判断。
 	Entity::bufferCallback(true);
-	addEntity(entity.get());
-	if (!entity->isDestroyed())
-		entity->onRestore();
+	registerEntity(entity.get());
+	entity->onRestore();
 	if (!entity->isDestroyed())
 		addEntityToNode(entity.get());
 	Entity::bufferCallback(false);
+	if (!entity->isDestroyed())
+		entity->onEnterSpace(this);
 	if (!entity->isDestroyed() && hasClient && entity->pScriptModule()->hasClient())
 		entity->onGetWitness(true);
+	resumeTeleport = entity->finishRecoveryActivation();
 	return Result::Accepted;
+}
+
+EntityPtr Space::findRecoveryTeleport(const CellRecovery::StageKey& key, COMPONENT_ID base, uint64 baseProcess)
+{
+	const auto found = recoveryInstallations_.find(key.entity);
+	if (found == recoveryInstallations_.end() || !(found->second.key == key) ||
+		found->second.base != base || found->second.baseProcess != baseProcess || !found->second.activated)
+		return {};
+	auto* entity = Cellapp::getSingleton().findEntity(key.entity);
+	return entity && !entity->isDestroyed() && entity->isReal() && entity->spaceID() == id_ &&
+		entity->baseEntityCall() && entity->baseEntityCall()->componentID() == base &&
+		entity->hasDeferredRecoveryTeleport() ? EntityPtr(entity) : EntityPtr();
 }
 
 void Cellapp::requestSpaceLayoutShutdown(Space& space)

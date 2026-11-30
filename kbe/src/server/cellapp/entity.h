@@ -37,6 +37,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "entitydef/entity_macro.h"
 #include "entitydef/entity_component.h"
 #include "server/script_timers.h"	
+#include "server/cell_backup.h"
 	
 namespace KBEngine{
 
@@ -265,9 +266,20 @@ public:
 	*/
 	DECLARE_PY_MOTHOD_ARG3(pyTeleport, PyObject_ptr, PyObject_ptr, PyObject_ptr);
 	void teleport(PyObject_ptr nearbyMBRef, Position3D& pos, Direction3D& dir);
+	void beginRecoveryActivation() { activatingRecovery_ = true; }
+	bool finishRecoveryActivation();
+	bool hasDeferredRecoveryTeleport() const { return deferredRecoveryTeleport_ != nullptr; }
+	void resumeRecoveryTeleport();
 	void teleportLocal(PyObject_ptr nearbyMBRef, Position3D& pos, Direction3D& dir);
 	void teleportRefEntity(Entity* entity, Position3D& pos, Direction3D& dir);
 	void teleportRefEntityCall(EntityCall* nearbyMBRef, Position3D& pos, Direction3D& dir);
+	void addTeleportBackupToStream(MemoryStream& stream, const Position3D& pos, const Direction3D& dir);
+	struct TeleportBackup
+	{
+		MemoryStream::SmartPoolObjectPtr data;
+		CellRecovery::BackupDigest digest{};
+	};
+	TeleportBackup& targetTeleportBackup() { return targetTeleportBackup_; }
 	bool dispatchTeleport(ENTITY_ID targetEntity, COMPONENT_ID target, const Position3D& pos,
 		const Direction3D& dir, uint64 epoch = 0);
 
@@ -277,7 +289,7 @@ public:
 	*/
 	bool onTeleport();
 	void onTeleportFailure();
-	void onTeleportSuccess(PyObject* nearbyEntity, SPACE_ID lastSpaceID);
+	void onTeleportSuccess(PyObject* nearbyEntity, SPACE_ID lastSpaceID, bool notifyBase = true);
 	void onReqTeleportOtherAck(Network::Channel* pChannel, ENTITY_ID nearbyMBRefID, 
 		SPACE_ID destSpaceID, COMPONENT_ID componentID);
 
@@ -740,6 +752,17 @@ protected:
 	bool												migrationSource_ = false;
 	bool												handoffSource_ = false;
 	bool												handoffTarget_ = false;
+	struct RecoveryTeleport
+	{
+		PyObjectPtr nearby;
+		Position3D pos;
+		Direction3D dir;
+	};
+	bool												activatingRecovery_ = false;
+	std::unique_ptr<RecoveryTeleport>					deferredRecoveryTeleport_;
+	TeleportBackup										targetTeleportBackup_;
+	void executeTeleport(PyObject* nearby, Position3D& pos, Direction3D& dir);
+	void addCellPropertiesToStream(uint32 flags, MemoryStream* stream, bool useAliasID);
 	std::unique_ptr<CellHandoff::CopyReservation> handoffCopies_;
 	bool												destroyAfterCellHandoff_ = false;
 	uint64												cellHandoffEpoch_ = 0;

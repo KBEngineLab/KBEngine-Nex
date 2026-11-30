@@ -500,6 +500,27 @@ bool BoundaryGhosts::forgetHandoffTarget(ENTITY_ID id, COMPONENT_ID source, uint
 	return true;
 }
 
+void BoundaryGhosts::resetHandoffCopy(Space& space, Entity& entity, COMPONENT_ID target)
+{
+	const auto entry = outgoing_.find(entity.id());
+	if (entry == outgoing_.end())
+		return;
+	auto& copies = entry->second;
+	const auto copy = copies.find(target);
+	if (copy == copies.end())
+		return;
+	auto* channel = peerChannel(target);
+	if (channel && channel->sessionEpoch() == copy->second.session)
+		send(*channel, space, copy->second.cell, entity.id(), copy->second.generation, REMOVE);
+	const bool wasWitnessed = copy->second.witnessed;
+	copies.erase(copy);
+	const bool lostWitness = wasWitnessed && !isWitnessed(copies);
+	if (copies.empty())
+		outgoing_.erase(entry);
+	if (lostWitness)
+		entity.setBoundaryWitnessed(false);
+}
+
 uint64 BoundaryGhosts::handoffCopyGeneration(ENTITY_ID id, COMPONENT_ID target, uint64 session) const
 {
 	const auto entry = outgoing_.find(id);

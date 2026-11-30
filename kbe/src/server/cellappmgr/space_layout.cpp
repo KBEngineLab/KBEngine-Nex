@@ -9,6 +9,49 @@
 #include <algorithm>
 
 namespace KBEngine {
+namespace
+{
+std::optional<SpaceLayout::CellPeerRoute> registeredCellRoute(const Components::ComponentInfos* component)
+{
+	if (!component || !component->pIntAddr || !component->pExtAddr ||
+		component->pIntAddr->ip == 0 || component->pIntAddr->port == 0)
+		return std::nullopt;
+	SpaceLayout::CellPeerRoute route;
+	route.internalIP = component->pIntAddr->ip;
+	route.internalPort = component->pIntAddr->port;
+	route.externalIP = component->pExtAddr->ip;
+	route.externalPort = component->pExtAddr->port;
+	route.pid = component->pid;
+	route.globalOrder = component->globalOrderid;
+	route.groupOrder = component->groupOrderid;
+	route.gus = component->gus;
+	route.username.assign(component->username,
+		std::find(component->username, component->username + MAX_NAME, '\0'));
+	route.externalAddress.assign(component->externalAddressEx,
+		std::find(component->externalAddressEx, component->externalAddressEx + MAX_NAME, '\0'));
+	return route;
+}
+
+SpaceLayout::Packet committedCellRecoveryPacket(COMPONENT_ID manager, SPACE_ID space,
+	const SpaceLayout::Transaction& transaction)
+{
+	const auto& committed = *transaction.committedReplacement;
+	SpaceLayout::Packet packet;
+	packet.sender = manager;
+	packet.spaceID = space;
+	packet.version = transaction.version;
+	packet.revision = transaction.revision;
+	packet.replacedCellApp = committed.lost;
+	packet.replacedLayoutVersion = committed.originalVersion;
+	packet.replacementCellApp = committed.target;
+	for (const auto& [cid, source] : transaction.retiredRecoverySources)
+		packet.retiredRecoverySources.emplace(cid, source.version);
+	packet.operation = committed.shrinkLayout ? SpaceLayout::SHRINK_COMMIT : SpaceLayout::REPLACEMENT_COMMIT;
+	if (committed.shrinkLayout)
+		packet.layout = *committed.shrinkLayout;
+	return packet;
+}
+}
 
 bool Cellappmgr::sendSpaceLayout(COMPONENT_ID cid, const SpaceLayout::Packet& packet)
 {
@@ -32,23 +75,10 @@ bool Cellappmgr::collectCellPeerRoutes(const SpaceLayout::Layout& layout, SpaceL
 	auto& components = Components::getSingleton();
 	for (COMPONENT_ID cid : layout.participants())
 	{
-		const auto* component = components.findComponent(CELLAPP_TYPE, cid);
-		if (!component || !component->pIntAddr || !component->pExtAddr ||
-			component->pIntAddr->ip == 0 || component->pIntAddr->port == 0)
+		auto route = registeredCellRoute(components.findComponent(CELLAPP_TYPE, cid));
+		if (!route)
 			return false;
-		auto& route = packet.cellPeerRoutes[cid];
-		route.internalIP = component->pIntAddr->ip;
-		route.internalPort = component->pIntAddr->port;
-		route.externalIP = component->pExtAddr->ip;
-		route.externalPort = component->pExtAddr->port;
-		route.pid = component->pid;
-		route.globalOrder = component->globalOrderid;
-		route.groupOrder = component->groupOrderid;
-		route.gus = component->gus;
-		route.username.assign(component->username,
-			std::find(component->username, component->username + MAX_NAME, '\0'));
-		route.externalAddress.assign(component->externalAddressEx,
-			std::find(component->externalAddressEx, component->externalAddressEx + MAX_NAME, '\0'));
+		packet.cellPeerRoutes.insert_or_assign(cid, std::move(*route));
 	}
 	return true;
 }
@@ -885,6 +915,8 @@ void Cellappmgr::onSpaceLayoutRequest(Network::Channel* channel, MemoryStream& s
 			if (transaction.state == ACTIVE)
 			{
 				transaction.activated = true;
+				if (transaction.committedReplacement)
+					transaction.committedReplacement->published = true;
 				INFO_MSG(fmt::format("Cellappmgr::spaceLayout: active space={}, version={}, cells={}.\n",
 					packet.spaceID, transaction.version, transaction.layout.participants().size()));
 			}
@@ -1049,9 +1081,7 @@ bool Cellappmgr::updateCellReplacement(SPACE_ID spaceID, SpaceLayout::Transactio
 	uint64 now)
 {
 	using namespace SpaceLayout;
-	if (!transaction.replacement && (!transaction.activated || transaction.committedReplacement ||
-		transaction.state != FAILED || !transaction.suspended || transaction.shutdownRequested ||
-		isShuttingdown() || now < transaction.replacementRetryAt))
+	if (!transaction.replacement && (isShuttingdown() || !transaction.canStartCellRecovery(now)))
 		return false;
 
 	auto& components = Components::getSingleton();
@@ -1189,12 +1219,32 @@ void Cellappmgr::checkCellReplacement(SPACE_ID spaceID, SpaceLayout::Transaction
 			return;
 		}
 		packet.operation = shrink ? SHRINK_CHECK : REPLACEMENT_CHECK;
+		std::optional<Packet> replay, suspend;
+		if (transaction.needsRecoveryCommitReplay())
+		{
+			// 同一连接上先对齐上一版，再暂停并检查下一版；不需要已退出的参与者补确认。
+			replay = committedCellRecoveryPacket(componentID_, spaceID, transaction);
+			suspend = *replay;
+			suspend->operation = SUSPEND;
+			suspend->success = false;
+			suspend->error = transaction.error;
+		}
 		for (const auto cid : previous)
 			if (cid != replacement.lost && !replacement.checked.count(cid))
+			{
+				if (replay && (!sendSpaceLayout(cid, *replay) || !sendSpaceLayout(cid, *suspend)))
+					continue;
 				sendSpaceLayout(cid, packet);
+			}
 		return;
 	}
 
+	const auto lost = lostPartitionCells_.find(replacement.lost);
+	if (lost == lostPartitionCells_.end() || !lost->second.exited || !lost->second.process)
+	{
+		cancelCellReplacement(spaceID, transaction, "recovery source process exit is not confirmed");
+		return;
+	}
 	auto layout = transaction.layout;
 	if (!(shrink ? layout.removeFailedCell(replacement.lost) :
 		layout.replaceCellApp(replacement.lost, replacement.target)))
@@ -1203,8 +1253,8 @@ void Cellappmgr::checkCellReplacement(SPACE_ID spaceID, SpaceLayout::Transaction
 		return;
 	}
 	// 从这里起新版本是唯一布局。之后的失败只能暂停，不能取消成临时 Space 或退回旧版本。
-	transaction.committedReplacement = Transaction::CommittedReplacement{replacement.lost,
-		transaction.version, replacement.target, replacement.targetSession, replacement.process};
+	transaction.recordCommittedReplacement({replacement.lost, transaction.version,
+		lost->second.process, replacement.target, replacement.targetSession, replacement.process});
 	if (shrink)
 	{
 		auto& committed = *transaction.committedReplacement;
@@ -1223,9 +1273,7 @@ void Cellappmgr::checkCellReplacement(SPACE_ID spaceID, SpaceLayout::Transaction
 	transaction.advance(COMMITTING, now);
 	transaction.suspended = false;
 	transaction.error.clear();
-	packet.operation = shrink ? SHRINK_COMMIT : REPLACEMENT_COMMIT;
-	if (shrink)
-		packet.layout = transaction.layout;
+	packet = committedCellRecoveryPacket(componentID_, spaceID, transaction);
 	bool sent = true;
 	for (const auto cid : transaction.layout.participants())
 		sent = sendSpaceLayout(cid, packet) && sent;
@@ -1473,6 +1521,17 @@ void Cellappmgr::reqCellRecoveryScope(Network::Channel* channel, MemoryStream& s
 	bundle->newMessage(BaseappInterface::onCellRecoveryScope);
 	(*bundle) << query.lost << query.session << static_cast<uint16>(query.spaces.size());
 	const auto lost = lostPartitionCells_.find(query.lost);
+	CellRecovery::Reply::TargetRoutes targetRoutes;
+	const auto addTargetRoute = [&](COMPONENT_ID cid, uint64 session)
+	{
+		const auto* peer = components.findComponent(CELLAPP_TYPE, cid);
+		if (peer && peer->pChannel && !peer->pChannel->isDestroyed() && peer->pChannel->condemn() == 0 &&
+			peer->pChannel->sessionEpoch() == session)
+		{
+			if (auto route = registeredCellRoute(peer))
+				targetRoutes.emplace(cid, std::move(*route));
+		}
+	};
 	for (const auto space : query.spaces)
 	{
 		const auto layout = spaceLayouts_.find(space);
@@ -1490,47 +1549,48 @@ void Cellappmgr::reqCellRecoveryScope(Network::Channel* channel, MemoryStream& s
 		{
 			auto& transaction = layout->second;
 			result.scope = CellRecovery::Scope::MANAGED;
-			// 正在关闭的布局不能再恢复实体。
-			const auto& committed = transaction.committedReplacement;
+			const auto origin = transaction.recoverySource(query.lost);
 			if (transaction.shutdownRequested)
-				result.scope = CellRecovery::Scope::RETIRED;
-			else if (committed && committed->lost == query.lost && !stillRegistered)
+			{
+				// 只断开 Base 连接时，管理器也要保留随后可查询的删除结果。
+				closedSpacesWithCellLoss_.insert(space);
+				result.scope = CellRecovery::Scope::CLOSING;
+			}
+			else if (origin.version && !stillRegistered)
 			{
 				result.scope = CellRecovery::Scope::CONFIRMED_EXIT;
-				result.layoutVersion = committed->originalVersion;
-				if (committed->shrinkLayout)
+				result.layoutVersion = origin.version;
+				result.sourceProcess = origin.process;
+				// 退出证明属于原来的 Cell，安装授权始终来自最新发布的布局。
+				if (query.restoring && !isShuttingdown() && transaction.state == SpaceLayout::ACTIVE)
 				{
-					if (query.restoring && !isShuttingdown() && transaction.state == SpaceLayout::ACTIVE &&
-						transaction.version == committed->shrinkVersion)
+					const auto& committed = *transaction.committedReplacement;
+					if (committed.shrinkLayout && transaction.version == committed.shrinkVersion)
 					{
 						transaction.recoveryQuietUntil = timestamp() + SpaceBalance::COOLDOWN_SECONDS * stampsPerSecond();
 						result.replacementVersion = transaction.version;
 						result.committed = true;
 						auto& plan = result.shrink.emplace();
-						plan.layout = *committed->shrinkLayout;
-						for (const auto& [cid, peer] : committed->shrinkPeers)
+						plan.layout = *committed.shrinkLayout;
+						for (const auto& [cid, peer] : committed.shrinkPeers)
+						{
 							plan.processes.emplace(cid, peer.process);
+							addTargetRoute(cid, peer.session);
+						}
 					}
-					result.write(*bundle);
-					continue;
-				}
-				const auto targetLoss = lostPartitionCells_.find(committed->target);
-				if (targetLoss != lostPartitionCells_.end() && targetLoss->second.exited &&
-					targetLoss->second.session == committed->targetSession)
-				{
-					const auto affected = targetLoss->second.layouts.find(space);
-					result.replacementExited = affected != targetLoss->second.layouts.end() &&
-						affected->second == transaction.version;
-				}
-				const auto* target = components.findComponentChannel(CELLAPP_TYPE, committed->target);
-				if (!isShuttingdown() && transaction.state == SpaceLayout::ACTIVE && target &&
-					!target->isDestroyed() && target->condemn() == 0 &&
-					target->sessionEpoch() == committed->targetSession)
-				{
-					result.replacement = committed->target;
-					result.replacementVersion = transaction.version;
-					result.replacementProcess = committed->process;
-					result.committed = true;
+					else if (committed.target)
+					{
+						const auto* target = components.findComponentChannel(CELLAPP_TYPE, committed.target);
+						if (target && !target->isDestroyed() && target->condemn() == 0 &&
+							target->sessionEpoch() == committed.targetSession)
+						{
+							result.replacement = committed.target;
+							result.replacementVersion = transaction.version;
+							result.replacementProcess = committed.process;
+							result.committed = true;
+							addTargetRoute(committed.target, committed.targetSession);
+						}
+					}
 				}
 			}
 			else if (!transaction.layout.cellForApp(query.lost))
@@ -1543,6 +1603,7 @@ void Cellappmgr::reqCellRecoveryScope(Network::Channel* channel, MemoryStream& s
 				{
 					result.scope = CellRecovery::Scope::CONFIRMED_EXIT;
 					result.layoutVersion = affected->second;
+					result.sourceProcess = lost->second.process;
 					const auto& replacement = transaction.replacement;
 					if (!isShuttingdown() && replacement && replacement->lost == query.lost &&
 						(replacement->stage == SpaceLayout::Replacement::Ready ||
@@ -1561,6 +1622,7 @@ void Cellappmgr::reqCellRecoveryScope(Network::Channel* channel, MemoryStream& s
 		}
 		result.write(*bundle);
 	}
+	CellRecovery::Reply::writeTargetRoutes(*bundle, targetRoutes);
 	channel->send(bundle);
 }
 

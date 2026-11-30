@@ -508,12 +508,17 @@ void Space::addEntityAndEnterWorld(Entity* pEntity, bool isRestore, bool recordM
 }
 
 //-------------------------------------------------------------------------------------
-void Space::addEntity(Entity* pEntity, bool recordMigrationStages)
+void Space::registerEntity(Entity* pEntity)
 {
-	const uint64 spaceRegisterStart = recordMigrationStages ? scriptStageStartStamps() : 0;
 	pEntity->spaceID(this->id_);
 	pEntity->spaceEntityIdx(entities_.size());
 	entities_.push_back(pEntity);
+}
+
+void Space::addEntity(Entity* pEntity, bool recordMigrationStages)
+{
+	const uint64 spaceRegisterStart = recordMigrationStages ? scriptStageStartStamps() : 0;
+	registerEntity(pEntity);
 	if (pEntity->isBoundaryGhost())
 		return;
 	if (recordMigrationStages)

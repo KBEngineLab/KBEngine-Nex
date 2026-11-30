@@ -169,8 +169,7 @@ void Cellappmgr::onRegisterNewApp(Network::Channel* pChannel,
 	if (componentType == CELLAPP_TYPE && (lostPartitionCells_.count(componentID) ||
 		std::any_of(spaceLayouts_.begin(), spaceLayouts_.end(), [componentID](const auto& entry)
 		{
-			const auto& committed = entry.second.committedReplacement;
-			return committed && committed->lost == componentID;
+			return entry.second.hasRecoverySource(componentID);
 		})))
 	{
 		// 暂停的布局仍引用旧进程，不能让重用编号的新进程收到发给旧 Cell 的消息。

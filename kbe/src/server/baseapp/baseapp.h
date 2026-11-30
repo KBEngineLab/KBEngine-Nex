@@ -30,6 +30,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "server/pendingLoginmgr.h"
 #include "server/forward_messagebuffer.h"
 #include "network/endpoint.h"
+#include <deque>
 #include <set>
 
 //#define NDEBUG
@@ -285,7 +286,7 @@ public:
 	/** 网络接口
 		createCellEntity的cell实体创建成功回调。
 	*/
-	void onEntityGetCell(Network::Channel* pChannel, ENTITY_ID id, COMPONENT_ID componentID, SPACE_ID spaceID);
+	void onEntityGetCell(Network::Channel* channel, MemoryStream& stream);
 
 	/** 
 		通知客户端创建一个proxy对应的实体 
@@ -602,6 +603,7 @@ protected:
 	{
 		COMPONENT_ID lost;
 		uint64 session;
+		uint64 process;
 		uint64 managerSession;
 		SPACE_ID space;
 		uint64 version;
@@ -622,21 +624,49 @@ protected:
 		uint64 nextQuery = 0;
 		size_t nextEntity = 0;
 		size_t activating = 0;
+		COMPONENT_ID lastTarget = 0;
 		bool committed = false;
 		bool mayInstall = false;
-		bool retired = false;
+		bool replanning = false;
+		enum class Retirement { None, Discard, Gone };
+		Retirement retirement = Retirement::None;
 		std::optional<CellRecovery::ShrinkPlan> shrink;
 		struct Pending
 		{
-			COMPONENT_ID target;
-			uint64 process;
-			uint64 session = 0;
-			uint64 retryAt = 0;
+			uint64 session;
+			uint64 retryAt;
 			bool discarding = false;
 		};
-		std::map<ENTITY_ID, Pending> awaiting;
+		struct Target
+		{
+			uint64 process = 0;
+			bool exited = false;
+			std::deque<ENTITY_ID> queued;
+			std::map<ENTITY_ID, Pending> awaiting;
+		};
+		std::map<COMPONENT_ID, Target> targets;
 
 		bool hasTarget(COMPONENT_ID cid) const { return shrink ? shrink->processes.count(cid) != 0 : target == cid; }
+		void confirmTargetExit(Target& queue)
+		{
+			queue.exited = true;
+			if (committed && retirement == Retirement::None)
+			{
+				replanning = true;
+				mayInstall = false;
+			}
+		}
+		bool hasPendingInstall() const
+		{
+			return std::any_of(targets.begin(), targets.end(), [](const auto& peer) { return !peer.second.awaiting.empty(); });
+		}
+		void retire(Retirement state)
+		{
+			if (retirement == Retirement::None)
+				nextEntity = 0;
+			if (retirement != Retirement::Gone)
+				retirement = state;
+		}
 	};
 	using CellRecoveryGroup = std::pair<COMPONENT_ID, SPACE_ID>;
 	std::map<CellRecoveryGroup, CellRecoveryStaging> cellRecoveryStaging_;
@@ -650,6 +680,9 @@ protected:
 		uint64 managerSession;
 		uint64 retryAt;
 		bool discarding = false;
+		bool resumingTeleport = false;
+		bool spaceRemoved = false;
+		bool targetExited = false;
 	};
 	std::map<ENTITY_ID, RecoveryActivation> recoveryActivations_;
 	ENTITY_ID lastRecoveryActivation_ = 0;
@@ -676,6 +709,7 @@ protected:
 	void processCellRecoveryStaging();
 	void processRecoveryActivations();
 	void releaseRecoveryActivation(const CellRecovery::StageKey& key);
+	void queueRecoveryPeer(COMPONENT_ID cid, const SpaceLayout::CellPeerRoute& address);
 	void reconnectRecoveryPeer();
 	void forgetRecoveryPeer(COMPONENT_ID cid);
 	void deferCellLoss(Network::Channel& channel);
