@@ -54,6 +54,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "common/sha1.h"
 
 #include <algorithm>
+#include <optional>
 
 #include "../../server/baseapp/baseapp_interface.h"
 #include "../../server/cellapp/cellapp_interface.h"
@@ -5238,11 +5239,12 @@ void Entity::retainCellHandoffGhost()
 //-------------------------------------------------------------------------------------
 void Entity::changeToReal(COMPONENT_ID ghostCell, KBEngine::MemoryStream& s, bool handoff)
 {
-	// 一个entity要转变为real
-	// 首先需要设置自身的ghostCell
-	// 将所有def数据添加进流
-	// 反序列化controller并恢复所有的controller(timer, navigate, trap,...)
-	// 反序列化安装witness
+	promoteGhost(ghostCell);
+	createFromStream(s, handoff);
+}
+
+void Entity::promoteGhost(COMPONENT_ID ghostCell)
+{
 	KBE_ASSERT(isReal() == false && "Entity::changeToReal(): not is ghost.\n");
 
 	ghostCell_ = ghostCell;
@@ -5253,8 +5255,6 @@ void Entity::changeToReal(COMPONENT_ID ghostCell, KBEngine::MemoryStream& s, boo
 
 	DEBUG_MSG(fmt::format("{}::changeToReal(): {}, ghostCell={}, spaceID={}, position=({},{},{}).\n",
 		scriptName(), id(), ghostCell_, spaceID_, position().x, position().y, position().z));
-
-	createFromStream(s, handoff);
 }
 
 //-------------------------------------------------------------------------------------
@@ -5336,6 +5336,299 @@ void Entity::addToStream(KBEngine::MemoryStream& s, uint64 epoch, bool handoff)
 	pyCallbackMgr_.addToStream(s);
 }
 
+namespace
+{
+struct SavedCellScriptTimer
+{
+	ScriptID id;
+	uint32 time;
+	uint32 interval;
+	int32 userData;
+};
+
+SavedCellScriptTimer readCellScriptTimer(MemoryStream& s)
+{
+	SavedCellScriptTimer timer{};
+	s >> timer.id >> timer.time >> timer.interval >> timer.userData;
+	return timer;
+}
+
+void installCellScriptTimer(Entity& entity, ScriptTimers& timers, const SavedCellScriptTimer& saved)
+{
+	auto* handler = new EntityScriptTimerHandler(&entity);
+	auto handle = Cellapp::getSingleton().timers().add(saved.time, saved.interval,
+		handler, reinterpret_cast<void*>(static_cast<intptr_t>(saved.userData)));
+	timers.directAddTimer(saved.id, handle);
+}
+
+bool deferredHandoffProperty(DATATYPE type)
+{
+	switch (type)
+	{
+	case DATA_TYPE_FIXEDARRAY:
+	case DATA_TYPE_FIXEDDICT:
+	case DATA_TYPE_ENTITYCALL:
+	case DATA_TYPE_PYTHON:
+	case DATA_TYPE_PYDICT:
+	case DATA_TYPE_PYTUPLE:
+	case DATA_TYPE_PYLIST:
+		return true;
+	default:
+		return false;
+	}
+}
+
+bool skipHandoffProperty(DataType& type, MemoryStream& s, unsigned depth = 0)
+{
+	if (depth == 64)
+		return false;
+	switch (type.type())
+	{
+	case DATA_TYPE_FIXEDARRAY:
+	{
+		const auto count = s.read<ArraySize>();
+		if (count > s.length())
+			return false;
+		auto& itemType = *static_cast<FixedArrayType&>(type).getDataType();
+		for (ArraySize i = 0; i < count; ++i)
+			if (!skipHandoffProperty(itemType, s, depth + 1))
+				return false;
+		return true;
+	}
+	case DATA_TYPE_FIXEDDICT:
+		for (const auto& field : static_cast<FixedDictType&>(type).getKeyTypes())
+			if (!skipHandoffProperty(*field.second->dataType, s, depth + 1))
+				return false;
+		return true;
+	case DATA_TYPE_ENTITYCALL:
+		s.read_skip(sizeof(ENTITY_ID) + sizeof(COMPONENT_ID) + sizeof(uint16) + sizeof(ENTITY_SCRIPT_UID));
+		return true;
+	case DATA_TYPE_BLOB:
+	case DATA_TYPE_UNICODE:
+	case DATA_TYPE_PYTHON:
+	case DATA_TYPE_PYDICT:
+	case DATA_TYPE_PYTUPLE:
+	case DATA_TYPE_PYLIST:
+		s.read_skip(s.read<ArraySize>());
+		return true;
+	case DATA_TYPE_STRING:
+	{
+		BoundedStreamReader reader(s);
+		if (!reader.skipString(s.length(), true))
+			return false;
+		s.read_skip(s.length() - reader.remaining());
+		return true;
+	}
+	case DATA_TYPE_DIGIT:
+	case DATA_TYPE_VECTOR2:
+	case DATA_TYPE_VECTOR3:
+	case DATA_TYPE_VECTOR4:
+		return bool(PyObjectPtr(type.createFromStream(&s), PyObjectPtr::STEAL_REF));
+	default:
+		return false;
+	}
+}
+}
+
+struct Entity::PreparedCellHandoff
+{
+	struct DeferredProperty
+	{
+		DataTypePtr type;
+		std::string name;
+		PyObject* destination;
+		size_t offset;
+		size_t end;
+	};
+
+	uint64 routeVersion;
+	COMPONENT_ID base;
+	ENTITY_ID controller;
+	bool onGround;
+	float topSpeed;
+	float topSpeedY;
+	int8 layer;
+	uint32 persistentDigest[5];
+	PyObjectPtr volatileInfo;
+	PyObjectPtr cellData;
+	std::vector<DeferredProperty> properties;
+	std::unique_ptr<Controllers> controllers;
+	KBEShared_ptr<MoveController> move;
+	KBEShared_ptr<TurnController> turn;
+	std::unique_ptr<MoveToPointHandler> moveHandler;
+	std::unique_ptr<RotatorHandler> turnHandler;
+	std::string moveArg;
+	std::string turnArg;
+	std::optional<Witness::HandoffView> view;
+	std::vector<SavedCellScriptTimer> timers;
+	EntityEvents::MigratedEvents events;
+	PY_CALLBACKMGR::SavedCallbacks callbacks;
+};
+
+std::shared_ptr<Entity::PreparedCellHandoff> Entity::prepareCellHandoff(MemoryStream& s)
+{
+	auto prepared = std::make_shared<PreparedCellHandoff>();
+	ENTITY_SCRIPT_UID type;
+	SPACE_ID space;
+	bool destroyed, customVolatile, hasMove, hasTurn, hasControllers, hasWitness;
+	s >> type >> prepared->routeVersion >> space >> destroyed >> prepared->onGround >>
+		prepared->topSpeed >> prepared->topSpeedY >> prepared->layer >> prepared->base >>
+		customVolatile >> prepared->controller;
+	if (destroyed || space != spaceID() || type != pScriptModule()->getUType() || !prepared->base)
+		return {};
+
+	for (auto& digest : prepared->persistentDigest)
+		s >> digest;
+	if (customVolatile)
+	{
+		auto* info = new VolatileInfo();
+		prepared->volatileInfo = PyObjectPtr(info, PyObjectPtr::STEAL_REF);
+		info->createFromStream(s);
+	}
+
+	const CellDataValueReader readValue = [&](PropertyDescription& property, MemoryStream& stream, PyObject* target)
+		-> PyObject*
+	{
+		const auto offset = stream.rpos();
+		const auto type = property.getDataType()->type();
+		if (deferredHandoffProperty(type))
+		{
+			// 自定义解码、实体引用和容器工厂可能依赖当前 Real。只校验字节边界，激活前不执行它们。
+			if (!skipHandoffProperty(*property.getDataType(), stream))
+				return nullptr;
+			prepared->properties.push_back({DataTypePtr(property.getDataType()), property.getName(), target,
+				offset, stream.rpos()});
+			Py_RETURN_NONE;
+		}
+		if (type == DATA_TYPE_BLOB || type == DATA_TYPE_UNICODE || type == DATA_TYPE_STRING)
+		{
+			if (!skipHandoffProperty(*property.getDataType(), stream))
+				return nullptr;
+			stream.rpos(offset);
+		}
+		return property.createFromStream(&stream);
+	};
+	prepared->cellData = PyObjectPtr(createCellDataFromStream(&s, true, &readValue), PyObjectPtr::STEAL_REF);
+	if (!prepared->cellData)
+		return {};
+
+	s >> hasMove;
+	if (hasMove)
+	{
+		prepared->move.reset(new MoveController(this));
+		prepared->moveHandler = prepared->move->readHandler(s, &prepared->moveArg);
+		if (!prepared->move->id())
+			return {};
+	}
+	s >> hasTurn;
+	if (hasTurn)
+	{
+		prepared->turn.reset(new TurnController(this));
+		prepared->turnHandler = prepared->turn->readHandler(s, &prepared->turnArg);
+		if (!prepared->turn->id() || (hasMove && prepared->turn->id() == prepared->move->id()))
+			return {};
+	}
+	s >> hasControllers;
+	if (hasMove || hasTurn || hasControllers)
+		prepared->controllers = std::make_unique<Controllers>(id());
+	if (hasMove)
+		prepared->controllers->add(prepared->move);
+	if (hasTurn)
+		prepared->controllers->add(prepared->turn);
+	if (hasControllers)
+		prepared->controllers->createFromStream(s, true);
+
+	uint32 observers;
+	s >> observers >> hasWitness;
+	// 同 Space 交接保留 Ghost 上观察者的关系，源快照不携带观察者列表。
+	if (observers)
+		return {};
+	if (hasWitness)
+		prepared->view = Witness::readHandoffView(s);
+
+	uint32 timerCount;
+	s >> timerCount;
+	for (uint32 i = 0; i < timerCount; ++i)
+	{
+		const auto timer = readCellScriptTimer(s);
+		// 源端按定时器编号写入，重复编号会留下无法取消的已排队定时器。
+		if (!timer.id || (!prepared->timers.empty() && timer.id <= prepared->timers.back().id))
+			return {};
+		prepared->timers.push_back(timer);
+	}
+	if (!EntityEvents::readMigratedEvents(s, prepared->events))
+		return {};
+	if (s.length() < sizeof(CALLBACK_ID) + sizeof(uint32))
+		return {};
+	prepared->callbacks = PY_CALLBACKMGR::readCallbacks(s);
+	return s.length() == 0 ? prepared : nullptr;
+}
+
+bool Entity::activateCellHandoff(PreparedCellHandoff& prepared, MemoryStream& snapshot)
+{
+	promoteGhost(0);
+	routingEpoch_ = prepared.routeVersion;
+	isOnGround_ = prepared.onGround;
+	topSpeed_ = prepared.topSpeed;
+	topSpeedY_ = prepared.topSpeedY;
+	layer_ = prepared.layer;
+	std::copy_n(prepared.persistentDigest, 5, persistentDigest_);
+	if (prepared.volatileInfo)
+	{
+		S_RELEASE(pCustomVolatileinfo_);
+		pCustomVolatileinfo_ = static_cast<VolatileInfo*>(prepared.volatileInfo.get());
+		Py_INCREF(pCustomVolatileinfo_);
+	}
+	restoreSnapshotCalls(prepared.base, prepared.controller);
+
+	EntityDef::context().currComponentType = CELLAPP_TYPE;
+	EntityDef::context().currEntityID = id();
+	for (const auto& property : prepared.properties)
+	{
+		snapshot.rpos(property.offset);
+		PyObjectPtr value(property.type->createFromStream(&snapshot), PyObjectPtr::STEAL_REF);
+		if (!value || snapshot.rpos() != property.end ||
+			PyDict_SetItemString(property.destination, property.name.c_str(), value.get()) != 0)
+			return false;
+	}
+	createNamespace(prepared.cellData.get());
+	removeFlags(ENTITY_FLAGS_INITING);
+
+	if (prepared.move || prepared.turn)
+		stopMove();
+	if (prepared.controllers)
+	{
+		// 属性安装也可能通过脚本创建控制器；保留它们并恢复快照中的控制器编号。
+		if (pControllers_ && !pControllers_->objects().empty())
+			pControllers_->installPrepared(*prepared.controllers);
+		else
+		{
+			SAFE_RELEASE(pControllers_);
+			pControllers_ = prepared.controllers.release();
+		}
+	}
+	if (prepared.move)
+	{
+		prepared.moveHandler->restoreUserArg(prepared.moveArg);
+		prepared.move->activateHandler(std::move(prepared.moveHandler));
+		pMoveController_ = prepared.move;
+		prepared.move->bindHandlerController(pMoveController_);
+	}
+	if (prepared.turn)
+	{
+		prepared.turnHandler->restoreUserArg(prepared.turnArg);
+		pTurnController_ = prepared.turn;
+		prepared.turn->activateHandler(std::move(prepared.turnHandler), pTurnController_);
+	}
+	if (prepared.view)
+		createRestoredWitness()->restoreHandoffView(*prepared.view);
+	for (const auto& timer : prepared.timers)
+		installCellScriptTimer(*this, scriptTimers_, timer);
+	EntityEvents::installMigratedEvents(this, prepared.events);
+	pyCallbackMgr_.installCallbacks(prepared.callbacks);
+	return true;
+}
+
 //-------------------------------------------------------------------------------------
 void Entity::createFromStream(KBEngine::MemoryStream& s, bool handoff)
 {
@@ -5366,6 +5659,30 @@ void Entity::createFromStream(KBEngine::MemoryStream& s, bool handoff)
 
 	KBE_ASSERT(this->pScriptModule_);
 
+	restoreSnapshotCalls(baseEntityCallComponentID, controlledByID);
+
+	PyObject* cellData = createCellDataFromStream(&s);
+	createNamespace(cellData);
+	Py_XDECREF(cellData);
+
+	removeFlags(ENTITY_FLAGS_INITING);
+
+	createMovementHandlerFromStream(s);
+	createControllersFromStream(s);
+	createWitnessFromStream(s, handoff);
+	createTimersFromStream(s);
+	if (!EntityEvents::createFromStream(this, s))
+	{
+		WARNING_MSG(fmt::format(
+			"{}::createFromStream: failed to restore migrated event subscriptions for entity {}.\n",
+			scriptName(), id()));
+	}
+
+	pyCallbackMgr_.createFromStream(s);
+}
+
+void Entity::restoreSnapshotCalls(COMPONENT_ID baseEntityCallComponentID, ENTITY_ID controlledByID)
+{
 	// 目标端要创建引用；源端回滚时保留原引用，避免覆盖并泄漏。
 	if (baseEntityCall_ != NULL && baseEntityCall_->componentID() != baseEntityCallComponentID)
 	{
@@ -5390,25 +5707,6 @@ void Entity::createFromStream(KBEngine::MemoryStream& s, bool handoff)
 		else
 			setControlledBy(baseEntityCall());
 	}
-
-	PyObject* cellData = createCellDataFromStream(&s);
-	createNamespace(cellData);
-	Py_XDECREF(cellData);
-
-	removeFlags(ENTITY_FLAGS_INITING);
-	
-	createMovementHandlerFromStream(s);
-	createControllersFromStream(s);
-	createWitnessFromStream(s, handoff);
-	createTimersFromStream(s);
-	if (!EntityEvents::createFromStream(this, s))
-	{
-		WARNING_MSG(fmt::format(
-			"{}::createFromStream: failed to restore migrated event subscriptions for entity {}.\n",
-			scriptName(), id()));
-	}
-
-	pyCallbackMgr_.createFromStream(s);
 }
 
 //-------------------------------------------------------------------------------------
@@ -5548,20 +5846,22 @@ void Entity::createWitnessFromStream(KBEngine::MemoryStream& s, bool handoff)
 	s >> hasWitness;
 
 	if(hasWitness)
-	{
-		if (clientEntityCall() == NULL)
-		{
-			PyObject* clientMB = PyObject_GetAttrString(baseEntityCall(), "client");
-			KBE_ASSERT(clientMB != Py_None);
-			clientEntityCall(static_cast<EntityCall*>(clientMB));
-		}
+		createRestoredWitness()->createFromStream(s, handoff);
+}
 
-		// 不要使用setWitness，因为此时不需要走onAttach流程，客户端不需要重新enterworld。
-		// setWitness(Witness::createPoolObject());
-		pWitness_ = Witness::createPoolObject(OBJECTPOOL_POINT);
-		pWitness_->pEntity(this);
-		pWitness_->createFromStream(s, handoff);
+Witness* Entity::createRestoredWitness()
+{
+	if (clientEntityCall() == NULL)
+	{
+		PyObject* clientMB = PyObject_GetAttrString(baseEntityCall(), "client");
+		KBE_ASSERT(clientMB != Py_None);
+		clientEntityCall(static_cast<EntityCall*>(clientMB));
 	}
+
+	// 迁移保留原客户端会话，不经过会再次发送 enterWorld 的 attach。
+	pWitness_ = Witness::createPoolObject(OBJECTPOOL_POINT);
+	pWitness_->pEntity(this);
+	return pWitness_;
 }
 
 //-------------------------------------------------------------------------------------
@@ -5683,22 +5983,7 @@ void Entity::createTimersFromStream(KBEngine::MemoryStream& s)
 	s >> size;
 
 	for(uint32 i=0; i<size; ++i)
-	{
-		ScriptID tid;
-		uint32 time;
-		uint32 interval;
-		int32 userData = 0;
-
-		s >> tid >> time >> interval >> userData;
-
-		EntityScriptTimerHandler* pEntityScriptTimerHandler = new EntityScriptTimerHandler(this);
-
-		TimerHandle timerHandle = Cellapp::getSingleton().timers().add(
-				time, interval,
-				pEntityScriptTimerHandler, (void *)(intptr_t)userData);
-		
-		scriptTimers_.directAddTimer(tid, timerHandle);
-	}
+		installCellScriptTimer(*this, scriptTimers_, readCellScriptTimer(s));
 }
 
 //-------------------------------------------------------------------------------------

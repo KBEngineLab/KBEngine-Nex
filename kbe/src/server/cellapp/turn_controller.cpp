@@ -52,11 +52,24 @@ void TurnController::addToStream(KBEngine::MemoryStream& s)
 //-------------------------------------------------------------------------------------
 void TurnController::createFromStream(KBEngine::MemoryStream& s)
 {
+	pRotatorHandler_ = readHandler(s).release();
+}
+
+std::unique_ptr<RotatorHandler> TurnController::readHandler(MemoryStream& s, std::string* deferredUserArg)
+{
 	Controller::createFromStream(s);
 	KBE_ASSERT(pRotatorHandler_ == NULL);
-	
-	pRotatorHandler_ = new RotatorHandler();
-	pRotatorHandler_->createFromStream(s);
+
+	auto handler = std::make_unique<RotatorHandler>();
+	handler->createFromStream(s, deferredUserArg);
+	return handler;
+}
+
+void TurnController::activateHandler(std::unique_ptr<RotatorHandler> handler, const KBEShared_ptr<Controller>& owner)
+{
+	Cellapp::getSingleton().addUpdatable(handler.get());
+	handler->pController(owner);
+	pRotatorHandler_ = handler.release();
 }
 
 //-------------------------------------------------------------------------------------

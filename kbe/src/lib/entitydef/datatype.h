@@ -34,12 +34,15 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "pyscript/scriptobject.h"
 #include "pyscript/pickler.h"
 #include "xml/xml.h"	
+#include <functional>
 
 
 namespace KBEngine{
 
 class ScriptDefModule;
 class PropertyDescription;
+
+using CellDataValueReader = std::function<PyObject*(PropertyDescription&, MemoryStream&, PyObject*)>;
 
 #define OUT_TYPE_ERROR(T)								\
 {														\
@@ -121,7 +124,8 @@ public:
 	PyObject* createFromPersistentStream(ScriptDefModule* pScriptModule, MemoryStream* mstream);
 	PyObject* createCellData();
 	PyObject* createCellDataFromPersistentStream(MemoryStream* mstream);
-	PyObject* createCellDataFromStream(MemoryStream* mstream, ENTITY_PROPERTY_UID parent = 0);
+	PyObject* createCellDataFromStream(MemoryStream* mstream, ENTITY_PROPERTY_UID parent = 0,
+		const CellDataValueReader* readValue = nullptr);
 
 	PyObject* parseDefaultStr(std::string defaultVal) override;
 	const char* getName(void) const override { return "ENTITY_COMPONENT"; }

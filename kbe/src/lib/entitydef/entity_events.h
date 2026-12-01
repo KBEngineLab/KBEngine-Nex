@@ -147,6 +147,20 @@ public:
 	static void addToStream(PyObject* entity, MemoryStream& stream);
 	static bool createFromStream(PyObject* entity, MemoryStream& stream);
 
+	struct MigratedCallback
+	{
+		std::string ownerName;
+		std::string methodName;
+	};
+	struct MigratedEvent
+	{
+		std::string eventName;
+		std::vector<MigratedCallback> callbacks;
+	};
+	using MigratedEvents = std::vector<MigratedEvent>;
+	static bool readMigratedEvents(MemoryStream& stream, MigratedEvents& result);
+	static void installMigratedEvents(PyObject* entity, const MigratedEvents& events);
+
 private:
 	static int registerCallback(PyObject* entity, const char* eventName, PyObject* callback)
 	{

@@ -643,6 +643,16 @@ public:
 	*/
 	void changeToReal(COMPONENT_ID ghostCell, KBEngine::MemoryStream& s, bool handoff = false);
 
+	struct PreparedCellHandoff;
+	std::shared_ptr<PreparedCellHandoff> prepareCellHandoff(MemoryStream& snapshot);
+	bool activateCellHandoff(PreparedCellHandoff& prepared, MemoryStream& snapshot);
+
+private:
+	void promoteGhost(COMPONENT_ID ghostCell);
+	void restoreSnapshotCalls(COMPONENT_ID base, ENTITY_ID controller);
+	Witness* createRestoredWitness();
+
+public:
 	void addToStream(KBEngine::MemoryStream& s, uint64 epoch, bool handoff);
 	void createFromStream(KBEngine::MemoryStream& s, bool handoff = false);
 

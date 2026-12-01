@@ -2867,7 +2867,8 @@ PyObject* EntityComponentType::createCellData()
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* EntityComponentType::createCellDataFromStream(MemoryStream* mstream, ENTITY_PROPERTY_UID parent)
+PyObject* EntityComponentType::createCellDataFromStream(MemoryStream* mstream, ENTITY_PROPERTY_UID parent,
+	const CellDataValueReader* readValue)
 {
 	COMPONENT_TYPE componentType;
 	ENTITY_SCRIPT_UID ComponentDescrsType;
@@ -2897,7 +2898,8 @@ PyObject* EntityComponentType::createCellDataFromStream(MemoryStream* mstream, E
 			return nullptr;
 		KBE_ASSERT(propertyDescription->getUType() == uid);
 
-		PyObject* pyobj = propertyDescription->createFromStream(mstream);
+		PyObject* pyobj = readValue ? (*readValue)(*propertyDescription, *mstream, cellDataDict.get()) :
+			propertyDescription->createFromStream(mstream);
 
 		if (pyobj == NULL)
 		{

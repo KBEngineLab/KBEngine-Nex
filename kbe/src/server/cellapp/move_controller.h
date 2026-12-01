@@ -40,6 +40,8 @@ public:
 	virtual void destroy();
 	virtual void addToStream(KBEngine::MemoryStream& s);
 	virtual void createFromStream(KBEngine::MemoryStream& s);
+	std::unique_ptr<MoveToPointHandler> readHandler(MemoryStream& s, std::string* deferredUserArg = nullptr);
+	void activateHandler(std::unique_ptr<MoveToPointHandler> handler);
 	bool resetNavigate(const Position3D& destPos, float velocity, float distance, bool faceMovement,
 		float maxMoveDistance, VECTOR_POS3D_PTR paths_ptr, int8 layer, PyObject* userarg, bool useDetour);
 

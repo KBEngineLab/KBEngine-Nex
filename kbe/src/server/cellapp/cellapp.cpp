@@ -628,7 +628,8 @@ void Cellapp::handleGameTick()
 		updateCellPeerConnections();
 	if (!pendingCellHandoffs_.empty() || !pendingAutoCellHandoffs_.empty())
 		processCellHandoffs();
-	if (!outgoingCellHandoffs_.empty() && timestamp() >= nextCellHandoffStartRetry_)
+	if ((!outgoingCellHandoffs_.empty() || !reservedCellHandoffCopies_.empty()) &&
+		timestamp() >= nextCellHandoffStartRetry_)
 		retryCellHandoffMessages();
 	if (!localTeleports_.empty())
 		retryLocalTeleports();
@@ -922,6 +923,8 @@ void Cellapp::finalise()
 	reconnectingEndpoint_.reset();
 	disconnectedCellPeers_.clear();
 	spaceViewers_.finalise();
+	// 尚未激活的状态持有 Python 对象，必须在实体和 Python 运行时关闭前释放。
+	admittedCellHandoffs_.clear();
 
 	SAFE_RELEASE(pGhostManager_);
 	SAFE_RELEASE(pWitnessedTimeoutHandler_);
@@ -2217,8 +2220,9 @@ void Cellapp::_onCreateCellEntityFromBaseapp(std::string& entityType, ENTITY_ID 
 		return;
 	}
 
+	const bool partitioning = spacePartitioningEnabled();
 	uint64 routingEpoch = 0;
-	if (inRescore && spacePartitioningEnabled())
+	if (inRescore && partitioning)
 	{
 		BoundedStreamReader reader(*pCellData);
 		if (!reader.read(routingEpoch))
@@ -2274,7 +2278,9 @@ void Cellapp::_onCreateCellEntityFromBaseapp(std::string& entityType, ENTITY_ID 
 		// 设置entity的baseEntityCall
 		EntityCall* entitycall = new EntityCall(e->pScriptModule(), NULL, componentID, entityID, ENTITYCALL_TYPE_BASE);
 		e->baseEntityCall(entitycall);
-		e->routingEpoch(routingEpoch);
+		// 首次 Ghost 需要非零路由代次；恢复时仍必须沿用备份中的代次。
+		if (inRescore || !partitioning)
+			e->routingEpoch(routingEpoch);
 		
 		KBE_SHA1 sha;
 		uint32 digest[5];
@@ -3351,6 +3357,12 @@ bool canSendCellHandoff(Network::Channel* channel)
 	return channel && !channel->isDestroyed() && channel->condemn() == 0;
 }
 
+uint64 handoffCopyReservationDuration()
+{
+	// 预约必须覆盖 BaseApp 的目标确认，但在源断线时不能一直占住副本名额。
+	return 5 * stampsPerSecond();
+}
+
 void delayAutoCellHandoff(Entity& entity)
 {
 	entity.autoHandoffRetryAt(timestamp() + stampsPerSecond());
@@ -3467,8 +3479,11 @@ bool Cellapp::beginCellHandoff(ENTITY_ID id, bool automatic)
 	auto* target = peer ? peer->pChannel : NULL;
 	auto* baseCall = entity->baseEntityCall();
 	auto* base = baseCall ? baseCall->getChannel() : NULL;
-	if (!canSendCellHandoff(target) || (baseCall && !canSendCellHandoff(base)) ||
-		!space->boundaryGhosts().handoffCopyGeneration(id, destination->cellappID, target->sessionEpoch()))
+	if (!canSendCellHandoff(target) || (baseCall && !canSendCellHandoff(base)))
+		return false;
+	const auto generation = space->boundaryGhosts().handoffCopyGeneration(
+		id, destination->cellappID, target->sessionEpoch());
+	if (!generation)
 		return false;
 	const uint64 targetProcess = queryCellPeerProcess(*target);
 	if (!targetProcess)
@@ -3490,27 +3505,32 @@ bool Cellapp::beginCellHandoff(ENTITY_ID id, bool automatic)
 	}
 	pending->session = target->sessionEpoch();
 	pending->automatic = automatic;
+	pending->copyGeneration = generation;
+	pending->copyExpiresAt = timestamp() + handoffCopyReservationDuration();
+	pending->copyPeers = space->boundaryGhosts().handoffPeers(id, destination->cellappID);
 	auto& entry = *outgoingCellHandoffs_.emplace(id, std::move(pending)).first->second;
-	entity->addFlags(ENTITY_FLAGS_TELEPORT_START);
-	if (baseCall)
-	{
-		// BaseApp 记录本轮交接后再发送快照，等待期间源仍是 Real。
-		sendCellHandoff(base, id, CellHandoff::START, entry.route);
-	}
-	else
-	{
-		EntityPtr held(entity);
-		Entity::bufferCallback(true);
-		dispatchCellHandoff(*entity, entry);
-		if (entry.unsent)
-		{
-			auto restored = std::move(outgoingCellHandoffs_.at(id));
-			outgoingCellHandoffs_.erase(id);
-			restoreCellHandoffSource(*entity, *restored);
-		}
-		Entity::bufferCallback(false);
-	}
+	// 仍按普通 Real 处理输入和脚本，直到目标实际持有副本名额。
+	sendCellHandoffCopies(*target, id, CellHandoff::CopyAction::Reserve, entry);
 	return true;
+}
+
+void Cellapp::sendCellHandoffCopies(Network::Channel& target, ENTITY_ID id, CellHandoff::CopyAction action,
+	const OutgoingCellHandoff& pending)
+{
+	auto* bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
+	bundle->newMessage(CellappInterface::onCellHandoffCopies);
+	(*bundle) << id << static_cast<uint8>(action);
+	auto route = pending.route;
+	route.targetPid = 0;
+	CellHandoff::CopyRequest{pending.base, pending.copyGeneration, route, pending.processes, pending.copyPeers}.write(*bundle);
+	target.send(bundle);
+}
+
+void Cellapp::cancelCellHandoffCopies(ENTITY_ID id, const OutgoingCellHandoff& pending)
+{
+	auto* target = Components::getSingleton().findComponentChannel(CELLAPP_TYPE, pending.route.target);
+	if (!pending.dispatched && canSendCellHandoff(target) && target->sessionEpoch() == pending.session)
+		sendCellHandoffCopies(*target, id, CellHandoff::CopyAction::Cancel, pending);
 }
 
 //-------------------------------------------------------------------------------------
@@ -3524,25 +3544,29 @@ void Cellapp::dispatchCellHandoff(Entity& entity, OutgoingCellHandoff& pending)
 	const auto dir = entity.direction();
 	const auto* destination = space ? space->handoffDestination(pos.x, pos.z, componentID_) : NULL;
 	const uint64 generation = space ? space->boundaryGhosts().handoffCopyGeneration(entity.id(), route.target, pending.session) : 0;
-	pending.unsent = pending.unsent || isShuttingdown() || !entity.isReal() ||
+	pending.unsent = pending.unsent || !pending.copiesGranted || timestamp() >= pending.copyExpiresAt ||
+		isShuttingdown() || !entity.isReal() ||
 		entity.spaceID() != route.space ||
 		(entity.controlledBy() && entity.controlledBy()->id() != entity.id()) ||
 		!space || !space->canAcceptEntities() || space->layoutState() != SpaceLayout::ACTIVE ||
 		space->layoutVersion() != route.layoutVersion || !destination || destination->cellappID != route.target ||
 		(pending.automatic && !space->isDrainingCell() && !space->localCellBounds().crossedBy(pos.x, pos.z, cellHandoffMargin_)) ||
 		!canSendCellHandoff(target) || (route.targetPid && peer->pid && peer->pid != route.targetPid) ||
-		target->sessionEpoch() != pending.session || !generation ||
+		target->sessionEpoch() != pending.session || generation != pending.copyGeneration ||
+		space->boundaryGhosts().handoffPeers(entity.id(), route.target) != pending.copyPeers ||
 		(pending.base && queryCellPeerProcess(*target) != route.targetProcess);
 	if (pending.unsent)
+	{
+		cancelCellHandoffCopies(entity.id(), pending);
 		return;
+	}
 
 	auto& body = pending.snapshot;
 	size_t snapshotOffset = 0;
 	try
 	{
-		const auto peers = space->boundaryGhosts().handoffPeers(entity.id(), route.target);
 		CellHandoff::writeSnapshotBody(body, entity.id(), entity.pScriptModule()->getUType(),
-			pos, dir, pending.base, generation, route, pending.processes, peers,
+			pos, dir, pending.base, generation, route, pending.processes, pending.copyPeers,
 			[&](MemoryStream& stream)
 			{
 				if (pending.base)
@@ -3565,6 +3589,7 @@ void Cellapp::dispatchCellHandoff(Entity& entity, OutgoingCellHandoff& pending)
 	catch (const MemoryStreamWriteOverflow&)
 	{
 		pending.unsent = true;
+		cancelCellHandoffCopies(entity.id(), pending);
 		MemoryStream empty(0);
 		pending.snapshot.swap(empty);
 		// 完整交接比 Ghost 快照多出私有属性和运行状态；退役端必须报告失败，
@@ -3574,7 +3599,10 @@ void Cellapp::dispatchCellHandoff(Entity& entity, OutgoingCellHandoff& pending)
 		return;
 	}
 	if (pending.unsent)
+	{
+		cancelCellHandoffCopies(entity.id(), pending);
 		return;
+	}
 	auto* request = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
 	request->newMessage(CellappInterface::reqCellHandoff);
 	request->append(body);
@@ -3601,6 +3629,7 @@ void Cellapp::releaseCellHandoffSource(Entity& entity, const CellHandoff::Route&
 //-------------------------------------------------------------------------------------
 void Cellapp::restoreCellHandoffSource(Entity& entity, OutgoingCellHandoff& pending)
 {
+	cancelCellHandoffCopies(entity.id(), pending);
 	if (pending.automatic)
 		delayAutoCellHandoff(entity);
 	if (pending.dispatched)
@@ -3621,10 +3650,35 @@ void Cellapp::restoreCellHandoffSource(Entity& entity, OutgoingCellHandoff& pend
 //-------------------------------------------------------------------------------------
 void Cellapp::retryCellHandoffMessages()
 {
-	nextCellHandoffStartRetry_ = timestamp() + stampsPerSecond();
+	const auto now = timestamp();
+	nextCellHandoffStartRetry_ = now + stampsPerSecond();
+	auto& components = Components::getSingleton();
+	for (auto it = reservedCellHandoffCopies_.begin(); it != reservedCellHandoffCopies_.end();)
+	{
+		const auto& held = it->second;
+		auto* source = components.findComponentChannel(CELLAPP_TYPE, held.request.route.source);
+		if (held.expiresAt <= now || !canSendCellHandoff(source) || source->sessionEpoch() != held.session)
+			it = reservedCellHandoffCopies_.erase(it);
+		else
+			++it;
+	}
 	for (auto it = outgoingCellHandoffs_.begin(); it != outgoingCellHandoffs_.end();)
 	{
 		const auto& pending = *it->second;
+		auto* entity = findEntity(it->first);
+		if (!pending.copiesGranted)
+		{
+			if (!entity || now >= pending.copyExpiresAt)
+			{
+				cancelCellHandoffCopies(it->first, pending);
+				if (entity && pending.automatic)
+					delayAutoCellHandoff(*entity);
+				it = outgoingCellHandoffs_.erase(it);
+			}
+			else
+				++it;
+			continue;
+		}
 		if (!pending.base)
 		{
 			auto* peer = Components::getSingleton().findComponentChannel(CELLAPP_TYPE, pending.route.target);
@@ -3637,9 +3691,9 @@ void Cellapp::retryCellHandoffMessages()
 			++it;
 			continue;
 		}
-		auto* entity = findEntity(it->first);
 		if (!entity)
 		{
+			cancelCellHandoffCopies(it->first, pending);
 			it = outgoingCellHandoffs_.erase(it);
 			continue;
 		}
@@ -3706,15 +3760,16 @@ void Cellapp::onCellHandoff(Network::Channel* channel, MemoryStream& stream)
 			return;
 		auto* space = Spaces::findSpace(route.space);
 		const bool waiting = admitted != admittedCellHandoffs_.end();
-		const bool matchingGhost = entity && entity->isBoundaryGhost() &&
+		const bool matchingGhost = entity && !entity->isDestroyed() && entity->isBoundaryGhost() &&
 			entity->spaceID() == route.space && entity->realCell() == route.source;
+		const bool preparedGhost = waiting && matchingGhost && admitted->second.ghost.get() == entity;
 		if (action == DISCARD_TARGET)
 		{
 			if (waiting)
 			{
 				releaseStagedCellTransfer(route.space, admitted->second.transfer);
 				admittedCellHandoffs_.erase(admitted);
-				if (matchingGhost)
+				if (preparedGhost)
 					destroyEntity(id, false);
 			}
 			if (!entity || matchingGhost || !entity->isReal())
@@ -3723,7 +3778,7 @@ void Cellapp::onCellHandoff(Network::Channel* channel, MemoryStream& stream)
 		}
 		if ((action == CHECK_TARGET || action == CHECK_TARGET_AFTER_SOURCE_EXIT) && waiting)
 		{
-			if (matchingGhost && space && space->isGood() && space->layoutVersion() == route.layoutVersion)
+			if (preparedGhost && space && space->isGood() && space->layoutVersion() == route.layoutVersion)
 			{
 				const auto& transfer = admitted->second.transfer;
 				sendCellHandoff(channel, id, TARGET_READY, route, transfer.backup->get(), &transfer.digest);
@@ -3760,7 +3815,7 @@ void Cellapp::onCellHandoff(Network::Channel* channel, MemoryStream& stream)
 		auto incoming = std::move(admitted->second);
 		releaseStagedCellTransfer(route.space, incoming.transfer);
 		admittedCellHandoffs_.erase(admitted);
-		if (!matchingGhost || !space || !space->isGood() || space->layoutVersion() != route.layoutVersion)
+		if (!preparedGhost || !space || !space->isGood() || space->layoutVersion() != route.layoutVersion)
 		{
 			sendCellHandoff(channel, id, TARGET_UNAVAILABLE, route);
 			return;
@@ -3770,12 +3825,17 @@ void Cellapp::onCellHandoff(Network::Channel* channel, MemoryStream& stream)
 		entity->removeFlags(ENTITY_FLAGS_BOUNDARY_GHOST);
 		entity->addFlags(ENTITY_FLAGS_INITING);
 		entity->beginCellHandoffTarget(route.source, std::move(incoming.copies));
+		bool activated = false;
 		try
 		{
-			entity->changeToReal(0, *incoming.transfer.snapshot->get(), true);
+			activated = entity->activateCellHandoff(*incoming.prepared, *incoming.transfer.snapshot->get());
 		}
 		catch (const MemoryStreamException&)
 		{
+		}
+		if (!activated)
+		{
+			SCRIPT_ERROR_CHECK();
 			destroyEntity(id, false);
 			sendCellHandoff(channel, id, TARGET_UNAVAILABLE, route);
 			Entity::bufferCallback(false);
@@ -3805,7 +3865,7 @@ void Cellapp::onCellHandoff(Network::Channel* channel, MemoryStream& stream)
 		return;
 	}
 	auto& pending = *entry->second;
-	if (!matchesBase || pending.base != baseID || !pending.route.sameAttempt(route))
+	if (!pending.copiesGranted || !matchesBase || pending.base != baseID || !pending.route.sameAttempt(route))
 		return;
 	// 目标可能在源收到 DISPATCH 前退出。这时源仍是 Real，可以直接结束这一轮。
 	if ((action == DISPATCH || action == RESTORE_SOURCE) && route.targetPid && !pending.route.targetPid)
@@ -4040,6 +4100,131 @@ void Cellapp::resolvePeerCellHandoffsAfterExit(COMPONENT_ID lost, uint64 process
 }
 
 //-------------------------------------------------------------------------------------
+void Cellapp::onCellHandoffCopies(Network::Channel* channel, MemoryStream& stream)
+{
+	using namespace CellHandoff;
+	BoundedStreamReader reader(stream);
+	ENTITY_ID id = 0;
+	uint8 action = 0;
+	CopyRequest request;
+	const auto* peer = findBoundCellappSource(channel);
+	const bool parsed = peer && reader.read(id) && id > 0 && reader.read(action) &&
+		action <= static_cast<uint8>(CopyAction::Cancel) && request.read(reader) && reader.empty();
+	stream.done();
+	if (!parsed || !spacePartitioningConfirmed() || isShuttingdown())
+		return;
+
+	const auto& route = request.route;
+	const auto session = channel->sessionEpoch();
+	const auto now = timestamp();
+	auto* entity = findEntity(id);
+	if (action == static_cast<uint8>(CopyAction::Granted) || action == static_cast<uint8>(CopyAction::Unavailable))
+	{
+		const auto entry = outgoingCellHandoffs_.find(id);
+		if (entry == outgoingCellHandoffs_.end())
+			return;
+		auto& pending = *entry->second;
+		if (pending.copiesGranted || peer->cid != route.target || session != pending.session ||
+			!request.matches(pending.base, pending.copyGeneration, pending.route, pending.processes, pending.copyPeers))
+			return;
+
+		auto* baseCall = entity ? entity->baseEntityCall() : nullptr;
+		auto* base = baseCall ? baseCall->getChannel() : nullptr;
+		if (action == static_cast<uint8>(CopyAction::Unavailable) || now >= pending.copyExpiresAt ||
+			!entity || entity->isDestroyed() || !entity->isReal() || entity->spaceID() != route.space ||
+			entity->hasFlags(ENTITY_FLAGS_TELEPORT_START) || hasPendingLocalTeleport(id) ||
+			(baseCall ? baseCall->componentID() : 0) != pending.base || (pending.base && !canSendCellHandoff(base)))
+		{
+			if (action == static_cast<uint8>(CopyAction::Granted))
+				cancelCellHandoffCopies(id, pending);
+			if (entity && pending.automatic)
+				delayAutoCellHandoff(*entity);
+			outgoingCellHandoffs_.erase(entry);
+			return;
+		}
+
+		pending.copiesGranted = true;
+		entity->addFlags(ENTITY_FLAGS_TELEPORT_START);
+		if (pending.base)
+			sendCellHandoff(base, id, START, pending.route);
+		else
+		{
+			EntityPtr held(entity);
+			Entity::bufferCallback(true);
+			dispatchCellHandoff(*entity, pending);
+			if (pending.unsent)
+			{
+				auto restored = std::move(entry->second);
+				outgoingCellHandoffs_.erase(entry);
+				restoreCellHandoffSource(*entity, *restored);
+			}
+			Entity::bufferCallback(false);
+		}
+		return;
+	}
+
+	if (peer->cid != route.source || route.target != componentID_ ||
+		(peer->pid && peer->pid != route.sourcePid) ||
+		(request.base ? route.targetProcess : request.processes.target) != CellRecovery::recoveryProcessID())
+		return;
+	auto existing = reservedCellHandoffCopies_.find(id);
+	if (existing != reservedCellHandoffCopies_.end() &&
+		(existing->second.expiresAt <= now ||
+		 (existing->second.request.route.source == route.source && existing->second.session != session)))
+	{
+		reservedCellHandoffCopies_.erase(existing);
+		existing = reservedCellHandoffCopies_.end();
+	}
+	const bool sameRequest = existing != reservedCellHandoffCopies_.end() && existing->second.session == session &&
+		existing->second.request.matches(request.base, request.generation, route, request.processes, request.peers);
+	if (action == static_cast<uint8>(CopyAction::Cancel))
+	{
+		if (sameRequest)
+			reservedCellHandoffCopies_.erase(existing);
+		return;
+	}
+
+	auto* space = Spaces::findSpace(route.space);
+	const auto* source = space && space->hasManagedCell() ? space->layout().cellForApp(route.source) : nullptr;
+	const bool validGhost = source && space->canAcceptNewEntities() && space->layoutState() == SpaceLayout::ACTIVE &&
+		space->layoutVersion() == route.layoutVersion && (request.base || autoCellHandoffEnabled()) &&
+		entity && entity->isBoundaryGhost() && entity->spaceID() == route.space && entity->realCell() == route.source &&
+		entity->routingEpoch() < route.epoch &&
+		space->boundaryGhosts().matchesHandoffTarget(id, route.source, session, request.generation) &&
+		!admittedCellHandoffs_.count(id) && !incomingTeleports_.count(id);
+	bool granted = validGhost && sameRequest;
+	if (validGhost && existing == reservedCellHandoffCopies_.end())
+	{
+		auto copies = request.peers;
+		copies.emplace_back(route.source, source->cellID);
+		auto reservation = handoffCopyBudget_.tryReserve(std::move(copies), [](COMPONENT_ID app) -> uint64
+		{
+			auto* target = Components::getSingleton().findComponentChannel(CELLAPP_TYPE, app);
+			if (!canSendCellHandoff(target))
+				return 0;
+			const auto* endpoint = target->pEndPoint();
+			auto* poller = target->networkInterface().dispatcher().pPoller();
+			return static_cast<uint64>(target->bundlesLength()) +
+				(endpoint && poller ? poller->tcpSendPendingBytes(*endpoint) : 0);
+		});
+		if (reservation)
+		{
+			granted = true;
+			reservedCellHandoffCopies_.emplace(id, ReservedCellHandoffCopies{
+				request, session, now + handoffCopyReservationDuration(), std::move(reservation)});
+		}
+	}
+	else if (!validGhost && sameRequest)
+		reservedCellHandoffCopies_.erase(existing);
+
+	auto* reply = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
+	reply->newMessage(CellappInterface::onCellHandoffCopies);
+	(*reply) << id << static_cast<uint8>(granted ? CopyAction::Granted : CopyAction::Unavailable);
+	request.write(*reply);
+	channel->send(reply);
+}
+
+//-------------------------------------------------------------------------------------
 void Cellapp::reqCellHandoff(Network::Channel* channel, MemoryStream& stream)
 {
 	using namespace CellHandoff;
@@ -4107,26 +4292,12 @@ void Cellapp::reqCellHandoff(Network::Channel* channel, MemoryStream& stream)
 	}
 	const auto* destination = space && space->hasManagedCell() ?
 		space->handoffDestination(pos.x, pos.z, route.source) : NULL;
-	std::unique_ptr<CopyReservation> reservation;
-	auto reserveCopies = [&]()
-	{
-		copies.emplace_back(route.source, space->layout().cellForApp(route.source)->cellID);
-		reservation = handoffCopyBudget_.tryReserve(std::move(copies), [](COMPONENT_ID app) -> uint64
-		{
-			auto* channel = Components::getSingleton().findComponentChannel(CELLAPP_TYPE, app);
-			if (!canSendCellHandoff(channel))
-				return 0;
-			const auto* endpoint = channel->pEndPoint();
-			auto* poller = channel->networkInterface().dispatcher().pPoller();
-			return static_cast<uint64>(channel->bundlesLength()) +
-				(endpoint && poller ? poller->tcpSendPendingBytes(*endpoint) : 0);
-		});
-		if (!reservation)
-			WARNING_MSG(fmt::format("Cellapp::cellHandoff: copy budget exhausted, entity={}, epoch={}, space={}.\n",
-				id, route.epoch, route.space));
-		return reservation != nullptr;
-	};
+	const auto reserved = reservedCellHandoffCopies_.find(id);
+	const bool matchesReservation = reserved != reservedCellHandoffCopies_.end() &&
+		reserved->second.session == channel->sessionEpoch() &&
+		reserved->second.request.matches(baseID, generation, route, processes, copies);
 	if (!validCopies || !spacePartitioningEnabled() || !spacePartitioningConfirmed() || isShuttingdown() ||
+		!matchesReservation || reserved->second.expiresAt <= timestamp() ||
 		!space || !space->canAcceptNewEntities() || space->layoutState() != SpaceLayout::ACTIVE ||
 		!destination || destination->cellappID != componentID_ || !space->layout().cellForApp(route.source) ||
 		(!baseID && (!autoCellHandoffEnabled() || incomingPeerCellHandoffs_.size() >= SpaceLayout::MAX_CELLS)) ||
@@ -4136,10 +4307,13 @@ void Cellapp::reqCellHandoff(Network::Channel* channel, MemoryStream& stream)
 		!header.read(snapshotType) || snapshotType != type || !header.read(epoch) || epoch != route.epoch ||
 		!header.read(snapshotSpace) || snapshotSpace != route.space || !header.read(destroyed) || destroyed ||
 		!header.skip(sizeof(bool) + sizeof(float) * 2 + sizeof(int8)) ||
-		!header.read(snapshotBase) || snapshotBase != baseID || !reserveCopies() ||
+		!header.read(snapshotBase) || snapshotBase != baseID ||
 		// 同一连接上也会重建 Ghost，旧快照不能把新副本转为 Real。
-		!space->boundaryGhosts().forgetHandoffTarget(id, route.source, channel->sessionEpoch(), generation))
+		!(baseID ? space->boundaryGhosts().matchesHandoffTarget(id, route.source, channel->sessionEpoch(), generation) :
+			space->boundaryGhosts().forgetHandoffTarget(id, route.source, channel->sessionEpoch(), generation)))
 	{
+		if (matchesReservation)
+			reservedCellHandoffCopies_.erase(reserved);
 		if (baseID)
 			sendCellHandoff(base, id, TARGET_REJECTED, route);
 		else
@@ -4149,12 +4323,32 @@ void Cellapp::reqCellHandoff(Network::Channel* channel, MemoryStream& stream)
 		return;
 	}
 
+	auto reservation = std::move(reserved->second.copies);
+	reservedCellHandoffCopies_.erase(reserved);
 	if (baseID)
 	{
-		// 保留 Ghost 及其 AOI 关系，直到 Base 已提交路由且源端已释放。
-		AdmittedCellHandoff incoming{route, baseID, pos, dir, {}, std::move(reservation)};
+		AdmittedCellHandoff incoming{route, baseID, pos, dir, {}, std::move(reservation), EntityPtr(entity), {}};
 		incoming.transfer.digest = digest;
 		stageCellTransfer(*space, stream, backupOffset, backupLength, incoming.transfer);
+		try
+		{
+			incoming.prepared = entity->prepareCellHandoff(*incoming.transfer.snapshot->get());
+		}
+		catch (const MemoryStreamException&)
+		{
+		}
+		// 只有完整准备后才接住原 Ghost；坏快照仍可沿原来的副本关系回退。
+		if (!incoming.prepared ||
+			!space->boundaryGhosts().forgetHandoffTarget(id, route.source, channel->sessionEpoch(), generation))
+		{
+			SCRIPT_ERROR_CHECK();
+			releaseStagedCellTransfer(route.space, incoming.transfer);
+			sendCellHandoff(base, id, TARGET_REJECTED, route);
+			WARNING_MSG(fmt::format("Cellapp::cellHandoff: target could not prepare snapshot, entity={}, epoch={}, space={}.\n",
+				id, route.epoch, route.space));
+			stream.done();
+			return;
+		}
 		admittedCellHandoffs_.emplace(id, std::move(incoming));
 		sendCellHandoff(base, id, TARGET_INSTALLED, route);
 		stream.done();

@@ -120,6 +120,7 @@ public:
 	void onCellHandoff(Network::Channel* channel, MemoryStream& stream);
 	void reqCellHandoff(Network::Channel* channel, MemoryStream& stream);
 	void checkCellHandoffSnapshot(Network::Channel* channel, MemoryStream& stream);
+	void onCellHandoffCopies(Network::Channel* channel, MemoryStream& stream);
 	void onCellProcessExit(Network::Channel* channel, COMPONENT_ID cid, uint64 process);
 	void resolvePeerCellHandoffsAfterExit(COMPONENT_ID lost, uint64 process, SPACE_ID space = 0, uint64 version = 0);
 	uint64 staleClientInputEntityDrops() const { return staleClientInputEntityDrops_; }
@@ -342,6 +343,9 @@ protected:
 	void processCellHandoffs();
 	bool beginCellHandoff(ENTITY_ID id, bool automatic);
 	void dispatchCellHandoff(Entity& entity, OutgoingCellHandoff& pending);
+	void sendCellHandoffCopies(Network::Channel& target, ENTITY_ID id, CellHandoff::CopyAction action,
+		const OutgoingCellHandoff& pending);
+	void cancelCellHandoffCopies(ENTITY_ID id, const OutgoingCellHandoff& pending);
 	void releaseCellHandoffSource(Entity& entity, const CellHandoff::Route& route, uint64 session);
 	void restoreCellHandoffSource(Entity& entity, OutgoingCellHandoff& pending);
 	void retryCellHandoffMessages();
@@ -445,8 +449,12 @@ protected:
 		COMPONENT_ID base = 0;
 		uint64 session = 0;
 		uint64 checkAt = 0;
+		uint64 copyGeneration = 0;
+		uint64 copyExpiresAt = 0;
+		CellHandoff::CopyPeers copyPeers;
 		MemoryStream snapshot;
 		bool automatic = false;
+		bool copiesGranted = false;
 		bool dispatched = false;
 		bool unsent = false;
 		bool released = false;
@@ -458,6 +466,14 @@ protected:
 	};
 	CellHandoff::CopyBudget handoffCopyBudget_;
 	std::map<ENTITY_ID, std::unique_ptr<OutgoingCellHandoff>> outgoingCellHandoffs_;
+	struct ReservedCellHandoffCopies
+	{
+		CellHandoff::CopyRequest request;
+		uint64 session;
+		uint64 expiresAt;
+		std::unique_ptr<CellHandoff::CopyReservation> copies;
+	};
+	std::map<ENTITY_ID, ReservedCellHandoffCopies> reservedCellHandoffCopies_;
 	struct AdmittedCellHandoff
 	{
 		CellHandoff::Route route;
@@ -466,6 +482,8 @@ protected:
 		Direction3D dir;
 		StagedCellTransfer transfer;
 		std::unique_ptr<CellHandoff::CopyReservation> copies;
+		EntityPtr ghost;
+		std::shared_ptr<Entity::PreparedCellHandoff> prepared;
 	};
 	std::map<ENTITY_ID, AdmittedCellHandoff> admittedCellHandoffs_;
 	std::map<ENTITY_ID, IncomingPeerCellHandoff> incomingPeerCellHandoffs_;

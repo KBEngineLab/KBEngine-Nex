@@ -61,8 +61,6 @@ layer_(0),
 isDestroyed_(false)
 {
 	updatableName = "MoveToPointHandler";
-
-	Cellapp::getSingleton().addUpdatable(this);
 }
 
 //-------------------------------------------------------------------------------------
@@ -88,15 +86,26 @@ void MoveToPointHandler::addToStream(KBEngine::MemoryStream& s)
 }
 
 //-------------------------------------------------------------------------------------
-void MoveToPointHandler::createFromStream(KBEngine::MemoryStream& s)
+void MoveToPointHandler::createFromStream(KBEngine::MemoryStream& s, std::string* deferredUserArg)
 {
 	s >> /*utype <<*/ destPos_.x >> destPos_.y >> destPos_.z >> velocity_ >> faceMovement_ >> moveVertically_ >>
 		distance_ >> layer_;
 
-	std::string val = "";
-	s.readBlob(val);
+	if (deferredUserArg)
+		*deferredUserArg = s.readBlobChecked();
+	else
+	{
+		std::string val;
+		s.readBlob(val);
+		restoreUserArg(val);
+	}
+}
 
-	pyuserarg_ = script::Pickler::unpickle(val);
+void MoveToPointHandler::restoreUserArg(const std::string& data)
+{
+	// 参数可选；反序列化已记录错误，回调仍需要一个有效的 Python 对象。
+	auto* value = script::Pickler::unpickle(data);
+	Py_XSETREF(pyuserarg_, value ? value : Py_NewRef(Py_None));
 }
 
 //-------------------------------------------------------------------------------------

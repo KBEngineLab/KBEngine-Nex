@@ -105,6 +105,38 @@ public:
 
 	void createFromStream(KBEngine::MemoryStream& s);
 
+	struct SavedCallbacks
+	{
+		struct Entry
+		{
+			CALLBACK_ID id;
+			std::string pickle;
+			uint64 timeout;
+			CallbackSourceContext source;
+		};
+		CALLBACK_ID lastID;
+		std::vector<Entry> entries;
+	};
+
+	static SavedCallbacks readCallbacks(KBEngine::MemoryStream& s)
+	{
+		SavedCallbacks saved{};
+		uint32 size;
+		s >> saved.lastID >> size;
+		for (uint32 i = 0; i < size; ++i)
+		{
+			typename SavedCallbacks::Entry entry{};
+			s >> entry.id;
+			entry.pickle = s.readBlobChecked();
+			s >> entry.timeout >> entry.source.componentTypeMask >>
+				entry.source.componentID >> entry.source.sessionEpoch;
+			saved.entries.push_back(std::move(entry));
+		}
+		return saved;
+	}
+
+	void installCallbacks(const SavedCallbacks& saved);
+
 	/** 
 		向管理器添加一个回调 
 	*/
@@ -240,50 +272,31 @@ inline void CallbackMgr<PyObjectPtr>::addToStream(KBEngine::MemoryStream& s)
 }
 
 template<>
-inline void CallbackMgr<PyObjectPtr>::createFromStream(KBEngine::MemoryStream& s)
+inline void CallbackMgr<PyObjectPtr>::installCallbacks(const SavedCallbacks& saved)
 {
 	cbSources_.clear();
-	CALLBACK_ID v;
-	s >> v;
-
-	idAlloc_.lastID(v);
-
-	uint32 size;
-	s >> size;
-
-	for(uint32 i=0; i<size; ++i)
+	idAlloc_.lastID(saved.lastID);
+	for (const auto& entry : saved.entries)
 	{
-		CALLBACK_ID cbID;
-		s >> cbID;
-
-		std::string data;
-		s.readBlob(data);
-
-		PyObject* pyCallback = NULL;
-		
-		if(data.size() > 0)
-			pyCallback = script::Pickler::unpickle(data);
-		
-		uint64 timeout;
-		s >> timeout;
-
-		CallbackSourceContext source;
-		s >> source.componentTypeMask >> source.componentID >> source.sessionEpoch;
-
-		if(pyCallback == NULL || cbID == 0)
+		PyObjectPtr callback(entry.pickle.empty() ? nullptr : script::Pickler::unpickle(entry.pickle),
+			PyObjectPtr::STEAL_REF);
+		if (!callback || entry.id == 0)
 		{
-			ERROR_MSG(fmt::format("CallbackMgr::createFromStream: pyCallback({}) error!\n", cbID));
+			ERROR_MSG(fmt::format("CallbackMgr::installCallbacks: pyCallback({}) error!\n", entry.id));
 			continue;
 		}
 
-		cbMap_.insert(CallbackMgr<PyObjectPtr>::CALLBACKS::value_type(cbID, 
-			std::pair< PyObjectPtr, uint64 >(pyCallback, timeout)));
-		cbSources_[cbID] = source;
-		if(nextTimeout_ == 0 || timeout < nextTimeout_)
-			nextTimeout_ = timeout;
-
-		Py_DECREF(pyCallback);
+		cbMap_.emplace(entry.id, std::make_pair(std::move(callback), entry.timeout));
+		cbSources_[entry.id] = entry.source;
+		if (nextTimeout_ == 0 || entry.timeout < nextTimeout_)
+			nextTimeout_ = entry.timeout;
 	}
+}
+
+template<>
+inline void CallbackMgr<PyObjectPtr>::createFromStream(KBEngine::MemoryStream& s)
+{
+	installCallbacks(readCallbacks(s));
 }
 
 template<>

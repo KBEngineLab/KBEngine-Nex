@@ -3,6 +3,7 @@
 #include "helper/debug_helper.h"
 #include "server/cellapp/boundary_ghosts.h"
 #include "server/cellapp/cell_handoff_snapshot.h"
+#include "server/callbackmgr.h"
 
 #include <cstdlib>
 #include <iostream>
@@ -50,6 +51,34 @@ bool checkCopyReservations()
 	for (size_t i = 0; i < CopyBudget::SLOTS; ++i)
 		admitted.emplace_back(budget.tryReserve({both.front()}, queued));
 	return require(admitted.back() != nullptr, "rejection on slow peer leaked capacity on ready peer");
+}
+
+bool checkCopyRequest(KBEngine::COMPONENT_ID base)
+{
+	using namespace KBEngine;
+	using namespace CellHandoff;
+	const CopyRequest sent{base, 17, {8001, 8002, 9, 101, 0, 1, 2, base ? 11u : 0u, base ? 22u : 0u},
+		base ? PeerProcesses{} : PeerProcesses{11, 22}, {{8003, 3}}};
+	MemoryStream wire;
+	sent.write(wire);
+	BoundedStreamReader reader(wire);
+	CopyRequest received;
+	if (!require(received.read(reader) && reader.empty(), "copy reservation request did not round trip"))
+		return false;
+
+	auto dispatch = sent.route;
+	dispatch.targetPid = base ? 102 : 0;
+	if (!require(received.matches(base, sent.generation, dispatch, sent.processes, sent.peers),
+			"Base confirmation invalidated matching copy reservation") ||
+		!require(!received.matches(base, sent.generation + 1, dispatch, sent.processes, sent.peers),
+			"replacement Ghost reused an old reservation") ||
+		!require(!received.matches(base, sent.generation, dispatch, sent.processes, {{8003, 4}}),
+			"changed copy destinations reused an old reservation"))
+		return false;
+
+	++dispatch.epoch;
+	return require(!received.matches(base, sent.generation, dispatch, sent.processes, sent.peers),
+		"a newer migration reused an old reservation");
 }
 
 bool checkHandoffAbsenceOrdering()
@@ -102,6 +131,31 @@ bool checkHandoffBody(KBEngine::COMPONENT_ID base)
 		return require(rejected.wpos() == offset, "partial handoff snapshot written");
 	}
 }
+
+bool checkCallbackPreparation()
+{
+	using namespace KBEngine;
+	MemoryStream body;
+	body << CALLBACK_ID(7) << uint32(1) << CALLBACK_ID(7);
+	body.appendBlob("opaque", 6);
+	body << uint64(91) << uint32(5) << COMPONENT_ID(8002) << uint64(12);
+	const auto saved = PY_CALLBACKMGR::readCallbacks(body);
+	if (!require(body.length() == 0 && saved.lastID == 7 && saved.entries.size() == 1 &&
+		saved.entries.front().pickle == "opaque" && saved.entries.front().timeout == 91 &&
+		saved.entries.front().source.componentID == 8002, "callback preparation did not retain the source and payload"))
+		return false;
+	body.rpos(0);
+	body.wpos(body.wpos() - 1);
+	try
+	{
+		PY_CALLBACKMGR::readCallbacks(body);
+		return require(false, "truncated callback section was accepted");
+	}
+	catch (const MemoryStreamException&)
+	{
+		return true;
+	}
+}
 }
 
 int main()
@@ -109,7 +163,9 @@ int main()
 	// 损坏数据校验会记录日志，先建立测试日志实例，避免异常路径触发单例断言。
 	KBEngine::DebugHelper debugHelper;
 	Py_Initialize();
-	if (!checkCopyReservations() || !checkHandoffAbsenceOrdering() || !checkHandoffBody(7001) || !checkHandoffBody(0))
+	if (!checkCopyReservations() || !checkCopyRequest(7001) || !checkCopyRequest(0) ||
+		!checkHandoffAbsenceOrdering() || !checkHandoffBody(7001) || !checkHandoffBody(0) ||
+		!checkCallbackPreparation())
 	{
 		Py_Finalize();
 		return EXIT_FAILURE;
@@ -123,8 +179,14 @@ int main()
 		"        self.total = 0\n"
 		"    def on_ping(self, value):\n"
 		"        self.total += value\n"
+		"class TargetEntity(MigratingEntity):\n"
+		"    bindings = 0\n"
+		"    @property\n"
+		"    def on_ping(self):\n"
+		"        self.bindings += 1\n"
+		"        return super().on_ping\n"
 		"source = MigratingEntity()\n"
-		"target = MigratingEntity()\n";
+		"target = TargetEntity()\n";
 
 	PyObject* scriptResult = globals ?
 		PyRun_String(script, Py_file_input, globals, globals) : NULL;
@@ -156,12 +218,23 @@ int main()
 
 	KBEngine::MemoryStream migrationStream;
 	KBEngine::EntityEvents::addToStream(source, migrationStream);
-	if (!require(KBEngine::EntityEvents::createFromStream(target, migrationStream),
-		"failed to restore Entity event subscriptions"))
+	KBEngine::EntityEvents::MigratedEvents preparedEvents;
+	if (!require(KBEngine::EntityEvents::readMigratedEvents(migrationStream, preparedEvents),
+		"failed to prepare Entity event subscriptions"))
 	{
 		Py_Finalize();
 		return EXIT_FAILURE;
 	}
+	KBEngine::PyObjectPtr bindings(PyObject_GetAttrString(target, "bindings"), KBEngine::PyObjectPtr::STEAL_REF);
+	const bool ranNoScript = require(bindings && PyLong_AsLong(bindings.get()) == 0,
+		"event preparation executed Python attribute lookup");
+	bindings = nullptr;
+	if (!ranNoScript)
+	{
+		Py_Finalize();
+		return EXIT_FAILURE;
+	}
+	KBEngine::EntityEvents::installMigratedEvents(target, preparedEvents);
 
 	PyObject* fireArgs = Py_BuildValue("(si)", "ping", 7);
 	PyObject* fired = fireArgs ? KBEngine::EntityEvents::pyFire(target, fireArgs) : NULL;

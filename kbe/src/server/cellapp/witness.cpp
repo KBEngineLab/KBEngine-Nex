@@ -145,46 +145,68 @@ void Witness::addToStream(KBEngine::MemoryStream& s, bool handoff)
 //-------------------------------------------------------------------------------------
 void Witness::createFromStream(KBEngine::MemoryStream& s, bool handoff)
 {
-	clearVolatileDirtyQueue();
-	fullScanRequired_ = true;
-	detailLevelScanRequired_ = false;
-	s >> viewRadius_ >> viewHysteresisArea_ >> clientViewSize_;
-
-	uint32 size = clientViewSize_;
-	if (!handoff)
-		s >> size;
-	
-	for(uint32 i=0; i<size; ++i)
+	if (handoff)
 	{
-		EntityRef* pEntityRef = NULL;
-		if (handoff)
-		{
-			ENTITY_ID id;
-			int alias;
-			DETAIL_TYPE detail;
-			s >> id >> alias >> detail;
-			pEntityRef = EntityRef::createPoolObject(OBJECTPOOL_POINT);
-			pEntityRef->id(id);
-			pEntityRef->aliasID(alias);
-			initializeEntityRefLifecycle(pEntityRef);
-			// 此时还没绑定本地实体，不能用初始化时得到的 LOD 覆盖客户端的等级。
-			pEntityRef->detailLevel(detail);
-			pEntityRef->flags(ENTITYREF_FLAG_NORMAL | ENTITYREF_FLAG_LEAVE_CLIENT_PENDING | ENTITYREF_FLAG_HANDOFF_PENDING);
-		}
-		else
-		{
-			pEntityRef = EntityRef::createPoolObject(OBJECTPOOL_POINT);
-			pEntityRef->createFromStream(s);
-			pEntityRef->aliasID(i);
-			initializeEntityRefLifecycle(pEntityRef);
-		}
+		restoreHandoffView(readHandoffView(s));
+		return;
+	}
+
+	clearVolatileDirtyQueue();
+	uint32 size;
+	s >> viewRadius_ >> viewHysteresisArea_ >> clientViewSize_ >> size;
+	for (uint32 i = 0; i < size; ++i)
+	{
+		auto* pEntityRef = EntityRef::createPoolObject(OBJECTPOOL_POINT);
+		pEntityRef->createFromStream(s);
+		pEntityRef->aliasID(i);
+		initializeEntityRefLifecycle(pEntityRef);
 		viewEntities_.push_back(pEntityRef);
 		viewEntities_map_[pEntityRef->id()] = pEntityRef;
-		if (handoff)
-			queueEntityRefVolatile(pEntityRef);
 	}
-	synchronizeViewEntityMetrics();
+	activateRestoredView();
+}
 
+Witness::HandoffView Witness::readHandoffView(MemoryStream& s)
+{
+	HandoffView state{};
+	uint16 count;
+	s >> state.radius >> state.hysteresis >> count;
+	for (uint16 i = 0; i < count; ++i)
+	{
+		HandoffView::Entry entry{};
+		s >> entry.id >> entry.alias >> entry.detail;
+		state.entries.push_back(entry);
+	}
+	return state;
+}
+
+void Witness::restoreHandoffView(const HandoffView& state)
+{
+	clearVolatileDirtyQueue();
+	viewRadius_ = state.radius;
+	viewHysteresisArea_ = state.hysteresis;
+	clientViewSize_ = static_cast<uint16>(state.entries.size());
+	for (const auto& entry : state.entries)
+	{
+		auto* ref = EntityRef::createPoolObject(OBJECTPOOL_POINT);
+		ref->id(entry.id);
+		ref->aliasID(entry.alias);
+		initializeEntityRefLifecycle(ref);
+		// 客户端已看到这些实体，保留原有别名和 LOD，等待目标重新匹配本地 AOI。
+		ref->detailLevel(entry.detail);
+		ref->flags(ENTITYREF_FLAG_NORMAL | ENTITYREF_FLAG_LEAVE_CLIENT_PENDING | ENTITYREF_FLAG_HANDOFF_PENDING);
+		viewEntities_.push_back(ref);
+		viewEntities_map_[entry.id] = ref;
+		queueEntityRefVolatile(ref);
+	}
+	activateRestoredView();
+}
+
+void Witness::activateRestoredView()
+{
+	fullScanRequired_ = true;
+	detailLevelScanRequired_ = false;
+	synchronizeViewEntityMetrics();
 	setViewRadius(viewRadius_, viewHysteresisArea_);
 
 	lastBasePos_.z = -FLT_MAX;

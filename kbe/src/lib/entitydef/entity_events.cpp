@@ -12,19 +12,10 @@ namespace
 {
 const uint32 MAX_MIGRATED_SUBSCRIPTIONS = 65535;
 
-struct MigratedCallback
-{
-	std::string ownerName;
-	std::string methodName;
-};
-
-typedef std::vector<MigratedCallback> MigratedCallbacks;
-struct MigratedEvent
-{
-	std::string eventName;
-	MigratedCallbacks callbacks;
-};
-typedef std::vector<MigratedEvent> MigratedEvents;
+using MigratedCallback = EntityEvents::MigratedCallback;
+using MigratedCallbacks = std::vector<MigratedCallback>;
+using MigratedEvent = EntityEvents::MigratedEvent;
+using MigratedEvents = EntityEvents::MigratedEvents;
 
 bool stringAttribute(PyObject* object, const char* name, std::string& value)
 {
@@ -170,6 +161,15 @@ void EntityEvents::addToStream(PyObject* entity, MemoryStream& stream)
 //-------------------------------------------------------------------------------------
 bool EntityEvents::createFromStream(PyObject* entity, MemoryStream& stream)
 {
+	MigratedEvents events;
+	if (!readMigratedEvents(stream, events))
+		return false;
+	installMigratedEvents(entity, events);
+	return true;
+}
+
+bool EntityEvents::readMigratedEvents(MemoryStream& stream, MigratedEvents& result)
+{
 	std::string eventPayload;
 	if (stream.readBlob(eventPayload) == 0)
 	{
@@ -231,8 +231,13 @@ bool EntityEvents::createFromStream(PyObject* entity, MemoryStream& stream)
 		return false;
 	}
 
-	// 先完整验证子流再替换注册表，损坏数据不会留下部分恢复的事件集合。
-	// Validate the complete substream before replacing the registry so malformed data cannot leave a partially restored event set.
+	result = std::move(events);
+	return true;
+}
+
+void EntityEvents::installMigratedEvents(PyObject* entity, const MigratedEvents& events)
+{
+	// 属性查找可能执行 Python，只有实体已经激活时才绑定回调。
 	clear(entity);
 	for (MigratedEvents::const_iterator eventIter = events.begin();
 		eventIter != events.end(); ++eventIter)
@@ -276,6 +281,5 @@ bool EntityEvents::createFromStream(PyObject* entity, MemoryStream& stream)
 		}
 	}
 
-	return true;
 }
 }

@@ -60,24 +60,38 @@ void MoveController::addToStream(KBEngine::MemoryStream& s)
 //-------------------------------------------------------------------------------------
 void MoveController::createFromStream(KBEngine::MemoryStream& s)
 {
+	activateHandler(readHandler(s));
+}
+
+std::unique_ptr<MoveToPointHandler> MoveController::readHandler(MemoryStream& s, std::string* deferredUserArg)
+{
 	Controller::createFromStream(s);
 	KBE_ASSERT(pMoveToPointHandler_ == NULL);
 
 	uint8 utype;
 	s >> utype;
 
+	std::unique_ptr<MoveToPointHandler> handler;
 	if(utype == MoveToPointHandler::MOVE_TYPE_NAV_DETOUR)
-		pMoveToPointHandler_ = new NavigateHandler(true);
+		handler = std::make_unique<NavigateHandler>(true);
 	else if(utype == MoveToPointHandler::MOVE_TYPE_NAV)
-		pMoveToPointHandler_ = new NavigateHandler();
+		handler = std::make_unique<NavigateHandler>();
 	else if(utype == MoveToPointHandler::MOVE_TYPE_ENTITY)
-		pMoveToPointHandler_ = new MoveToEntityHandler();
+		handler = std::make_unique<MoveToEntityHandler>();
 	else if(utype == MoveToPointHandler::MOVE_TYPE_POINT)
-		pMoveToPointHandler_ = new MoveToPointHandler();
+		handler = std::make_unique<MoveToPointHandler>();
 	else
-		KBE_ASSERT(false);
+		throw MemoryStreamException(false, s.rpos(), sizeof(utype), s.length());
 
-	pMoveToPointHandler_->createFromStream(s);
+	// 控制器快照写的是 MoveToPointHandler 公共字段，派生类型不能继续读到下一段。
+	handler->createFromStream(s, deferredUserArg);
+	return handler;
+}
+
+void MoveController::activateHandler(std::unique_ptr<MoveToPointHandler> handler)
+{
+	Cellapp::getSingleton().addUpdatable(handler.get());
+	pMoveToPointHandler_ = handler.release();
 }
 
 //-------------------------------------------------------------------------------------

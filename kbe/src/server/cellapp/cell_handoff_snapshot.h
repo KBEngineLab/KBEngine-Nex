@@ -88,6 +88,43 @@ inline bool readCopyPeers(BoundedStreamReader& reader, const Route& route, CopyP
 	return true;
 }
 
+enum class CopyAction : uint8 { Reserve, Granted, Unavailable, Cancel };
+
+struct CopyRequest
+{
+	COMPONENT_ID base = 0;
+	uint64 generation = 0;
+	Route route;
+	PeerProcesses processes;
+	CopyPeers peers;
+
+	bool matches(COMPONENT_ID owner, uint64 copy, const Route& attempt, const PeerProcesses& instances,
+		const CopyPeers& copies) const
+	{
+		// BaseApp 在预约后才确认目标 PID；其余字段都必须属于同一次交接。
+		return base == owner && generation == copy && route.sameAttempt(attempt) &&
+			processes == instances && peers == copies;
+	}
+
+	template<class Stream> void write(Stream& stream) const
+	{
+		stream << base << generation;
+		route.write(stream);
+		if (!base)
+			processes.write(stream);
+		stream << static_cast<uint8>(peers.size());
+		for (const auto& peer : peers)
+			stream << peer.first << peer.second;
+	}
+
+	bool read(BoundedStreamReader& reader)
+	{
+		return reader.read(base) && reader.read(generation) && generation && route.read(reader) &&
+			route.targetPid == 0 && (base ? route.hasProcesses() : !route.hasProcesses() && processes.read(reader)) &&
+			readCopyPeers(reader, route, peers);
+	}
+};
+
 // 接收端按整个消息体重组。快照必须写进已有消息头的流，写入成功后源端才可降级。
 template <class WriteSnapshot>
 size_t writeSnapshotBody(MemoryStream& body, ENTITY_ID id, ENTITY_SCRIPT_UID type,

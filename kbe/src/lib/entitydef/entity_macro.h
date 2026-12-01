@@ -563,7 +563,8 @@ public:																										\
 																											\
 	void addCellDataToStream(COMPONENT_TYPE sendTo, uint32 flags, MemoryStream* mstream, bool useAliasID = false);\
 																											\
-	PyObject* createCellDataFromStream(MemoryStream* mstream, bool requireComplete = false)					\
+	PyObject* createCellDataFromStream(MemoryStream* mstream, bool requireComplete = false,					\
+		const CellDataValueReader* readValue = nullptr)														\
 	{																										\
 		/* 组件默认值解析依赖当前实体和 Cell 域，必须在读取任何属性前建立上下文。 */						\
 		/* Component default parsing depends on the current entity and Cell domain, so bind the context before reading properties. */\
@@ -622,11 +623,12 @@ public:																										\
 			if (iter->second->getDataType()->type() == DATA_TYPE_ENTITY_COMPONENT)						\
 			{																											\
 				pyobj = ((EntityComponentType*)iter->second->getDataType())->createCellDataFromStream(		\
-					mstream, requireComplete ? uid : 0);														\
+					mstream, requireComplete ? uid : 0, readValue);											\
 			}																									\
 			else																								\
 			{																											\
-				pyobj = iter->second->createFromStream(mstream);									\
+				pyobj = readValue ? (*readValue)(*iter->second, *mstream, cellData) :				\
+					iter->second->createFromStream(mstream);													\
 			}																									\
 																											\
 			if(pyobj == NULL)																				\
@@ -648,7 +650,8 @@ public:																										\
 																											\
 		}																									\
 																											\
-		return requireComplete && (count || mstream->length() || PyErr_Occurred()) ? nullptr : dict.release();	\
+		return requireComplete && (count || (!readValue && mstream->length()) || PyErr_Occurred()) ?	\
+			nullptr : dict.release();																		\
 	}																										\
 																											\
 	void addCellDataToStreamByDetailLevel(int8 detailLevel, MemoryStream* mstream, bool useAliasID = false)	\

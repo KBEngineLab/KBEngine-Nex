@@ -43,7 +43,8 @@ public:
 	CONTROLLERS_MAP& objects() { return objects_; }
 
 	void addToStream(KBEngine::MemoryStream& s, bool proximityOnly = false);
-	void createFromStream(KBEngine::MemoryStream& s);
+	void createFromStream(KBEngine::MemoryStream& s, bool strict = false);
+	void installPrepared(const Controllers& prepared);
 
 private:
 	CONTROLLERS_MAP objects_;

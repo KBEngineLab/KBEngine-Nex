@@ -51,7 +51,8 @@ y_(0.f)
 //-------------------------------------------------------------------------------------
 ProximityController::~ProximityController()
 {
-	pTrapTrigger_->uninstall();
+	if (pTrapTrigger_)
+		pTrapTrigger_->uninstall();
 	delete pTrapTrigger_;
 }
 

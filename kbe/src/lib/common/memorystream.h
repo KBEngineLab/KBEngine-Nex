@@ -481,6 +481,14 @@ public:
 		return rsize;
 	}
 
+	std::string readBlobChecked()
+	{
+		const auto size = read<ArraySize>();
+		const auto offset = rpos();
+		read_skip(size);
+		return size ? std::string(reinterpret_cast<const char*>(data() + offset), size) : std::string();
+	}
+
 	void readPackXYZ(float& x, float&y, float& z, float minf = -256.f)
 	{
 		uint32 packed = 0;

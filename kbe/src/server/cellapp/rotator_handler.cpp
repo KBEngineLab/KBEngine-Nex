@@ -68,13 +68,24 @@ void RotatorHandler::addToStream(KBEngine::MemoryStream& s)
 }
 
 //-------------------------------------------------------------------------------------
-void RotatorHandler::createFromStream(KBEngine::MemoryStream& s)
+void RotatorHandler::createFromStream(KBEngine::MemoryStream& s, std::string* deferredUserArg)
 {
 	s >> destDir_.dir.x >> destDir_.dir.y >> destDir_.dir.z >> velocity_;
-	
-	std::string val = "";
-	s.readBlob(val);
-	pyuserarg_ = script::Pickler::unpickle(val);
+	if (deferredUserArg)
+		*deferredUserArg = s.readBlobChecked();
+	else
+	{
+		std::string val;
+		s.readBlob(val);
+		restoreUserArg(val);
+	}
+}
+
+void RotatorHandler::restoreUserArg(const std::string& data)
+{
+	// 参数可选；反序列化已记录错误，回调仍需要一个有效的 Python 对象。
+	auto* value = script::Pickler::unpickle(data);
+	Py_XSETREF(pyuserarg_, value ? value : Py_NewRef(Py_None));
 }
 
 //-------------------------------------------------------------------------------------

@@ -42,6 +42,8 @@ public:
 	virtual void destroy();
 	virtual void addToStream(KBEngine::MemoryStream& s);
 	virtual void createFromStream(KBEngine::MemoryStream& s);
+	std::unique_ptr<RotatorHandler> readHandler(MemoryStream& s, std::string* deferredUserArg = nullptr);
+	void activateHandler(std::unique_ptr<RotatorHandler> handler, const KBEShared_ptr<Controller>& owner);
 
 	float velocity() const {
 		return pRotatorHandler_->velocity();

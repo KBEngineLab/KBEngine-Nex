@@ -492,12 +492,17 @@ void BoundaryGhosts::resolveHandoffCopy(Space& space, COMPONENT_ID previous, ENT
 
 bool BoundaryGhosts::forgetHandoffTarget(ENTITY_ID id, COMPONENT_ID source, uint64 session, uint64 generation)
 {
-	const auto entry = incoming_.find(id);
-	if (entry == incoming_.end() || generation == 0 || entry->second.source != source ||
-		entry->second.session != session || entry->second.generation != generation)
+	if (!matchesHandoffTarget(id, source, session, generation))
 		return false;
-	incoming_.erase(entry);
+	incoming_.erase(id);
 	return true;
+}
+
+bool BoundaryGhosts::matchesHandoffTarget(ENTITY_ID id, COMPONENT_ID source, uint64 session, uint64 generation) const
+{
+	const auto entry = incoming_.find(id);
+	return entry != incoming_.end() && generation != 0 && entry->second.source == source &&
+		entry->second.session == session && entry->second.generation == generation;
 }
 
 void BoundaryGhosts::resetHandoffCopy(Space& space, Entity& entity, COMPONENT_ID target)

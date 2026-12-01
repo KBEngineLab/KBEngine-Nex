@@ -38,7 +38,8 @@ public:
 	virtual ~RotatorHandler();
 
 	void addToStream(KBEngine::MemoryStream& s);
-	void createFromStream(KBEngine::MemoryStream& s);
+	void createFromStream(KBEngine::MemoryStream& s, std::string* deferredUserArg = nullptr);
+	void restoreUserArg(const std::string& data);
 
 	virtual bool update();
 

@@ -42,7 +42,8 @@ public:
 	};
 
 	void addToStream(KBEngine::MemoryStream& s);
-	void createFromStream(KBEngine::MemoryStream& s);
+	void createFromStream(KBEngine::MemoryStream& s, std::string* deferredUserArg = nullptr);
+	void restoreUserArg(const std::string& data);
 
 	MoveToPointHandler(KBEShared_ptr<Controller>& pController, int layer, const Position3D& destPos, float velocity, float distance, bool faceMovement, 
 		bool moveVertically, PyObject* userarg);

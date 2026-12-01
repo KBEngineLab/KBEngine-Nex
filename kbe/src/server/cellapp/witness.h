@@ -73,6 +73,21 @@ public:
 	void addToStream(KBEngine::MemoryStream& s, bool handoff = false);
 	void createFromStream(KBEngine::MemoryStream& s, bool handoff = false);
 
+	struct HandoffView
+	{
+		struct Entry
+		{
+			ENTITY_ID id;
+			int alias;
+			DETAIL_TYPE detail;
+		};
+		float radius;
+		float hysteresis;
+		std::vector<Entry> entries;
+	};
+	static HandoffView readHandoffView(MemoryStream& s);
+	void restoreHandoffView(const HandoffView& state);
+
 	typedef KBEShared_ptr< SmartPoolObject< Witness > > SmartPoolObjectPtr;
 	static SmartPoolObjectPtr createSmartPoolObj(const std::string& logPoint);
 
@@ -81,6 +96,11 @@ public:
 	static void reclaimPoolObject(Witness* obj);
 	static void destroyObjPool();
 	void onReclaimObject();
+
+private:
+	void activateRestoredView();
+
+public:
 
 	virtual size_t getPoolObjectBytes()
 	{

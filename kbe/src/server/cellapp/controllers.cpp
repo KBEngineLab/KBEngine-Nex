@@ -124,7 +124,7 @@ void Controllers::addToStream(KBEngine::MemoryStream& s, bool proximityOnly)
 }
 
 //-------------------------------------------------------------------------------------
-void Controllers::createFromStream(KBEngine::MemoryStream& s)
+void Controllers::createFromStream(KBEngine::MemoryStream& s, bool strict)
 {
 	uint32 size = 0;
 	s >> lastid_ >> size;
@@ -149,6 +149,8 @@ void Controllers::createFromStream(KBEngine::MemoryStream& s)
 		case Controller::CONTROLLER_TYPE_ROTATE:
 		case Controller::CONTROLLER_TYPE_MOVE:
 		default:
+			if (strict)
+				throw MemoryStreamException(false, s.rpos(), sizeof(itype), s.length());
 			KBE_ASSERT(false);
 			break;
 		};
@@ -158,9 +160,18 @@ void Controllers::createFromStream(KBEngine::MemoryStream& s)
 		
 		pController->type(type);
 		pController->createFromStream(s);
+		if (strict && (!pController->id() || objects_.count(pController->id())))
+			throw MemoryStreamException(false, s.rpos(), 0, s.length());
 
 		add(pController);
 	}
+}
+
+void Controllers::installPrepared(const Controllers& prepared)
+{
+	lastid_ = std::max(lastid_, prepared.lastid_);
+	for (const auto& entry : prepared.objects_)
+		add(entry.second);
 }
 
 //-------------------------------------------------------------------------------------
