@@ -2001,43 +2001,55 @@ void Entity::onLocalTeleport(Network::Channel* channel, MemoryStream& stream)
 {
 	BoundedStreamReader reader(stream);
 	TeleportStatus::LocalRoute route;
-	uint64 process = 0;
 	const bool parsed = route.read(reader);
 	const auto snapshotOffset = stream.wpos() - reader.remaining();
-	CellRecovery::BackupDigest digest{};
-	const bool validHeader = parsed && CellRecovery::readBackupSnapshotHeader(reader, process, digest);
 	stream.done();
 	const auto current = [&]()
 	{
-		return !isDestroyed() && !partitionRestorePending_ && !lostPartitionReal_ && !hasPendingCellTransfer() &&
-			isCurrentCellChannel(channel, cellEntityCall()) &&
-			(!recoveryCellBackup_ || !recoveryCellBackup_->process || recoveryCellBackup_->process == process);
+		return !isDestroyed() && isCurrentCellChannel(channel, cellEntityCall()) &&
+			!Baseapp::getSingleton().hasConfirmedCellProcessExit(channel->componentID(), route.process) &&
+			(!recoveryCellBackup_ || !recoveryCellBackup_->process || recoveryCellBackup_->process == route.process);
 	};
-	if (!validHeader || !ServerConfig::getSingleton().getCellAppMgr().cellappmgr_space_partitioning_enabled || !current())
+	if (!parsed || !ServerConfig::getSingleton().getCellAppMgr().cellappmgr_space_partitioning_enabled || !current())
 		return;
 
-	if (localTeleportReceipt_.needsApply(process, route.sequence))
+	if (localTeleportReceipt_.isNew(route))
 	{
-		stream.rpos(snapshotOffset);
-		PyObjectPtr decoded;
-		auto backup = decodeRecoveryCellBackup(stream, decoded);
-		stream.done();
-		if (!backup || !current())
-			return;
-		if (localTeleportReceipt_.needsApply(process, route.sequence))
+		const auto canCommit = [&]()
 		{
-			// 路由和快照同时生效，避免换图后第一次周期备份前丢失 Real。
-			spaceID(route.space);
-			bindRecoveryCellBackup(std::move(backup), *channel);
-			installCellDataAttr(decoded.get(), false);
-			setDirty();
-			localTeleportReceipt_ = {process, route.sequence};
+			return spaceID() == route.origin && !partitionRestorePending_ && !lostPartitionReal_ &&
+				!hasPendingCellTransfer();
+		};
+		bool committed = false;
+		if (canCommit())
+		{
+			stream.rpos(snapshotOffset);
+			PyObjectPtr decoded;
+			auto backup = decodeRecoveryCellBackup(stream, decoded);
+			stream.done();
+			if (!current() || !localTeleportReceipt_.isNew(route))
+				return;
+			if (!backup || backup->process != route.process)
+			{
+				WARNING_MSG(fmt::format("{}::onLocalTeleport: local teleport snapshot was rejected, "
+					"entity={}, from={}, to={}, sequence={}.\n", scriptName(), id(), route.origin, route.space, route.sequence));
+			}
+			else if (canCommit())
+			{
+				commitCellTransfer(route.space, *channel, std::move(backup), decoded.get());
+				committed = true;
+			}
 		}
+		// 成功和拒绝都可重发回执，不重新解码快照，也不改回已提交的归属。
+		localTeleportReceipt_ = {route.process, route.sequence, committed};
 	}
+	if (!localTeleportReceipt_.matches(route))
+		return;
 
 	auto* bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
-	bundle->newMessage(CellappInterface::onLocalTeleportApplied);
-	CellappInterface::onLocalTeleportAppliedArgs2::staticAddToBundle(*bundle, id(), route.sequence);
+	bundle->newMessage(CellappInterface::onLocalTeleportResult);
+	CellappInterface::onLocalTeleportResultArgs4::staticAddToBundle(*bundle, id(), route.sequence, route.process,
+		static_cast<uint8>(localTeleportReceipt_.committed));
 	channel->send(bundle);
 }
 

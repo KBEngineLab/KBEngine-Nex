@@ -76,21 +76,6 @@ void Baseapp::deferCellLoss(Network::Channel& channel)
 	if (!cid)
 		return;
 
-	if (cellHandoffsByPeer_.count(cid) ||
-		std::any_of(cellRecoveryStaging_.begin(), cellRecoveryStaging_.end(),
-			[cid](const auto& entry) { return entry.second.committed && entry.second.hasTarget(cid); }) ||
-		std::any_of(recoveryActivations_.begin(), recoveryActivations_.end(),
-			[cid](const auto& entry) { return entry.second.target == cid; }))
-	{
-		const auto* peer = Components::getSingleton().findComponent(&channel);
-		if (peer && peer->pIntAddr && peer->pExtAddr)
-		{
-			auto& saved = recoveryPeers_[cid];
-			saved = *peer;
-			saved.pChannel = nullptr;
-		}
-	}
-
 	CellLoss loss;
 	loss.session = channel.sessionEpoch();
 	auto* manager = Components::getSingleton().getCellappmgrChannel();
@@ -128,6 +113,22 @@ void Baseapp::deferCellLoss(Network::Channel& channel)
 			auto& group = loss.pending[activation.key.space];
 			group.managed = true;
 			group.routed.push_back(id);
+		}
+	}
+
+	// 本地换图的首个请求可能尚未到达；只要被中断的连接仍有实体路由，就尝试原 TCP 地址。
+	if (!loss.pending.empty() || cellHandoffsByPeer_.count(cid) ||
+		std::any_of(cellRecoveryStaging_.begin(), cellRecoveryStaging_.end(),
+			[cid](const auto& entry) { return entry.second.committed && entry.second.hasTarget(cid); }) ||
+		std::any_of(recoveryActivations_.begin(), recoveryActivations_.end(),
+			[cid](const auto& entry) { return entry.second.target == cid; }))
+	{
+		const auto* peer = Components::getSingleton().findComponent(&channel);
+		if (peer && peer->pIntAddr && peer->pExtAddr)
+		{
+			auto& saved = recoveryPeers_[cid];
+			saved = *peer;
+			saved.pChannel = nullptr;
 		}
 	}
 	if (loss.pending.empty())
@@ -923,7 +924,7 @@ void Baseapp::reconnectRecoveryPeer()
 		const auto needsPeer = [this](const auto& entry) { return entry.second.target == recoveryPeer_; };
 		const auto needsStagingPeer = [this](const auto& entry) { return entry.second.hasTarget(recoveryPeer_); };
 		if (components.findComponentChannel(CELLAPP_TYPE, recoveryPeer_) ||
-			(!cellHandoffsByPeer_.count(recoveryPeer_) &&
+			(!cellLosses_.count(recoveryPeer_) && !cellHandoffsByPeer_.count(recoveryPeer_) &&
 			 !std::any_of(cellRecoveryStaging_.begin(), cellRecoveryStaging_.end(), needsStagingPeer) &&
 			 !std::any_of(recoveryActivations_.begin(), recoveryActivations_.end(), needsPeer)))
 		{

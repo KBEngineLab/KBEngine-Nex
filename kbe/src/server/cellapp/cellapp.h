@@ -296,11 +296,11 @@ public:
 	void reqTeleportToCellAppCheck(Network::Channel* pChannel, MemoryStream& s);
 	void reqTeleportToCellAppPrepare(Network::Channel* pChannel, MemoryStream& s);
 	void reqTeleportToCellAppOver(Network::Channel* pChannel, MemoryStream& s);
-	void onLocalTeleportApplied(Network::Channel* channel, ENTITY_ID id, uint64 sequence);
+	void onLocalTeleportResult(Network::Channel* channel, ENTITY_ID id, uint64 sequence, uint64 process, uint8 committed);
 	bool prepareLocalTeleport(Entity& entity, SPACE_ID target, const Position3D& pos, const Direction3D& dir,
-		const Entity* nearby = nullptr);
-	void publishLocalTeleport(Entity& entity);
+		const Entity& nearby);
 	bool hasPendingLocalTeleport(ENTITY_ID id) const;
+	bool deferLocalTeleportDestroy(ENTITY_ID id);
 	void forgetLocalTeleport(ENTITY_ID id);
 	void onTeleportDispatchPermission(Network::Channel* channel, MemoryStream& stream);
 	void onTeleportPeerProcess(Network::Channel* channel, uint64 process);
@@ -417,12 +417,16 @@ protected:
 	struct LocalTeleport
 	{
 		COMPONENT_ID base = 0;
-		SPACE_ID space = 0;
-		uint64 sequence = 0;
+		TeleportStatus::LocalRoute route;
+		ENTITY_ID nearby = 0;
+		Position3D pos;
+		Direction3D dir;
 		uint64 retryAt = 0;
 		MemoryStream::SmartPoolObjectPtr snapshot;
 		CellRecovery::BackupDigest digest{};
+		bool destroy = false;
 	};
+	void sendLocalTeleport(ENTITY_ID id, LocalTeleport& pending);
 	std::map<ENTITY_ID, LocalTeleport> localTeleports_;
 	ENTITY_ID lastLocalTeleportRetry_ = 0;
 	uint64 nextLocalTeleportSequence_ = 0;

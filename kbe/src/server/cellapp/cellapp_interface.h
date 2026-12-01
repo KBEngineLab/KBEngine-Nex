@@ -173,7 +173,8 @@ NETWORK_INTERFACE_DECLARE_BEGIN(CellappInterface)
 	// BaseApp 切换权威路由后通知 Target 解锁迁移，并通知 Source 释放转发 Ghost。
 	// After switching the authoritative route, BaseApp unlocks Target and releases Source's forwarding Ghost.
 	CELLAPP_MESSAGE_DECLARE_STREAM(reqTeleportToCellAppOver,						NETWORK_VARIABLE_MESSAGE)
-	CELLAPP_MESSAGE_DECLARE_ARGS2(onLocalTeleportApplied, NETWORK_FIXED_MESSAGE, ENTITY_ID, id, uint64, sequence)
+	CELLAPP_MESSAGE_DECLARE_ARGS4(onLocalTeleportResult, NETWORK_FIXED_MESSAGE,
+		ENTITY_ID, id, uint64, sequence, uint64, process, uint8, committed)
 	CELLAPP_MESSAGE_DECLARE_STREAM(onTeleportDispatchPermission, NETWORK_VARIABLE_MESSAGE)
 		
 	// real请求更新属性到ghost

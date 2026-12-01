@@ -761,7 +761,7 @@ int main()
 		return 1;
 
 	MemoryStream completedLocalTeleport;
-	TeleportStatus::LocalRoute{20, 32}.write(completedLocalTeleport);
+	TeleportStatus::LocalRoute{10, 20, 32, 231}.write(completedLocalTeleport);
 	BoundedStreamReader localReader(completedLocalTeleport);
 	TeleportStatus::LocalRoute localRoute;
 	MemoryStream readyWithoutSnapshot;
@@ -785,11 +785,16 @@ int main()
 	TeleportStatus::Prepared rejection;
 	uint64 targetProcess = 0;
 	CellRecovery::BackupDigest decodedTargetDigest{};
-	const TeleportStatus::LocalReceipt applied{231, 32};
-	if (!check(localRoute.read(localReader) && localRoute.space == 20 && localRoute.sequence == 32 &&
+	const TeleportStatus::LocalReceipt applied{231, 32, true};
+	const TeleportStatus::LocalReceipt failed{231, 32, false};
+	if (!check(localRoute.read(localReader) && localRoute.origin == 10 && localRoute.space == 20 &&
+			localRoute.sequence == 32 && localRoute.process == 231 &&
 			localReader.empty(), "local_teleport_result_roundtrip") ||
-		!check(!applied.needsApply(231, 32) && !applied.needsApply(231, 31) &&
-			applied.needsApply(231, 33) && applied.needsApply(232, 1), "local_teleport_ack_retry_is_idempotent") ||
+		!check(applied.matches(localRoute) && applied.committed && !applied.isNew(localRoute) &&
+			!applied.isNew({10, 20, 31, 231}) && applied.isNew({20, 10, 33, 231}) &&
+			!applied.matches({10, 20, 32, 232}), "local_teleport_ack_retry_is_idempotent") ||
+		!check(failed.matches(localRoute) && !failed.committed && !failed.isNew(localRoute),
+			"local_teleport_replays_the_rejection_without_reapplying") ||
 		!check(!ready.read(readyMissingSnapshot, true), "managed_teleport_ready_requires_snapshot") ||
 		!check(ready.read(readyReader, true) && ready.space == 20 &&
 			CellRecovery::readBackupSnapshotHeader(readyReader, targetProcess, decodedTargetDigest) &&

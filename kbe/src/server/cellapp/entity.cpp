@@ -441,6 +441,9 @@ PyObject* Entity::__py_pyDestroyEntity(PyObject* self, PyObject* args, PyObject 
 		return NULL;
 	}
 
+	if (Cellapp::getSingleton().deferLocalTeleportDestroy(pobj->id()))
+		S_Return;
+
 	Space* pSpace = Spaces::findSpace(pobj->spaceID());
 	if ((pobj->isReal() && pobj->hasFlags(ENTITY_FLAGS_TELEPORT_START)) ||
 		(pobj->isSpace() && pSpace != NULL && pSpace->hasPendingMigrationEntities()))
@@ -4325,29 +4328,24 @@ void Entity::teleportRefEntity(Entity* entity, Position3D& pos, Direction3D& dir
 		}
 
 		auto& app = Cellapp::getSingleton();
-		const bool publishRoute = app.spacePartitioningEnabled() && baseEntityCall();
-		if (publishRoute && !app.prepareLocalTeleport(*this, spaceID, pos, dir, entity))
+		if (app.spacePartitioningEnabled() && baseEntityCall())
 		{
-			if (!isDestroyed())
+			if (!app.prepareLocalTeleport(*this, spaceID, pos, dir, *entity) && !isDestroyed())
 				onTeleportFailure();
 			return;
 		}
 
-		if (publishRoute)
-			Entity::bufferCallback(true);
-		currspace->removeEntity(this);
-		this->setPositionAndDirection(pos, dir);
-		space->addEntityAndEnterWorld(this);
-		if (publishRoute)
-		{
-			// 在目标 Space 的脚本能够再次换图前，先发布与目标位置绑定的快照。
-			app.publishLocalTeleport(*this);
-			Entity::bufferCallback(false);
-		}
-
+		moveToLocalSpace(*currspace, *space, pos, dir);
 		if (!isDestroyed())
-			onTeleportSuccess(entity, lastSpaceID, !publishRoute);
+			onTeleportSuccess(entity, lastSpaceID);
 	}
+}
+
+void Entity::moveToLocalSpace(Space& source, Space& target, const Position3D& pos, const Direction3D& dir)
+{
+	source.removeEntity(this);
+	setPositionAndDirection(pos, dir);
+	target.addEntityAndEnterWorld(this);
 }
 
 //-------------------------------------------------------------------------------------
@@ -4618,7 +4616,7 @@ void Entity::teleport(PyObject_ptr nearbyMBRef, Position3D& pos, Direction3D& di
 
 		2: 如果是当前space上跳转则立即进行移动操作
 
-		3: 如果是跳转到其他space上, 但是那个space也在当前cellapp上的情况时， 立即执行跳转操作(因为不需要进行任何其他关系的维护， 直接切换就好了)。 
+		3: 同 CellApp 跨 Space 时，有 Base 的分区模式实体等待快照校验后再换图；其他实体直接切换。
 		
 		4: 如果要跳转的目标space在另一个cellapp上：
 			4.1: 当前entity没有base部分， 不考虑维护base部分的关系， 但是还是要考虑意外情况导致跳转失败， 那么此时应该返回跳转失败回调并且继续

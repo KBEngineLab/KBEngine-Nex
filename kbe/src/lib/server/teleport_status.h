@@ -69,15 +69,18 @@ struct PrepareRequest
 
 struct LocalRoute
 {
+	SPACE_ID origin = 0;
 	SPACE_ID space = 0;
 	uint64 sequence = 0;
+	uint64 process = 0;
 
 	template<class Stream>
-	void write(Stream& stream) const { stream << space << sequence; }
+	void write(Stream& stream) const { stream << origin << space << sequence << process; }
 
 	bool read(BoundedStreamReader& reader)
 	{
-		return reader.read(space) && space && reader.read(sequence) && sequence;
+		return reader.read(origin) && origin && reader.read(space) && space && origin != space &&
+			reader.read(sequence) && sequence && reader.read(process) && process;
 	}
 };
 
@@ -85,10 +88,16 @@ struct LocalReceipt
 {
 	uint64 process = 0;
 	uint64 sequence = 0;
+	bool committed = false;
 
-	bool needsApply(uint64 sender, uint64 version) const
+	bool matches(const LocalRoute& route) const
 	{
-		return process != sender || sequence < version;
+		return process == route.process && sequence == route.sequence;
+	}
+
+	bool isNew(const LocalRoute& route) const
+	{
+		return process != route.process || sequence < route.sequence;
 	}
 };
 

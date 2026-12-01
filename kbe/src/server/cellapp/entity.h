@@ -272,6 +272,7 @@ public:
 	void resumeRecoveryTeleport();
 	void teleportLocal(PyObject_ptr nearbyMBRef, Position3D& pos, Direction3D& dir);
 	void teleportRefEntity(Entity* entity, Position3D& pos, Direction3D& dir);
+	void moveToLocalSpace(Space& source, Space& target, const Position3D& pos, const Direction3D& dir);
 	void teleportRefEntityCall(EntityCall* nearbyMBRef, Position3D& pos, Direction3D& dir);
 	void addTeleportBackupToStream(MemoryStream& stream, const Position3D& pos, const Direction3D& dir);
 	bool dispatchTeleport(ENTITY_ID targetEntity, COMPONENT_ID target, const Position3D& pos,

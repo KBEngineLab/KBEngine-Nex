@@ -1472,55 +1472,53 @@ void sendCellCreationFailure(Network::Channel& channel, ENTITY_ID id)
 }
 
 bool Cellapp::prepareLocalTeleport(Entity& entity, SPACE_ID target, const Position3D& pos, const Direction3D& dir,
-	const Entity* nearby)
+	const Entity& nearby)
 {
 	const auto origin = entity.spaceID();
 	const auto epoch = entity.routingEpoch();
-	if (!entity.baseEntityCall())
+	if (!entity.baseEntityCall() || isShuttingdown() || hasPendingLocalTeleport(entity.id()) ||
+		localTeleports_.size() >= 256 || !std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z) ||
+		!std::isfinite(dir.roll()) || !std::isfinite(dir.pitch()) || !std::isfinite(dir.yaw()))
 		return false;
 	const auto base = entity.baseEntityCall()->componentID();
-	const auto localSequence = [&]()
-	{
-		const auto it = localTeleports_.find(entity.id());
-		return it != localTeleports_.end() ? it->second.sequence : uint64(0);
-	};
-	const auto sequence = localSequence();
 	auto snapshot = MemoryStream::createSmartPoolObj(OBJECTPOOL_POINT);
 	CellRecovery::BackupDigest digest{};
-	// 序列化可以执行脚本。即使实体在回调中换图又返回原 Space，也不能覆盖更新的提交。
-	if (!std::isfinite(pos.x) || !std::isfinite(pos.z) ||
-		!captureRecoveryCellBackup(entity, *snapshot->get(), digest, &pos, &dir) ||
+	// 快照序列化可以执行脚本，返回后必须重新检查对象归属和目标。
+	if (!captureRecoveryCellBackup(entity, *snapshot->get(), digest, &pos, &dir) ||
 		entity.isDestroyed() || !entity.isReal() || entity.spaceID() != origin ||
 		entity.routingEpoch() != epoch || !entity.baseEntityCall() || entity.baseEntityCall()->componentID() != base ||
-		entity.hasFlags(ENTITY_FLAGS_TELEPORT_START) || localSequence() != sequence ||
-		(nearby && (nearby->isDestroyed() || nearby->spaceID() != target)))
+		entity.hasFlags(ENTITY_FLAGS_TELEPORT_START) || hasPendingLocalTeleport(entity.id()) ||
+		nearby.isDestroyed() || nearby.spaceID() != target || localTeleports_.size() >= 256 || isShuttingdown() ||
+		stagedCellTransferBytes_ + snapshot->get()->wpos() > 4 * MemoryStream::MAX_SIZE)
 		return false;
 
-	const auto* source = Spaces::findSpace(origin);
-	const auto* space = Spaces::findSpace(target);
-	if (!source || !source->isGood() || !space || !space->canAcceptNewEntities())
+	auto* source = Spaces::findSpace(origin);
+	auto* space = Spaces::findSpace(target);
+	if (!source || !source->canAcceptEntities() || !space || !space->canAcceptNewEntities())
 		return false;
-	localTeleports_.insert_or_assign(entity.id(),
-		LocalTeleport{base, target, ++nextLocalTeleportSequence_, 0, std::move(snapshot), digest});
+
+	// 等待 Base 确认时保留双方 Space，确保通过校验后仍能移动原对象。
+	const TeleportStatus::LocalRoute route{origin, target, ++nextLocalTeleportSequence_, CellRecovery::recoveryProcessID()};
+	auto& pending = localTeleports_.emplace(entity.id(),
+		LocalTeleport{base, route, nearby.id(), pos, dir, 0, std::move(snapshot), digest}).first->second;
+	source->addStagedTeleport();
+	space->addStagedTeleport();
+	stagedCellTransferBytes_ += pending.snapshot->get()->wpos();
+	entity.addFlags(ENTITY_FLAGS_TELEPORT_START);
+	sendLocalTeleport(entity.id(), pending);
 	return true;
 }
 
-void Cellapp::publishLocalTeleport(Entity& entity)
+void Cellapp::sendLocalTeleport(ENTITY_ID id, LocalTeleport& pending)
 {
-	const auto found = localTeleports_.find(entity.id());
-	if (found == localTeleports_.end() || entity.isDestroyed() || !entity.isReal() ||
-		!entity.baseEntityCall() || entity.spaceID() != found->second.space ||
-		entity.baseEntityCall()->componentID() != found->second.base)
-		return;
-	auto& pending = found->second;
 	pending.retryAt = timestamp() + 3 * stampsPerSecond();
-	auto* channel = entity.baseEntityCall()->getChannel();
+	auto* channel = Components::getSingleton().findComponentChannel(BASEAPP_TYPE, pending.base);
 	if (!channel || channel->isDestroyed() || channel->condemn() != 0)
 		return;
 	auto* bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
 	bundle->newMessage(BaseappInterface::onLocalTeleport);
-	(*bundle) << entity.id();
-	TeleportStatus::LocalRoute{pending.space, pending.sequence}.write(*bundle);
+	(*bundle) << id;
+	pending.route.write(*bundle);
 	appendRecoveryCellBackup(*bundle, *pending.snapshot->get(), pending.digest);
 	channel->send(bundle);
 }
@@ -1530,21 +1528,79 @@ bool Cellapp::hasPendingLocalTeleport(ENTITY_ID id) const
 	return localTeleports_.count(id) != 0;
 }
 
-void Cellapp::forgetLocalTeleport(ENTITY_ID id)
+bool Cellapp::deferLocalTeleportDestroy(ENTITY_ID id)
 {
-	if (!localTeleports_.empty())
-		localTeleports_.erase(id);
+	const auto found = localTeleports_.find(id);
+	if (found == localTeleports_.end())
+		return false;
+	found->second.destroy = true;
+	return true;
 }
 
-void Cellapp::onLocalTeleportApplied(Network::Channel* channel, ENTITY_ID id, uint64 sequence)
+void Cellapp::forgetLocalTeleport(ENTITY_ID id)
 {
-	if (!channel || channel->isExternal() || channel->isDestroyed() || channel->condemn() != 0)
+	const auto found = localTeleports_.find(id);
+	if (found == localTeleports_.end())
+		return;
+	const auto& pending = found->second;
+	for (const auto spaceID : {pending.route.origin, pending.route.space})
+		if (auto* space = Spaces::findSpace(spaceID))
+			space->removeStagedTeleport();
+	stagedCellTransferBytes_ -= pending.snapshot->get()->wpos();
+	localTeleports_.erase(found);
+}
+
+void Cellapp::onLocalTeleportResult(Network::Channel* channel, ENTITY_ID id, uint64 sequence, uint64 process, uint8 committed)
+{
+	if (!channel || channel->isExternal() || channel->isDestroyed() || channel->condemn() != 0 || committed > 1 ||
+		process != CellRecovery::recoveryProcessID())
 		return;
 	const auto found = localTeleports_.find(id);
 	const auto* base = Components::getSingleton().findComponent(BASEAPP_TYPE, channel->componentID());
-	if (found != localTeleports_.end() && found->second.sequence == sequence &&
-		Security::isBoundBidirectionalComponentSource(found->second.base, base, channel, channel->componentID()))
-		localTeleports_.erase(found);
+	if (found == localTeleports_.end() || found->second.route.sequence != sequence ||
+		!Security::isBoundBidirectionalComponentSource(found->second.base, base, channel, channel->componentID()))
+		return;
+
+	const auto& pending = found->second;
+	const auto route = pending.route;
+	EntityPtr entity(findEntity(id));
+	auto* source = Spaces::findSpace(route.origin);
+	auto* target = Spaces::findSpace(route.space);
+	if (!entity || entity->isDestroyed() || !entity->isReal() || entity->spaceID() != route.origin || !source || !target)
+	{
+		forgetLocalTeleport(id);
+		return;
+	}
+
+	const auto nearbyID = pending.nearby;
+	const auto pos = pending.pos;
+	const auto dir = pending.dir;
+	entity->bufferCallback(true);
+	if (committed)
+		entity->moveToLocalSpace(*source, *target, pos, dir);
+	const auto entry = localTeleports_.find(id);
+	const bool destroy = entry != localTeleports_.end() && entry->second.destroy;
+	forgetLocalTeleport(id);
+	// 回调可以立即发起下一轮换图，所以应先移动对象，再解除本轮限制。
+	if (!destroy)
+		entity->removeFlags(ENTITY_FLAGS_TELEPORT_START);
+	entity->bufferCallback(false);
+	if (!entity->isDestroyed())
+	{
+		if (committed)
+		{
+			EntityPtr nearby(findEntity(nearbyID));
+			entity->onTeleportSuccess(nearby && !nearby->isDestroyed() && nearby->spaceID() == route.space ?
+				static_cast<PyObject*>(nearby.get()) : Py_None, route.origin, false);
+		}
+		else
+			entity->onTeleportFailure();
+	}
+	if (destroy && !entity->isDestroyed())
+	{
+		entity->removeFlags(ENTITY_FLAGS_TELEPORT_START);
+		destroyEntity(id, true);
+	}
 }
 
 void Cellapp::retryLocalTeleports()
@@ -1561,14 +1617,14 @@ void Cellapp::retryLocalTeleports()
 		lastLocalTeleportRetry_ = current->first;
 		if (now >= current->second.retryAt)
 		{
-			if (auto* entity = findEntity(current->first))
+			if (findEntity(current->first))
 			{
 				// 断线恢复后限制每 Tick 的重发量，允许单个大快照独占本轮。
 				bytes += current->second.snapshot->get()->length();
-				publishLocalTeleport(*entity);
+				sendLocalTeleport(current->first, current->second);
 			}
 			else
-				localTeleports_.erase(current);
+				forgetLocalTeleport(current->first);
 		}
 	}
 }
@@ -2027,6 +2083,8 @@ void Cellapp::completeNewSpaceCellCreation(Entity& entity, SPACE_ID spaceID, PyO
 		return;
 	}
 
+	if (spacePartitioningEnabled())
+		entity.beginRecoveryActivation();
 	if (restore)
 	{
 		// 先登记成员关系，保证恢复脚本关闭 Space 时能正常清理，再单独触发入场回调。
@@ -2034,7 +2092,6 @@ void Cellapp::completeNewSpaceCellCreation(Entity& entity, SPACE_ID spaceID, PyO
 		entity.createNamespace(cellData.get());
 		if (!entity.isDestroyed())
 			entity.onRestore();
-		forgetLocalTeleport(entity.id());
 		if (entity.isDestroyed() || !entity.isReal() ||
 			!publishCreatedCell(entity, *channel, entity.spaceID()))
 			return;
@@ -2056,14 +2113,14 @@ void Cellapp::completeNewSpaceCellCreation(Entity& entity, SPACE_ID spaceID, PyO
 		return;
 	space->addEntityToNode(&entity);
 	// Base 先收到初始化后的路由和快照，Witness 才能发送进场消息。
-	if (!restore)
-		forgetLocalTeleport(entity.id());
 	if (entity.isDestroyed() || (!restore && !publishCreatedCell(entity, *channel, entity.spaceID())))
 		return;
 	if (entity.clientEntityCall())
 		entity.onGetWitness(true);
 	else
 		space->onEnterWorld(&entity);
+	if (spacePartitioningEnabled() && !entity.isDestroyed())
+		entity.resumeRecoveryTeleport();
 }
 
 //-------------------------------------------------------------------------------------
@@ -2250,6 +2307,8 @@ void Cellapp::_onCreateCellEntityFromBaseapp(std::string& entityType, ENTITY_ID 
 		Py_XDECREF(cellData);
 		if (!published || e->isDestroyed())
 			return;
+		if (spacePartitioningEnabled())
+			e->beginRecoveryActivation();
 		space->addEntity(e);
 
 		if (!e->isDestroyed() && !inRescore)
@@ -2266,11 +2325,8 @@ void Cellapp::_onCreateCellEntityFromBaseapp(std::string& entityType, ENTITY_ID 
 		space->addEntityToNode(e);
 		if (e->isDestroyed())
 			return;
-		if (e->spaceID() == spaceID && !hasPendingLocalTeleport(e->id()))
+		if (e->spaceID() == spaceID)
 			refreshCreatedCellBackup(*e, spaceID, creation);
-		else if (hasPendingLocalTeleport(e->id()) &&
-			prepareLocalTeleport(*e, e->spaceID(), e->position(), e->direction()))
-			publishLocalTeleport(*e);
 		if (e->isDestroyed() || !e->isReal())
 			return;
 		space = Spaces::findSpace(e->spaceID());
@@ -2286,6 +2342,8 @@ void Cellapp::_onCreateCellEntityFromBaseapp(std::string& entityType, ENTITY_ID 
 		{
 			space->onEnterWorld(e);
 		}
+		if (spacePartitioningEnabled() && !e->isDestroyed())
+			e->resumeRecoveryTeleport();
 
 		return;
 	}
@@ -2360,7 +2418,8 @@ void Cellapp::onDestroyCellEntityFromBaseapp(Network::Channel* pChannel, ENTITY_
 		return;
 	}
 
-	destroyEntity(eid, true);
+	if (!deferLocalTeleportDestroy(eid))
+		destroyEntity(eid, true);
 }
 
 //-------------------------------------------------------------------------------------
