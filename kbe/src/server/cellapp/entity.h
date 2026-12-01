@@ -343,6 +343,7 @@ public:
 		向baseapp发送备份数据
 	*/
 	void backupCellData();
+	void writeToDBFromBase(Network::Channel& channel, uint64 request, SPACE_ID space, int8 shouldAutoLoad);
 
 	/** 
 		将要保存到数据库之前的通知 
@@ -696,6 +697,9 @@ public:
 private:
 	void finishCellHandoffEntry();
 	void onFirstWitnessed();
+	bool sendCellBackup(Network::Channel& channel);
+	void archiveThroughBase(uint64 request, SPACE_ID space, int8 shouldAutoLoad, int dbInterfaceIndex,
+		Network::Channel* replyChannel);
 	/** 
 		发送teleport结果到base端
 	*/
@@ -859,6 +863,9 @@ protected:
 	
 	// 需要持久化的数据是否变脏（内存sha1），如果没有变脏不需要持久化
 	uint32													persistentDigest_[5];
+	uint64													cellBackupSession_ = 0;
+	SPACE_ID												cellBackupSpace_ = 0;
+	uint64													cellBackupEpoch_ = 0;
 
 	// 如果用户有设置过Volatileinfo，则此处创建Volatileinfo，否则为NULL使用ScriptDefModule的Volatileinfo
 	VolatileInfo*											pCustomVolatileinfo_;

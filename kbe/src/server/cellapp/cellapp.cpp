@@ -38,6 +38,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "network/network_stats.h"
 #include "server/client_request_guard.h"
 #include "server/bounded_stream_reader.h"
+#include "server/cell_archive.h"
 #include "server/cell_backup.h"
 #include "cell_handoff_snapshot.h"
 #include "server/cell_process_watch.h"
@@ -1413,17 +1414,17 @@ void Cellapp::onExecuteRawDatabaseCommandCB(Network::Channel* pChannel, KBEngine
 //-------------------------------------------------------------------------------------
 void Cellapp::reqBackupEntityCellData(Network::Channel* pChannel, KBEngine::MemoryStream& s)
 {
+	BoundedStreamReader reader(s);
 	ENTITY_ID entityID = 0;
-	s >> entityID;
-
-	Entity* e = this->findEntity(entityID);
-	if(!e)
-	{
-		WARNING_MSG(fmt::format("Cellapp::reqBackupEntityCellData: not found entity {}.\n", entityID));
+	const bool parsed = reader.read(entityID) && entityID > 0 && reader.empty();
+	s.done();
+	if (!parsed || !Components::getSingleton().isExpectedComponentChannel(BASEAPP_TYPE, pChannel))
 		return;
-	}
 
-	e->backupCellData();
+	EntityPtr entity(findEntity(entityID));
+	const auto* base = entity ? entity->baseEntityCall() : nullptr;
+	if (base && base->componentID() == pChannel->componentID())
+		entity->backupCellData();
 }
 
 namespace
@@ -1756,22 +1757,31 @@ void Cellapp::refreshCreatedCellBackup(Entity& entity, SPACE_ID space, const Cel
 //-------------------------------------------------------------------------------------
 void Cellapp::reqWriteToDBFromBaseapp(Network::Channel* pChannel, KBEngine::MemoryStream& s)
 {
-	ENTITY_ID entityID = 0;
-	CALLBACK_ID callbackID = 0;
-	int8 shouldAutoLoad = -1;
+	BoundedStreamReader reader(s);
+	CellArchive::Request request;
+	const bool parsed = request.read(reader);
+	s.done();
+	if (!parsed || !pChannel->isInternal() || pChannel->isDestroyed() || pChannel->condemn() != 0)
+		return;
 
-	s >> entityID;
-	s >> callbackID;
-	s >> shouldAutoLoad;
+	const auto cid = pChannel->componentID();
+	const auto* peer = Components::getSingleton().findComponent(BASEAPP_TYPE, cid);
+	if (!Security::isBoundBidirectionalComponentSource(cid, peer, pChannel, cid))
+		return;
 
-	Entity* e = this->findEntity(entityID);
-	if(!e)
+	EntityPtr e(findEntity(request.entity));
+	const auto* base = e ? e->baseEntityCall() : nullptr;
+	if (!base || base->componentID() != cid)
 	{
-		WARNING_MSG(fmt::format("Cellapp::reqWriteToDBFromBaseapp: not found entity {}.\n", entityID));
+		// 目标还没激活或旧副本已移除时，仍需结束 Base 发出的合法请求。
+		auto* bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
+		bundle->newMessage(BaseappInterface::onCellWriteToDBCompleted);
+		CellArchive::Reply{request.entity, request.id, request.space, request.shouldAutoLoad}.write(*bundle);
+		pChannel->send(bundle);
 		return;
 	}
 
-	e->writeToDB(&callbackID, &shouldAutoLoad, NULL);
+	e->writeToDBFromBase(*pChannel, request.id, request.space, request.shouldAutoLoad);
 }
 
 //-------------------------------------------------------------------------------------

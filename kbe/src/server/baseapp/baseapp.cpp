@@ -895,7 +895,60 @@ void Baseapp::handleBackup()
 void Baseapp::handleArchive()
 {
 	AUTO_SCOPED_PROFILE("archive");
+	if (!cellArchiveDeadlines_.empty())
+	{
+		const auto now = timestamp();
+		// 大批实体同时迁移时，限制每帧执行的失败回调数量。
+		for (size_t count = 0; count < 128 && !cellArchiveDeadlines_.empty(); ++count)
+		{
+			const auto next = cellArchiveDeadlines_.begin();
+			const auto [deadline, request] = next->first;
+			if (deadline > now)
+				break;
+
+			const auto [session, id] = next->second;
+			cellArchiveDeadlines_.erase(next);
+			SmartPointer<Entity> entity(findEntity(id));
+			if (entity)
+				entity->cancelCellArchive(session, request);
+		}
+	}
+
 	pArchiver_->tick();
+}
+
+CellArchive::RequestID Baseapp::trackCellArchive(uint64 session, ENTITY_ID id, uint64 deadline)
+{
+	const auto request = cellArchiveRequests_.alloc();
+	pendingCellArchives_[session].insert(id);
+	cellArchiveDeadlines_.emplace(std::make_pair(deadline, request), std::make_pair(session, id));
+	return request;
+}
+
+void Baseapp::untrackCellArchive(const CellArchive::Pending& archive, ENTITY_ID id)
+{
+	cellArchiveDeadlines_.erase({archive.deadline, archive.request});
+	const auto pending = pendingCellArchives_.find(archive.session);
+	if (pending == pendingCellArchives_.end())
+		return;
+	pending->second.erase(id);
+	if (pending->second.empty())
+		pendingCellArchives_.erase(pending);
+}
+
+void Baseapp::expireCellArchive(CellArchive::Pending& archive)
+{
+	if (!archive.request || !archive.deadline)
+		return;
+
+	// 迁移提交还在更新状态；把失败回调留给归档 tick，避免脚本重入提交过程。
+	auto entry = cellArchiveDeadlines_.extract({archive.deadline, archive.request});
+	archive.deadline = 0;
+	if (!entry.empty())
+	{
+		entry.key().first = 0;
+		cellArchiveDeadlines_.insert(std::move(entry));
+	}
 }
 
 //-------------------------------------------------------------------------------------
@@ -1158,6 +1211,7 @@ void Baseapp::onRestoreSpaceCellFromOtherBaseapp(Network::Channel* pChannel, KBE
 void Baseapp::onChannelDeregister(Network::Channel * pChannel)
 {
 	ENTITY_ID pid = pChannel->proxyID();
+	const auto session = pChannel->sessionEpoch();
 	if (recoveryChannel_ == pChannel)
 		recoveryChannel_ = nullptr;
 
@@ -1175,6 +1229,17 @@ void Baseapp::onChannelDeregister(Network::Channel * pChannel)
 	}
 
 	EntityApp<Entity>::onChannelDeregister(pChannel);
+
+	// 回调可能销毁其他实体或发起新存档；先摘下旧连接的等待列表。
+	if (auto pending = pendingCellArchives_.extract(session); !pending.empty())
+	{
+		for (const auto id : pending.mapped())
+		{
+			SmartPointer<Entity> entity(findEntity(id));
+			if (entity)
+				entity->cancelCellArchive(session);
+		}
+	}
 	
 	// 有关联entity的客户端退出则需要设置entity的client
 	if(pid > 0)
@@ -5547,59 +5612,43 @@ void Baseapp::onUpdateDataFromClientForControlledEntity(Network::Channel* pChann
 //-------------------------------------------------------------------------------------
 void Baseapp::onBackupEntityCellData(Network::Channel* pChannel, KBEngine::MemoryStream& s)
 {
-	if(pChannel->isExternal())
-		return;
-
+	BoundedStreamReader reader(s);
 	ENTITY_ID entityID = 0;
-	s >> entityID;
-
-	Entity* pEntity = this->findEntity(entityID);
-
-	if(pEntity)
+	if (!pChannel->isInternal() || !reader.read(entityID) || entityID <= 0)
 	{
-		//INFO_MSG(fmt::format("Baseapp::onBackupEntityCellData: {}({}), {} bytes.\n",
-		//	pEntity->scriptName(), entityID, s.length()));
-
-		pEntity->onBackupCellData(pChannel, s);
-	}
-	else
-	{
-		ERROR_MSG(fmt::format("Baseapp::onBackupEntityCellData: not found entityID={}\n", entityID));
 		s.done();
+		return;
 	}
+
+	s.read_skip(s.length() - reader.remaining());
+	SmartPointer<Entity> entity(findEntity(entityID));
+	if (entity)
+		entity->onBackupCellData(pChannel, s);
+	s.done();
 }
 
 //-------------------------------------------------------------------------------------
 void Baseapp::onCellWriteToDBCompleted(Network::Channel* pChannel, KBEngine::MemoryStream& s)
 {
-	if(pChannel->isExternal())
+	if (!pChannel->isInternal() || pChannel->isDestroyed() || pChannel->condemn() != 0)
+	{
+		s.done();
 		return;
-
-	ENTITY_ID entityID = 0;
-	CALLBACK_ID callbackID = 0;
-	int8 shouldAutoLoad = -1;
-	int dbInterfaceIndex = -1;
-
-	s >> entityID;
-	s >> callbackID;
-	s >> shouldAutoLoad;
-	s >> dbInterfaceIndex;
-
-	Entity* pEntity = this->findEntity(entityID);
-
-	if(pEntity)
-	{
-
-		INFO_MSG(fmt::format("Baseapp::onCellWriteToDBCompleted: {}({}).\n",
-			pEntity->scriptName(), entityID));
-
-		pEntity->onCellWriteToDBCompleted(callbackID, shouldAutoLoad, dbInterfaceIndex);
 	}
-	else
+
+	BoundedStreamReader reader(s);
+	CellArchive::Reply reply;
+	if (!reply.read(reader))
 	{
-		ERROR_MSG(fmt::format("Baseapp::onCellWriteToDBCompleted: not found entityID={}\n",
-			entityID));
+		s.done();
+		return;
 	}
+
+	s.rpos(s.wpos() - reader.remaining());
+	SmartPointer<Entity> entity(findEntity(reply.entity));
+	if (entity)
+		entity->onCellArchiveReply(*pChannel, reply, s);
+	s.done();
 }
 
 //-------------------------------------------------------------------------------------

@@ -935,7 +935,9 @@ public:																										\
 		if(g_componentType == CELLAPP_TYPE)																	\
 		{																									\
 			PyObject* baseMB = PyObject_GetAttrString(self, "base");										\
-			if(baseMB == NULL || baseMB == Py_None)															\
+			const bool hasBase = baseMB != NULL && baseMB != Py_None;										\
+			Py_XDECREF(baseMB);																				\
+			if(!hasBase)																					\
 			{																								\
 				PyErr_Clear();																				\
 				PyErr_SetString(PyExc_AssertionError,														\

@@ -15,7 +15,7 @@ import {
 export default class NetworkInterface
 {
     private transport: WebSocketTransport | undefined;
-    // 对象身份隔离普通旧回调，连接代次进一步隔离复用同一 transport wrapper 的旧闭包。
+    // 即使复用同一个 transport 对象，也用连接编号识别上一次连接留下的回调。
     // Object identity isolates ordinary stale callbacks while the generation also isolates old closures when a transport wrapper is reused.
     private connectionGeneration = 0;
     private connectedGeneration: number | undefined;
@@ -250,7 +250,7 @@ export default class NetworkInterface
 
     private onclose = (transport: WebSocketTransport, generation: number, _event: unknown) =>
     {
-        // close 回调可能晚于下一次 ConnectTo；只有对象与代次都匹配的 socket 才能清理当前连接。
+        // close 回调可能晚于下一次 ConnectTo；只有 transport 对象和连接编号都匹配时，才清理当前连接。
         // A close callback may arrive after the next ConnectTo; only a socket matching both object identity and generation may clean up the current connection.
         if(!this.IsCurrent(transport, generation))
             return;

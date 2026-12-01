@@ -34,6 +34,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "entitydef/entity_macro.h"	
 #include "entitydef/entity_component.h"
 #include "server/script_timers.h"		
+#include "server/cell_archive.h"
 #include "server/cell_handoff.h"
 #include "server/cell_recovery.h"
 #include "server/teleport_status.h"
@@ -150,7 +151,9 @@ public:
 		将要保存到数据库之前的通知 
 	*/
 	void onWriteToDB();
-	void onCellWriteToDBCompleted(CALLBACK_ID callbackID, int8 shouldAutoLoad, int dbInterfaceIndex);
+	void archiveToDB();
+	void onCellArchiveReply(Network::Channel& channel, const CellArchive::Reply& reply, MemoryStream& stream);
+	void cancelCellArchive(uint64 session, CellArchive::RequestID request = 0);
 	void onWriteToDBCallback(ENTITY_ID eid, DBID entityDBID, uint16 dbInterfaceIndex,
 		CALLBACK_ID callbackID, int8 shouldAutoLoad, bool success);
 
@@ -320,6 +323,22 @@ public:
 	INLINE bool isDirty() const;
 	
 protected:
+	void requestWriteToDB(void* data, void* extra1, void* extra2, bool autoArchive);
+	bool cellArchiveRouteReady() const;
+	void advanceCellRouteVersion();
+	CellArchive::Pending clearCellArchive();
+	void invokeWriteToDBCallback(CALLBACK_ID callbackID, bool success);
+	struct ArchiveSource
+	{
+		Network::Channel& channel;
+		uint64 session;
+		uint64 routeVersion;
+		SPACE_ID space;
+	};
+	bool isCurrentArchiveSource(const ArchiveSource& source) const;
+	void onCellWriteToDBCompleted(CALLBACK_ID callbackID, int8 shouldAutoLoad, int dbInterfaceIndex,
+		const ArchiveSource* source = nullptr, bool consumeNextArchive = false);
+
 	/**
 		定义属性数据被改变，组件属性通过 pEntityComponent 标识所属父属性。
 		A def property changed; pEntityComponent identifies the parent for component properties.
@@ -344,11 +363,12 @@ protected:
 	bool									hasDB_;
 	DBID									DBID_;
 
-	// 是否正在获取celldata中
-	bool									isGetingCellData_;
+	// 普通 Cell 备份等待状态
+	CellArchive::BackupWait					cellBackupWait_;
 
 	// 是否正在存档中
 	bool									isArchiveing_;
+	CellArchive::Pending					pendingCellArchive_;
 
 	// 是否进行自动存档 <= 0为false, 1为true, KBE_NEXT_ONLY为执行一次后自动为false
 	int8									shouldAutoArchive_;

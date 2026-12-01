@@ -74,10 +74,7 @@ void Archiver::tick()
 //-------------------------------------------------------------------------------------
 void Archiver::archive(Entity& entity)
 {
-	entity.writeToDB(NULL, NULL, NULL);
-
-	if(entity.shouldAutoArchive() == KBE_NEXT_ONLY)
-		entity.shouldAutoArchive(0);
+	entity.archiveToDB();
 }
 
 //-------------------------------------------------------------------------------------

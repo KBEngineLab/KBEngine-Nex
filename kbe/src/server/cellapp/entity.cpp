@@ -38,6 +38,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "rotator_handler.h"
 #include "turn_controller.h"
 #include "server/asyncio_helper.h"
+#include "server/cell_archive.h"
 #include "server/script_stage_timing.h"
 #include "pyscript/py_gc.h"
 #include "entitydef/volatileinfo.h"
@@ -1456,75 +1457,66 @@ void Entity::addCellPropertiesToStream(uint32 flags, MemoryStream* mstream, bool
 //-------------------------------------------------------------------------------------
 void Entity::backupCellData()
 {
+	if (auto* channel = isReal() && baseEntityCall_ ? baseEntityCall_->getChannel() : nullptr)
+		sendCellBackup(*channel);
+}
+
+bool Entity::sendCellBackup(Network::Channel& channel)
+{
 	AUTO_SCOPED_PROFILE("backup");
+	EntityPtr held(this);
+	if (channel.isDestroyed() || channel.condemn() != 0)
+		return false;
 
-	if(baseEntityCall_ != NULL)
+	const auto space = spaceID();
+	const auto epoch = routingEpoch();
+	const bool destroying = isDestroyed();
+	auto data = MemoryStream::createSmartPoolObj(OBJECTPOOL_POINT);
+	auto* stream = data->get();
+	try
 	{
-		MemoryStream* s = MemoryStream::createPoolObject(OBJECTPOOL_POINT);
-
-		try
-		{
-			addCellDataToStream(BASEAPP_TYPE, ENTITY_CELL_DATA_FLAGS, s);
-		}
-		catch (MemoryStreamWriteOverflow & err)
-		{
-			ERROR_MSG(fmt::format("{}::backupCellData({}): {}\n",
-				scriptName(), id(), err.what()));
-
-			MemoryStream::reclaimPoolObject(s);
-			return;
-		}
-
-		KBE_SHA1 sha;
-		uint32 digest[5];
-
-		sha.Input(s->data(), s->length());
-		sha.Result(digest);
-
-		bool dataDirty = memcmp((void*)&persistentDigest_[0], (void*)&digest[0], sizeof(persistentDigest_)) != 0;
-
-		// 检查数据是否有变化，有变化则将数据备份并且记录数据hash
-		if (!dataDirty)
-		{
-			MemoryStream::reclaimPoolObject(s);
-		}
-		else
-		{
-			setDirty((uint32*)&digest[0]);
-		}
-
-		// 将当前的cell部分数据打包一起发送给base部分备份
-		Network::Bundle* pBundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
-		(*pBundle).newMessage(BaseappInterface::onBackupEntityCellData);
-		(*pBundle) << id_;
-		(*pBundle) << dataDirty;
-
-		if (dataDirty)
-		{
-			(*pBundle).append(s);
-			MemoryStream::reclaimPoolObject(s);
-		}
-
-		baseEntityCall_->sendCall(pBundle);
+		addCellDataToStream(BASEAPP_TYPE, ENTITY_CELL_DATA_FLAGS, stream);
 	}
-	else
+	catch (const MemoryStreamWriteOverflow& err)
 	{
-		WARNING_MSG(fmt::format("Entity::backupCellData(): {} {} has no base!\n", 
-			this->scriptName(), this->id()));
+		ERROR_MSG(fmt::format("{}::backupCellData({}): {}\n", scriptName(), id(), err.what()));
+		return false;
 	}
+	if (!isReal() || (!destroying && isDestroyed()) || spaceID() != space || routingEpoch() != epoch ||
+		channel.isDestroyed() || channel.condemn() != 0)
+		return false;
 
+	KBE_SHA1 sha;
+	uint32 digest[5];
+	sha.Input(stream->data(), stream->length());
+	sha.Result(digest);
+
+	// 摘要相同不代表新连接上的 Base 收到过数据；重连后的首份备份必须完整发送。
+	const auto session = channel.sessionEpoch();
+	const bool dataDirty = cellBackupSession_ != session || cellBackupSpace_ != space || cellBackupEpoch_ != epoch ||
+		memcmp(persistentDigest_, digest, sizeof(persistentDigest_)) != 0;
+	auto* bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
+	bundle->newMessage(BaseappInterface::onBackupEntityCellData);
+	(*bundle) << id() << space << static_cast<uint8>(dataDirty);
+	if (dataDirty)
+		bundle->append(stream);
+	channel.send(bundle);
 	SCRIPT_ERROR_CHECK();
+	if (channel.isDestroyed() || channel.condemn() != 0)
+		return false;
+	if (dataDirty)
+	{
+		setDirty(digest);
+		cellBackupSession_ = session;
+		cellBackupSpace_ = space;
+		cellBackupEpoch_ = epoch;
+	}
+	return true;
 }
 
 //-------------------------------------------------------------------------------------
-void Entity::writeToDB(void* data, void* extra1, void* extra2)
+void Entity::writeToDB(void*, void* extra1, void* extra2)
 {
-	CALLBACK_ID* pCallbackID = static_cast<CALLBACK_ID*>(data);
-	CALLBACK_ID callbackID = 0;
-
-	if(pCallbackID)
-		callbackID = *pCallbackID;
-
 	int8 shouldAutoLoad = -1;
 	if (extra1)
 		shouldAutoLoad = *static_cast<int8*>(extra1);
@@ -1560,20 +1552,57 @@ void Entity::writeToDB(void* data, void* extra1, void* extra2)
 		}
 	}
 
-	onWriteToDB();
-	backupCellData();
+	archiveThroughBase(0, spaceID(), shouldAutoLoad, dbInterfaceIndex, nullptr);
+}
 
-	Network::Bundle* pBundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
-	(*pBundle).newMessage(BaseappInterface::onCellWriteToDBCompleted);
-	(*pBundle) << this->id();
-	(*pBundle) << callbackID;
-	(*pBundle) << shouldAutoLoad;
-	(*pBundle) << dbInterfaceIndex;
+void Entity::writeToDBFromBase(Network::Channel& channel, uint64 request, SPACE_ID space, int8 shouldAutoLoad)
+{
+	archiveThroughBase(request, space, shouldAutoLoad, -1, &channel);
+}
 
-	if(this->baseEntityCall())
+void Entity::archiveThroughBase(uint64 request, SPACE_ID space, int8 shouldAutoLoad, int dbInterfaceIndex,
+	Network::Channel* replyChannel)
+{
+	EntityPtr held(this);
+	const auto epoch = routingEpoch();
+	const auto current = [&]()
 	{
-		this->baseEntityCall()->sendCall(pBundle);
+		return !isDestroyed() && isReal() && baseEntityCall_ && space && spaceID() == space &&
+			routingEpoch() == epoch && !hasFlags(ENTITY_FLAGS_TELEPORT_START);
+	};
+	MemoryStream::SmartPoolObjectPtr data;
+	if (current())
+	{
+		onWriteToDB();
+		if (current())
+		{
+			try
+			{
+				data = MemoryStream::createSmartPoolObj(OBJECTPOOL_POINT);
+				addCellDataToStream(BASEAPP_TYPE, ENTITY_CELL_DATA_FLAGS, data->get());
+			}
+			catch (const MemoryStreamWriteOverflow& err)
+			{
+				ERROR_MSG(fmt::format("{}::archiveThroughBase({}): {}\n", scriptName(), id(), err.what()));
+				data.reset();
+			}
+		}
 	}
+	if (!replyChannel && baseEntityCall_)
+		replyChannel = baseEntityCall_->getChannel();
+	const bool backedUp = data && data->get()->length() < MemoryStream::MAX_SIZE - CellArchive::Reply::HEADER_SIZE &&
+		current();
+	if (!replyChannel || replyChannel->isDestroyed() || replyChannel->condemn() != 0 || (!backedUp && !request))
+		return;
+
+	// 写库只使用本次回执内的快照，普通备份即使乱序也不能冒充这次写库的数据。
+	auto* bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
+	bundle->newMessage(BaseappInterface::onCellWriteToDBCompleted);
+	CellArchive::Reply{id(), request, space, shouldAutoLoad,
+		backedUp ? dbInterfaceIndex : CellArchive::BACKUP_FAILED}.write(*bundle);
+	if (backedUp)
+		bundle->append(data->get());
+	replyChannel->send(bundle);
 }
 
 //-------------------------------------------------------------------------------------

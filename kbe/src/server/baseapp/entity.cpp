@@ -85,7 +85,6 @@ cellEntityCall_(NULL),
 cellDataDict_(NULL),
 hasDB_(false),
 DBID_(0),
-isGetingCellData_(false),
 isArchiveing_(false),
 shouldAutoArchive_(1),
 shouldAutoBackup_(1),
@@ -222,6 +221,9 @@ void Entity::onDefDataChanged(EntityComponent* pEntityComponent,
 //-------------------------------------------------------------------------------------
 void Entity::onDestroy(bool callScript)
 {
+	if (const auto archive = clearCellArchive(); archive.callback)
+		callbackMgr().take(archive.callback);
+
 	if(callScript)
 	{
 		SCOPED_PROFILE(SCRIPTCALL_PROFILE);
@@ -977,7 +979,7 @@ void Entity::onCreateCellFailure(void)
 	creatingCell_ = false;
 	if (!inRestore_ && !cellEntityCall() && ServerConfig::getSingleton().getCellAppMgr().cellappmgr_space_partitioning_enabled)
 		createdSpace_ = false;
-	isGetingCellData_ = false;
+	cellBackupWait_ = {};
 
 	SCRIPT_OBJECT_CALL_ARGS0(this, const_cast<char*>("onCreateCellFailure"), false);
 }
@@ -1253,6 +1255,7 @@ void Entity::loseCell()
 	// onLoseCell 可以在脚本中销毁自身；外层引用覆盖回调后的标志检查和自动销毁分支。
 	Py_INCREF(this);
 
+	const auto archive = clearCellArchive();
 	S_RELEASE(cellEntityCall_);
 	cancelPartitionRestore();
 	lostPartitionReal_.reset();
@@ -1271,12 +1274,15 @@ void Entity::loseCell()
 	completedTeleport_.reset();
 	migrationWitnessPending_ = false;
 	isArchiveing_ = false;
-	isGetingCellData_ = false;
+	cellBackupWait_ = {};
 	creatingCell_ = false;
 	createdSpace_ = false;
 	
 	CALL_COMPONENTS_AND_ENTITY_METHOD(this,
 		SCRIPT_OBJECT_CALL_ARGS0(pyTempObj, const_cast<char*>("onLoseCell"), GETERR));
+
+	if (!isDestroyed())
+		invokeWriteToDBCallback(archive.callback, false);
 
 	if (!isDestroyed() && hasFlags(ENTITY_FLAGS_DESTROY_AFTER_GETCELL))
 	{
@@ -1314,31 +1320,45 @@ void Entity::reqBackupCellData()
 		return;
 	}
 
-	if(isGetingCellData_)
+	if (!cellArchiveRouteReady())
 		return;
 
-	EntityCall* mb = this->cellEntityCall();
-	if(mb == NULL)
+	auto* cell = cellEntityCall();
+	auto* channel = cell ? cell->getChannel() : nullptr;
+	if (!isCurrentCellChannel(channel, cell))
 		return;
 
+	const auto session = channel->sessionEpoch();
+	const auto now = timestamp();
+	if (cellBackupWait_.pendingOn(session, now))
+		return;
+
+	// 普通备份可能没有回执；断线换连接或等待超时后允许下次备份重试。
+	cellBackupWait_ = {session, now + 5 * stampsPerSecond()};
 	Network::Bundle* pBundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
 	(*pBundle).newMessage(CellappInterface::reqBackupEntityCellData);
 	(*pBundle) << this->id();
-	sendToCellapp(pBundle);
+	sendToCellapp(channel, pBundle);
+}
 
-	isGetingCellData_ = true;
+void Entity::advanceCellRouteVersion()
+{
+	++cellBackupGeneration_;
+	cellBackupWait_ = {};
+	Baseapp::getSingleton().expireCellArchive(pendingCellArchive_);
 }
 
 void Entity::resetRecoveryCellBackup()
 {
-	++cellBackupGeneration_;
+	advanceCellRouteVersion();
 	recoveryCellBackup_.reset();
 }
 
 void Entity::bindRecoveryCellBackup(std::unique_ptr<CellRecovery::CellBackup> backup,
 	const Network::Channel& channel)
 {
-	backup->bindRoute(channel.componentID(), channel.sessionEpoch(), backup->process, spaceID(), ++cellBackupGeneration_);
+	advanceCellRouteVersion();
+	backup->bindRoute(channel.componentID(), channel.sessionEpoch(), backup->process, spaceID(), cellBackupGeneration_);
 	recoveryCellBackup_ = std::move(backup);
 }
 
@@ -1470,19 +1490,37 @@ std::unique_ptr<CellRecovery::CellBackup> Entity::decodeRecoveryCellBackup(Memor
 //-------------------------------------------------------------------------------------
 void Entity::onBackupCellData(Network::Channel* pChannel, MemoryStream& s)
 {
-	if(pChannel->isExternal())
+	BoundedStreamReader reader(s);
+	SPACE_ID space = 0;
+	uint8 full = 0;
+	const auto version = cellBackupGeneration_;
+	const auto current = [&]()
+	{
+		return space == spaceID() && cellBackupGeneration_ == version &&
+			isCurrentCellChannel(pChannel, cellEntityCall());
+	};
+	if (!reader.read(space) || !reader.read(full) || full > 1 || !current())
 		return;
-	
-	isGetingCellData_ = false;
 
-	bool isDirty = false;
-	s >> isDirty;
-	
-	if(isDirty)
-	{		
-		PyObject* cellData = createCellDataFromStream(&s);
-		installCellDataAttr(cellData);
-		Py_DECREF(cellData);
+	cellBackupWait_ = {};
+	if (!full || !cellArchiveRouteReady())
+		return;
+	s.read_skip(s.length() - reader.remaining());
+	PyObjectPtr cellData;
+	try
+	{
+		cellData = PyObjectPtr(createCellDataFromStream(&s, true), PyObjectPtr::STEAL_REF);
+	}
+	catch (const MemoryStreamException&)
+	{
+	}
+	if (!cellData)
+	{
+		SCRIPT_ERROR_CHECK();
+	}
+	else if (current() && cellArchiveRouteReady())
+	{
+		installCellDataAttr(cellData.get());
 		setDirty();
 	}
 }
@@ -1501,6 +1539,29 @@ void Entity::onBackup()
 
 //-------------------------------------------------------------------------------------
 void Entity::writeToDB(void* data, void* extra1, void* extra2)
+{
+	requestWriteToDB(data, extra1, extra2, false);
+}
+
+//-------------------------------------------------------------------------------------
+void Entity::archiveToDB()
+{
+	requestWriteToDB(nullptr, nullptr, nullptr, true);
+}
+
+bool Entity::cellArchiveRouteReady() const
+{
+	return !isDestroyed() && !hasPendingCellTransfer() && !lostPartitionReal_ && !partitionRestorePending_;
+}
+
+bool Entity::isCurrentArchiveSource(const ArchiveSource& source) const
+{
+	return cellArchiveRouteReady() && spaceID() == source.space && cellBackupGeneration_ == source.routeVersion &&
+		source.channel.sessionEpoch() == source.session && isCurrentCellChannel(&source.channel, cellEntityCall());
+}
+
+//-------------------------------------------------------------------------------------
+void Entity::requestWriteToDB(void* data, void* extra1, void* extra2, bool autoArchive)
 {
 	PyObject* pyCallback = NULL;
 	int8 shouldAutoLoad = dbid() <= 0 ? 0 : -1;
@@ -1541,29 +1602,24 @@ void Entity::writeToDB(void* data, void* extra1, void* extra2)
 		}
 	}
 
-	if(isArchiveing_)
+	if (isDestroyed())
 	{
-		// __py_pyWriteToDB没有增加引用
-		//if(pyCallback != NULL)
-		//	Py_DECREF(pyCallback);
-
-		WARNING_MSG(fmt::format("{}::writeToDB(): is archiveing! entityid={}, dbid={}.\n", 
+		ERROR_MSG(fmt::format("{}::writeToDB(): is destroyed! entityid={}, dbid={}.\n",
 			this->scriptName(), this->id(), this->dbid()));
-
 		return;
 	}
 
-	isArchiveing_ = true;
+	if (!cellArchiveRouteReady())
+	{
+		if (pyCallback)
+			invokeWriteToDBCallback(callbackMgr().save(pyCallback), false);
+		return;
+	}
 
-	if(isDestroyed())
-	{	
-		// __py_pyWriteToDB没有增加引用
-		//if(pyCallback != NULL)
-		//	Py_DECREF(pyCallback);
-
-		ERROR_MSG(fmt::format("{}::writeToDB(): is destroyed! entityid={}, dbid={}.\n", 
+	if (isArchiveing_ || pendingCellArchive_.request)
+	{
+		WARNING_MSG(fmt::format("{}::writeToDB(): is archiveing! entityid={}, dbid={}.\n",
 			this->scriptName(), this->id(), this->dbid()));
-
 		return;
 	}
 
@@ -1576,19 +1632,105 @@ void Entity::writeToDB(void* data, void* extra1, void* extra2)
 	// creatingCell_ 此时可能正在创建cell
 	// 不过我们在此假设在cell未创建完成的时候base这个接口被调用
 	// 写入数据库的是该entity的初始值， 并不影响
+	const bool consumeNextArchive = autoArchive && shouldAutoArchive() == KBE_NEXT_ONLY;
 	if(this->cellEntityCall() == NULL) 
 	{
+		isArchiveing_ = true;
+		if (consumeNextArchive)
+			shouldAutoArchive(0);
 		onCellWriteToDBCompleted(callbackID, shouldAutoLoad, -1);
+		return;
 	}
-	else
+
+	auto* cell = cellEntityCall()->getChannel();
+	if (!spaceID() || !isCurrentCellChannel(cell, cellEntityCall()))
 	{
-		Network::Bundle* pBundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
-		(*pBundle).newMessage(CellappInterface::reqWriteToDBFromBaseapp);
-		(*pBundle) << this->id();
-		(*pBundle) << callbackID;
-		(*pBundle) << shouldAutoLoad;
-		sendToCellapp(pBundle);
+		invokeWriteToDBCallback(callbackID, false);
+		return;
 	}
+
+	// 请求编号与脚本回调编号分开；编号 0 专用于 Cell 脚本主动写库。
+	const auto session = cell->sessionEpoch();
+	const auto deadline = timestamp() + 5 * stampsPerSecond();
+	const auto request = Baseapp::getSingleton().trackCellArchive(session, id(), deadline);
+	pendingCellArchive_ = {session, request, callbackID, shouldAutoLoad, consumeNextArchive, spaceID(),
+		cellBackupGeneration_, deadline};
+	auto* bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
+	bundle->newMessage(CellappInterface::reqWriteToDBFromBaseapp);
+	CellArchive::Request{id(), request, spaceID(), shouldAutoLoad}.write(*bundle);
+	sendToCellapp(cell, bundle);
+	if (cell->isDestroyed() || cell->condemn() != 0)
+		cancelCellArchive(session);
+}
+
+CellArchive::Pending Entity::clearCellArchive()
+{
+	const auto archive = pendingCellArchive_.release();
+	if (archive.request)
+		Baseapp::getSingleton().untrackCellArchive(archive, id());
+	return archive;
+}
+
+void Entity::cancelCellArchive(uint64 session, CellArchive::RequestID request)
+{
+	if (request ? pendingCellArchive_.matches(session, request) : pendingCellArchive_.waitsOn(session))
+		invokeWriteToDBCallback(clearCellArchive().callback, false);
+}
+
+void Entity::onCellArchiveReply(Network::Channel& channel, const CellArchive::Reply& reply, MemoryStream& stream)
+{
+	const ArchiveSource source{channel, channel.sessionEpoch(), cellBackupGeneration_, reply.space};
+	const auto matches = [&]()
+	{
+		return pendingCellArchive_.matches(source.session, reply.id) && pendingCellArchive_.space == reply.space;
+	};
+	const auto canApply = [&]()
+	{
+		return !isArchiveing_ && isCurrentArchiveSource(source) &&
+			(!reply.id || (matches() && pendingCellArchive_.accepts(source.routeVersion, timestamp())));
+	};
+	if (reply.id && !matches())
+		return;
+
+	if (reply.dbInterface == CellArchive::BACKUP_FAILED || !canApply())
+	{
+		if (reply.id)
+			cancelCellArchive(source.session, reply.id);
+		return;
+	}
+
+	PyObjectPtr cellData;
+	try
+	{
+		cellData = PyObjectPtr(createCellDataFromStream(&stream, true), PyObjectPtr::STEAL_REF);
+	}
+	catch (const MemoryStreamException&)
+	{
+	}
+	if (!cellData)
+		SCRIPT_ERROR_CHECK();
+
+	// 解码可能执行脚本；应用数据前重新核对归属，并且只结束这一轮请求。
+	if (!cellData || !canApply())
+	{
+		if (reply.id && matches())
+			cancelCellArchive(source.session, reply.id);
+		return;
+	}
+
+	// 安装属性可能进入 Python。先占住存档，旧字典也保留到本次处理结束。
+	const auto archive = reply.id ? clearCellArchive() : CellArchive::Pending{};
+	const PyObjectPtr previousCellData(cellDataDict_);
+	isArchiveing_ = true;
+	if (!installCellDataAttr(cellData.get()) || !isCurrentArchiveSource(source) || cellDataDict_ != cellData.get())
+	{
+		isArchiveing_ = false;
+		if (!isDestroyed())
+			invokeWriteToDBCallback(archive.callback, false);
+		return;
+	}
+	onCellWriteToDBCompleted(archive.callback, reply.id ? archive.shouldAutoLoad : reply.shouldAutoLoad, reply.dbInterface,
+		&source, archive.consumeNextArchive);
 }
 
 //-------------------------------------------------------------------------------------
@@ -1601,11 +1743,6 @@ void Entity::onWriteToDBCallback(ENTITY_ID eid,
 {
 	isArchiveing_ = false;
 
-	PyObjectPtr pyCallback;
-
-	if(callbackID > 0)
-		pyCallback = callbackMgr().take(callbackID);
-
 	if(dbid() <= 0)
 	{
 		dbid(dbInterfaceIndex, entityDBID);
@@ -1617,8 +1754,14 @@ void Entity::onWriteToDBCallback(ENTITY_ID eid,
 		hasDB(false);
 	}
 
-	if(callbackID > 0)
+	invokeWriteToDBCallback(callbackID, success);
+}
+
+void Entity::invokeWriteToDBCallback(CALLBACK_ID callbackID, bool success)
+{
+	if (callbackID > 0)
 	{
+		const PyObjectPtr pyCallback = callbackMgr().take(callbackID);
 		PyObject* pyargs = PyTuple_New(2);
 
 		Py_INCREF(this);
@@ -1648,9 +1791,29 @@ void Entity::onWriteToDBCallback(ENTITY_ID eid,
 }
 
 //-------------------------------------------------------------------------------------
-void Entity::onCellWriteToDBCompleted(CALLBACK_ID callbackID, int8 shouldAutoLoad, int dbInterfaceIndex)
+void Entity::onCellWriteToDBCompleted(CALLBACK_ID callbackID, int8 shouldAutoLoad, int dbInterfaceIndex,
+	const ArchiveSource* source, bool consumeNextArchive)
 {
 	SCOPED_PROFILE(SCRIPTCALL_PROFILE);
+	SmartPointer<Entity> held(this);
+	const bool wasDestroyed = isDestroyed();
+	auto* const snapshot = cellDataDict_;
+	const auto canWrite = [&]()
+	{
+		return (wasDestroyed || !isDestroyed()) &&
+			(!source || (isCurrentArchiveSource(*source) && cellDataDict_ == snapshot));
+	};
+	const auto fail = [&]()
+	{
+		isArchiveing_ = false;
+		if (!isDestroyed())
+			invokeWriteToDBCallback(callbackID, false);
+	};
+	const auto consume = [&]()
+	{
+		if (consumeNextArchive && shouldAutoArchive() == KBE_NEXT_ONLY)
+			shouldAutoArchive(0);
+	};
 	
 	// onPreArchive 必须在归档继续前同步完成，因此不能经过支持 awaitable 的通用回调宏。
 	// onPreArchive must finish before archiving continues, so it must bypass the generic callback macro that accepts awaitables.
@@ -1662,6 +1825,11 @@ void Entity::onCellWriteToDBCompleted(CALLBACK_ID callbackID, int8 shouldAutoLoa
 		else
 			SCRIPT_ERROR_CHECK();
 	}
+	if (!canWrite())
+	{
+		fail();
+		return;
+	}
 
 	if (dbInterfaceIndex >= 0)
 		dbInterfaceIndex_ = dbInterfaceIndex;
@@ -1669,25 +1837,14 @@ void Entity::onCellWriteToDBCompleted(CALLBACK_ID callbackID, int8 shouldAutoLoa
 	hasDB(true);
 	
 	onWriteToDB();
-	
-	// 如果在数据库中已经存在该entity则允许应用层多次调用写库进行数据及时覆盖需求
-	if(this->DBID_ > 0)
-		isArchiveing_ = false;
-	
-	Components::COMPONENTS& cts = Components::getSingleton().getComponents(DBMGR_TYPE);
-	Components::ComponentInfos* dbmgrinfos = NULL;
-
-	if(cts.size() > 0)
-		dbmgrinfos = &(*cts.begin());
-
-	if(dbmgrinfos == NULL || dbmgrinfos->pChannel == NULL || dbmgrinfos->cid == 0)
+	if (!canWrite())
 	{
-		ERROR_MSG(fmt::format("{}::onCellWriteToDBCompleted({}): not found dbmgr!\n", 
-			this->scriptName(), this->id()));
+		fail();
 		return;
 	}
-	
-	MemoryStream* s = MemoryStream::createPoolObject(OBJECTPOOL_POINT);
+
+	auto data = MemoryStream::createSmartPoolObj(OBJECTPOOL_POINT);
+	auto* s = data->get();
 
 	try
 	{
@@ -1698,13 +1855,14 @@ void Entity::onCellWriteToDBCompleted(CALLBACK_ID callbackID, int8 shouldAutoLoa
 		ERROR_MSG(fmt::format("{}::onCellWriteToDBCompleted({}): {}\n",
 			this->scriptName(), this->id(), err.what()));
 
-		MemoryStream::reclaimPoolObject(s);
+		fail();
 		return;
 	}
 
-	if (s->length() == 0)
+	// 属性序列化也可能运行 Python；交给 DBMgr 前最后确认快照没有被换掉。
+	if (!canWrite() || s->length() == 0)
 	{
-		MemoryStream::reclaimPoolObject(s);
+		fail();
 		return;
 	}
 
@@ -1714,15 +1872,22 @@ void Entity::onCellWriteToDBCompleted(CALLBACK_ID callbackID, int8 shouldAutoLoa
 	sha.Input(s->data(), s->length());
 	sha.Result(digest);
 
-	// 检查数据是否有变化，有变化则将数据备份并且记录数据hash，没变化什么也不做
-	if (memcmp((void*)&persistentDigest_[0], (void*)&digest[0], sizeof(persistentDigest_)) == 0)
+	// 有显式回调或自动加载设置时不能跳过 DBMgr，否则没有回执或设置不会更新。
+	if (dbid() > 0 && !callbackID && shouldAutoLoad < 0 &&
+		memcmp(persistentDigest_, digest, sizeof(persistentDigest_)) == 0)
 	{
-		MemoryStream::reclaimPoolObject(s);
+		isArchiveing_ = false;
+		consume();
 		return;
 	}
-	else
+
+	auto& managers = Components::getSingleton().getComponents(DBMGR_TYPE);
+	auto* dbmgr = managers.empty() ? nullptr : &managers.front();
+	if (!dbmgr || !dbmgr->cid || !dbmgr->pChannel || dbmgr->pChannel->isDestroyed() || dbmgr->pChannel->condemn() != 0)
 	{
-		setDirty((uint32*)&digest[0]);
+		ERROR_MSG(fmt::format("{}::onCellWriteToDBCompleted({}): not found dbmgr!\n", scriptName(), id()));
+		fail();
+		return;
 	}
 
 	Network::Bundle* pBundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
@@ -1754,8 +1919,12 @@ void Entity::onCellWriteToDBCompleted(CALLBACK_ID callbackID, int8 shouldAutoLoa
 
 	(*pBundle).append(*s);
 
-	dbmgrinfos->pChannel->send(pBundle);
-	MemoryStream::reclaimPoolObject(s);
+	setDirty(digest);
+	consume();
+	// 已有数据库编号的实体不必等 DBMgr 回执才允许下一次写入。
+	if (dbid() > 0)
+		isArchiveing_ = false;
+	dbmgr->pChannel->send(pBundle);
 }
 
 //-------------------------------------------------------------------------------------
@@ -1775,7 +1944,6 @@ void Entity::onWriteToDB()
 void Entity::onCellAppDeath(bool preserveRoutingEpoch)
 {
 	isArchiveing_ = false;
-	isGetingCellData_ = false;
 	resetRecoveryCellBackup();
 	resetTeleport();
 	completedTeleport_.reset();
@@ -2359,7 +2527,6 @@ bool Entity::routeRecoveredCell(const CellRecovery::LostReal& expected, const Ne
 	// 安装备份就是目标已确认解码的数据。让第二次故障仍可从这份副本恢复。
 	recoveryCellBackup_->process = targetProcess;
 	bindRecoveryCellBackup(std::move(recoveryCellBackup_), target);
-	isGetingCellData_ = false;
 	isArchiveing_ = false;
 	inRestore_ = true;
 	partitionRestorePending_ = true;

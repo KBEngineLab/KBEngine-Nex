@@ -391,6 +391,20 @@ set_tests_properties(cellapp.space_layout PROPERTIES
 	PASS_REGULAR_EXPRESSION "SPACE_LAYOUT_TEST_PASS"
 )
 
+add_executable(kbe_test_cell_archive debug_helper_stubs.cpp cell_archive.cpp)
+target_link_libraries(kbe_test_cell_archive PRIVATE common)
+set_target_properties(kbe_test_cell_archive PROPERTIES FOLDER "Tests/Common")
+if(MSVC)
+	target_compile_options(kbe_test_cell_archive PRIVATE /W4 /WX /utf-8)
+else()
+	target_compile_options(kbe_test_cell_archive PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+add_test(NAME baseapp.cell_archive COMMAND kbe_test_cell_archive)
+set_tests_properties(baseapp.cell_archive PROPERTIES
+	LABELS "baseapp;cellapp;cxx;unit;portable;protocol"
+	PASS_REGULAR_EXPRESSION "CELL_ARCHIVE_TEST_PASS"
+)
+
 # 自动收集本目录的测试程序，避免新增 CTest 后忘记同步聚合目标，导致 CI 只注册测试却没有生成可执行文件。
 # Collect test executables from this directory automatically so a newly registered CTest cannot be omitted from the CI build aggregate.
 get_property(_kbe_common_test_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)

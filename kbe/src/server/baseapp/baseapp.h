@@ -104,6 +104,9 @@ public:
 	uint64 staleClientInputNoCellDrops() const { return staleClientInputNoCellDrops_; }
 	void handleBackup();
 	void handleArchive();
+	CellArchive::RequestID trackCellArchive(uint64 session, ENTITY_ID id, uint64 deadline);
+	void untrackCellArchive(const CellArchive::Pending& archive, ENTITY_ID id);
+	void expireCellArchive(CellArchive::Pending& archive);
 
 	/** 
 		初始化相关接口 
@@ -707,6 +710,9 @@ protected:
 	};
 	std::map<COMPONENT_ID, CellProcess> cellProcesses_;
 	std::map<COMPONENT_ID, RecoveryPeer> recoveryPeers_;
+	std::map<uint64, std::set<ENTITY_ID>> pendingCellArchives_;
+	std::map<std::pair<uint64, CellArchive::RequestID>, std::pair<uint64, ENTITY_ID>> cellArchiveDeadlines_;
+	IDAllocate<CellArchive::RequestID> cellArchiveRequests_;
 	std::unique_ptr<Network::EndPoint, void(*)(Network::EndPoint*)> recoveryEndpoint_{
 		nullptr, Network::EndPoint::reclaimPoolObject};
 	Network::Channel* recoveryChannel_ = nullptr;
