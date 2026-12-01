@@ -125,6 +125,9 @@ public:
 	virtual void onUpdateLoad();
 
 	virtual void onChannelDeregister(Network::Channel * pChannel);
+	void onRegisterNewApp(Network::Channel* channel, int32 uid, std::string& username,
+		COMPONENT_TYPE type, COMPONENT_ID cid, COMPONENT_ORDER globalOrder, COMPONENT_ORDER groupOrder,
+		uint32 intIP, uint16 intPort, uint32 extIP, uint16 extPort, std::string& extAddress) override;
 
 	/**
 		一个cellapp死亡
@@ -463,6 +466,7 @@ public:
 	void onRequestRestoreCB(Network::Channel* pChannel, KBEngine::MemoryStream& s);
 	void onCellRecoveryScope(Network::Channel* channel, MemoryStream& stream);
 	void onCellProcessExit(Network::Channel* channel, COMPONENT_ID cid, uint64 process);
+	void onCellRecoveryPeerProcess(Network::Channel* channel, uint64 process);
 	bool hasConfirmedCellProcessExit(COMPONENT_ID cid, uint64 process) const;
 	void onRecoveryCellBackup(Network::Channel* channel, MemoryStream& stream);
 	void onStageRecoveryCellBackup(Network::Channel* channel, MemoryStream& stream);
@@ -598,6 +602,7 @@ protected:
 	struct CellLoss
 	{
 		uint64 session = 0;
+		uint64 process = 0;
 		uint64 managerSession = 0;
 		SPACE_ID lastQueried = 0;
 		std::map<SPACE_ID, CellLossSpace> pending;
@@ -690,9 +695,21 @@ protected:
 	};
 	std::map<ENTITY_ID, RecoveryActivation> recoveryActivations_;
 	ENTITY_ID lastRecoveryActivation_ = 0;
-	std::map<COMPONENT_ID, Components::ComponentInfos> recoveryPeers_;
+	struct RecoveryPeer
+	{
+		Components::ComponentInfos component;
+		uint64 process = 0;
+	};
+	struct CellProcess
+	{
+		uint64 session;
+		uint64 instance;
+	};
+	std::map<COMPONENT_ID, CellProcess> cellProcesses_;
+	std::map<COMPONENT_ID, RecoveryPeer> recoveryPeers_;
 	std::unique_ptr<Network::EndPoint, void(*)(Network::EndPoint*)> recoveryEndpoint_{
 		nullptr, Network::EndPoint::reclaimPoolObject};
+	Network::Channel* recoveryChannel_ = nullptr;
 	COMPONENT_ID recoveryPeer_ = 0;
 	uint64 nextRecoveryConnect_ = 0;
 	uint64 recoveryConnectDeadline_ = 0;
@@ -713,8 +730,10 @@ protected:
 	void processCellRecoveryStaging();
 	void processRecoveryActivations();
 	void releaseRecoveryActivation(const CellRecovery::StageKey& key);
-	void queueRecoveryPeer(COMPONENT_ID cid, const SpaceLayout::CellPeerRoute& address);
+	void queueRecoveryPeer(COMPONENT_ID cid, const SpaceLayout::CellPeerRoute& address, uint64 process);
+	uint64 cellProcessOn(const Network::Channel& channel) const;
 	void reconnectRecoveryPeer();
+	void cancelRecoveryConnection();
 	void forgetRecoveryPeer(COMPONENT_ID cid);
 	void deferCellLoss(Network::Channel& channel);
 	void notifyCellAppDeath(const Network::Address& address);

@@ -162,7 +162,7 @@ public:
 	/**
 		开启一轮组件热更。
 		Entity reload 和全局组件遍历都可能触达同一个 EntityComponent；
-		reloadGeneration_ 用于标记本轮热更代次，避免同一组件重复换类/补属性。
+		reloadGeneration_ 标记当前热更轮次，避免同一组件重复换类或补属性。
 	*/
 	static void beginReload();
 
@@ -279,7 +279,7 @@ protected:
 	}
 
 	ENTITY_COMPONENTS::size_type			atIdx_;
-	// 最近一次刷新该组件的热更代次，用于防止同一轮 reload 重复处理。
+	// 记录上次刷新该组件的轮次，避免在同一轮热更中重复处理。
 	uint32									lastReloadGeneration_;
 
 	OnDataChangedEvent						onDataChangedEvent_;
@@ -288,9 +288,9 @@ protected:
 
 private:
 	int32									clientappID_;
-	// 当前全局组件热更代次，每次 EntityComponent::beginReload 自增。
+	// 全局热更轮次编号，每次 EntityComponent::beginReload 递增。
 	static uint32							reloadGeneration_;
-	// 当前热更代次实际刷新成功的组件数量，用于日志输出。
+	// 本轮刷新成功的组件数量，用于日志输出。
 	static uint32							reloadCount_;
 };
 

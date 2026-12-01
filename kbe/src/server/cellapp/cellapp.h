@@ -75,6 +75,9 @@ public:
 	virtual void handleTimeout(TimerHandle handle, void * arg);
 	virtual void handleGameTick();
 	void onRemoveComponent(const Components::ComponentInfos* component) override;
+	void onRegisterNewApp(Network::Channel* channel, int32 uid, std::string& username,
+		COMPONENT_TYPE type, COMPONENT_ID cid, COMPONENT_ORDER globalOrder, COMPONENT_ORDER groupOrder,
+		uint32 intIP, uint16 intPort, uint32 extIP, uint16 extPort, std::string& extAddress) override;
 
 	/**  
 		初始化相关接口 
@@ -354,6 +357,7 @@ protected:
 	void finishPeerCellHandoff(ENTITY_ID id, const CellHandoff::Route& route);
 	bool hasPendingPeerCellHandoff(COMPONENT_ID peer) const;
 	uint64 queryCellPeerProcess(Network::Channel& channel);
+	void sendRecoveryPeerProcess(Network::Channel& channel);
 	void retryTeleports();
 	void retryLocalTeleports();
 	void restoreTeleportSource(ENTITY_ID id, COMPONENT_ID target, uint64 epoch);

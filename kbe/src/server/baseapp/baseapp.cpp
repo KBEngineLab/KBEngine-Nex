@@ -1158,6 +1158,8 @@ void Baseapp::onRestoreSpaceCellFromOtherBaseapp(Network::Channel* pChannel, KBE
 void Baseapp::onChannelDeregister(Network::Channel * pChannel)
 {
 	ENTITY_ID pid = pChannel->proxyID();
+	if (recoveryChannel_ == pChannel)
+		recoveryChannel_ = nullptr;
 
 	// 如果是cellapp死亡了
 	if(pChannel->isInternal())
@@ -1183,6 +1185,22 @@ void Baseapp::onChannelDeregister(Network::Channel * pChannel)
 			setClientVolatileBackpressure(proxy, false);
 			proxy->onClientDeath();
 		}
+	}
+}
+
+//-------------------------------------------------------------------------------------
+void Baseapp::onRegisterNewApp(Network::Channel* channel, int32 uid, std::string& username,
+	COMPONENT_TYPE type, COMPONENT_ID cid, COMPONENT_ORDER globalOrder, COMPONENT_ORDER groupOrder,
+	uint32 intIP, uint16 intPort, uint32 extIP, uint16 extPort, std::string& extAddress)
+{
+	if (registerNewApp(channel, uid, username, type, cid, globalOrder, groupOrder,
+		intIP, intPort, extIP, extPort, extAddress) && type == CELLAPP_TYPE &&
+		g_serverConfig.getCellAppMgr().cellappmgr_space_partitioning_enabled)
+	{
+		auto* bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
+		bundle->newMessage(CellappInterface::onTeleportPeerProcess);
+		(*bundle) << uint64(0);
+		channel->send(bundle);
 	}
 }
 

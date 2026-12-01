@@ -5166,7 +5166,7 @@ void Entity::changeToGhost(COMPONENT_ID realCell, KBEngine::MemoryStream& s, uin
 	handoffSource_ = handoff;
 	if (handoff)
 		realCell_ = realCell;
-	// 交接提交前保留旧副本，回滚继续使用原代次；提交时源端再通知它们转向新 Real。
+	// 交接提交前保留旧副本，回滚时还能继续使用；提交时源端再通知它们转向新 Real。
 	if (!handoff && Cellapp::getSingleton().spacePartitioningEnabled())
 	{
 		auto* space = Spaces::findSpace(spaceID());

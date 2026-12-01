@@ -367,7 +367,7 @@ void Space::loadSpaceGeometry(const std::map< int, std::string >& params)
 //-------------------------------------------------------------------------------------
 void Space::unLoadSpaceGeometry()
 {
-	// 先递增代次再释放句柄，确保已经进入线程池的旧任务无法重新挂回当前 Space。
+	// 先更新导航加载编号再释放句柄，确保线程池中尚未完成的旧任务不能把结果装回当前 Space。
 	// Advance the generation before releasing the handle so queued old tasks cannot attach themselves to this Space again.
 	++geometryLoadGeneration_;
 	isGeometryLoading_ = false;

@@ -7,6 +7,8 @@
 #include "server/cell_recovery.h"
 #include "server/component_routing_guard.h"
 
+#include <utility>
+
 namespace KBEngine
 {
 namespace
@@ -39,6 +41,9 @@ void Baseapp::onCellProcessExit(Network::Channel* channel, COMPONENT_ID cid, uin
 	}
 	// 保留到本轮传送登记和下一次重试都能看到退出确认。
 	recentCellProcessExits_[{cid, process}] = now + 30 * stampsPerSecond();
+	const auto reconnecting = recoveryPeers_.find(cid);
+	if (reconnecting != recoveryPeers_.end() && reconnecting->second.process == process)
+		forgetRecoveryPeer(cid);
 	INFO_MSG(fmt::format("Baseapp::cellRecovery: process exit confirmed, cellapp={}, process={}.\n", cid, process));
 	const auto handoffs = cellHandoffsByPeer_.find(cid);
 	if (handoffs != cellHandoffsByPeer_.end())
@@ -70,14 +75,26 @@ bool Baseapp::hasConfirmedCellProcessExit(COMPONENT_ID cid, uint64 process) cons
 	return exit != recentCellProcessExits_.end() && exit->second > timestamp();
 }
 
+uint64 Baseapp::cellProcessOn(const Network::Channel& channel) const
+{
+	const auto peer = cellProcesses_.find(channel.componentID());
+	return peer != cellProcesses_.end() && peer->second.session == channel.sessionEpoch() ?
+		peer->second.instance : 0;
+}
+
 void Baseapp::deferCellLoss(Network::Channel& channel)
 {
 	const COMPONENT_ID cid = channel.componentID();
 	if (!cid)
 		return;
+	const auto process = cellProcessOn(channel);
+	if (process)
+		cellProcesses_.erase(cid);
 
 	CellLoss loss;
 	loss.session = channel.sessionEpoch();
+	uint64 backupProcess = 0;
+	bool conflictingBackups = false;
 	auto* manager = Components::getSingleton().getCellappmgrChannel();
 	if (manager && !manager->isDestroyed() && manager->condemn() == 0)
 		loss.managerSession = manager->sessionEpoch();
@@ -91,6 +108,15 @@ void Baseapp::deferCellLoss(Network::Channel& channel)
 		{
 			auto& group = loss.pending[entity->spaceID()];
 			group.routed.push_back(entity->id());
+			if (!process && !conflictingBackups)
+			{
+				// 注册回执可能未到；备份绑定的是当前实体归属，连接换过也不改变它的进程身份。
+				if (const auto candidate = entity->recoveryCellBackupProcess(cid))
+				{
+					conflictingBackups = backupProcess && backupProcess != candidate;
+					backupProcess = candidate;
+				}
+			}
 			if (const auto epoch = entity->teleportSourceEpoch(cid, entity->spaceID()))
 				legacyRestoreHandler(cid).watchTeleport(entity->id(), entity->spaceID(), epoch);
 			// 换图回执可能仍在等待确认，但旧 Space 的恢复记录不能代表新 Space 已分区。
@@ -116,19 +142,23 @@ void Baseapp::deferCellLoss(Network::Channel& channel)
 		}
 	}
 
+	loss.process = process ? process : (conflictingBackups ? 0 : backupProcess);
 	// 本地换图的首个请求可能尚未到达；只要被中断的连接仍有实体路由，就尝试原 TCP 地址。
-	if (!loss.pending.empty() || cellHandoffsByPeer_.count(cid) ||
+	if (loss.process && !hasConfirmedCellProcessExit(cid, loss.process) &&
+		(!loss.pending.empty() || cellHandoffsByPeer_.count(cid) ||
 		std::any_of(cellRecoveryStaging_.begin(), cellRecoveryStaging_.end(),
 			[cid](const auto& entry) { return entry.second.committed && entry.second.hasTarget(cid); }) ||
 		std::any_of(recoveryActivations_.begin(), recoveryActivations_.end(),
-			[cid](const auto& entry) { return entry.second.target == cid; }))
+			[cid](const auto& entry) { return entry.second.target == cid; })))
 	{
 		const auto* peer = Components::getSingleton().findComponent(&channel);
 		if (peer && peer->pIntAddr && peer->pExtAddr)
 		{
+			forgetRecoveryPeer(cid);
 			auto& saved = recoveryPeers_[cid];
-			saved = *peer;
-			saved.pChannel = nullptr;
+			saved.process = loss.process;
+			saved.component = *peer;
+			saved.component.pChannel = nullptr;
 		}
 	}
 	if (loss.pending.empty())
@@ -222,7 +252,16 @@ void Baseapp::onCellRecoveryScope(Network::Channel* channel, MemoryStream& strea
 			continue;
 		// 存活目标可能需要先重连才能丢弃旧安装，不能等旧安装清空后才登记地址。
 		for (const auto& [cid, address] : reply.targetRoutes)
-			queueRecoveryPeer(cid, address);
+		{
+			if (cid == result.replacement)
+				queueRecoveryPeer(cid, address, result.replacementProcess);
+			else if (result.shrink)
+			{
+				const auto target = result.shrink->processes.find(cid);
+				if (target != result.shrink->processes.end())
+					queueRecoveryPeer(cid, address, target->second);
+			}
+		}
 		if (staging.committed)
 		{
 			if (!result.committed || result.replacementVersion < staging.version)
@@ -265,7 +304,8 @@ void Baseapp::onCellRecoveryScope(Network::Channel* channel, MemoryStream& strea
 		const auto space = result.space;
 		const auto scope = result.scope;
 		const auto group = loss.pending.find(space);
-		if (group == loss.pending.end() || scope == Scope::UNKNOWN)
+		if (group == loss.pending.end() || scope == Scope::UNKNOWN ||
+			(scope == Scope::CONFIRMED_EXIT && loss.process && loss.process != result.sourceProcess))
 			continue;
 		auto& candidates = group->second;
 		const auto hasPendingActivation = [&]()
@@ -360,10 +400,8 @@ void Baseapp::processConfirmedCellLosses()
 	for (size_t i = 0; i < maxPerTick && !confirmedCellLosses_.empty(); ++i)
 	{
 		auto& batch = confirmedCellLosses_.front();
-		const auto* cell = components.findComponentChannel(CELLAPP_TYPE, batch.lost);
-		// 已删除的 Space 与进程是否在线无关，仍按原 Space 和 Cell 路由核对实体。
-		if (batch.managerSession != manager->sessionEpoch() ||
-			(batch.version && cell && !cell->isDestroyed() && cell->condemn() == 0))
+		// 本批已得到进程退出确认，复用组件编号的新进程不能取消旧实例的恢复。
+		if (batch.managerSession != manager->sessionEpoch())
 		{
 			confirmedCellLosses_.pop_front();
 			continue;
@@ -875,19 +913,23 @@ void Baseapp::processRecoveryActivations()
 	}
 }
 
-void Baseapp::queueRecoveryPeer(COMPONENT_ID cid, const SpaceLayout::CellPeerRoute& address)
+void Baseapp::queueRecoveryPeer(COMPONENT_ID cid, const SpaceLayout::CellPeerRoute& address, uint64 process)
 {
+	if (!process || hasConfirmedCellProcessExit(cid, process))
+		return;
 	auto* channel = Components::getSingleton().findComponentChannel(CELLAPP_TYPE, cid);
 	if (channel && !channel->isDestroyed() && channel->condemn() == 0)
 		return;
 	const Network::Address endpoint(address.internalIP, address.internalPort);
 	const auto saved = recoveryPeers_.find(cid);
-	if (saved != recoveryPeers_.end() && *saved->second.pIntAddr == endpoint)
+	if (saved != recoveryPeers_.end() && saved->second.process == process && *saved->second.component.pIntAddr == endpoint)
 		return;
 
 	// 目标可能在本 Base 得到方案前就断链，此时只能用管理器确认的注册地址。
 	forgetRecoveryPeer(cid);
-	auto& peer = recoveryPeers_[cid];
+	auto& savedPeer = recoveryPeers_[cid];
+	savedPeer.process = process;
+	auto& peer = savedPeer.component;
 	peer.uid = getUserUID();
 	peer.cid = cid;
 	peer.componentType = CELLAPP_TYPE;
@@ -902,10 +944,17 @@ void Baseapp::queueRecoveryPeer(COMPONENT_ID cid, const SpaceLayout::CellPeerRou
 	std::memcpy(peer.externalAddressEx, address.externalAddress.c_str(), address.externalAddress.size() + 1);
 }
 
+void Baseapp::cancelRecoveryConnection()
+{
+	recoveryEndpoint_.reset();
+	if (auto* channel = std::exchange(recoveryChannel_, nullptr))
+		channel->condemn("CellApp recovery registration not confirmed");
+}
+
 void Baseapp::forgetRecoveryPeer(COMPONENT_ID cid)
 {
 	if (recoveryPeer_ == cid)
-		recoveryEndpoint_.reset();
+		cancelRecoveryConnection();
 	recoveryPeers_.erase(cid);
 }
 
@@ -913,6 +962,18 @@ void Baseapp::reconnectRecoveryPeer()
 {
 	const auto now = timestamp();
 	auto& components = Components::getSingleton();
+	if (isShuttingdown())
+	{
+		cancelRecoveryConnection();
+		recoveryPeers_.clear();
+		return;
+	}
+	if (recoveryChannel_)
+	{
+		if (now >= recoveryConnectDeadline_ || recoveryChannel_->condemn() != 0)
+			cancelRecoveryConnection();
+		return;
+	}
 	if (!recoveryEndpoint_)
 	{
 		if (now < nextRecoveryConnect_)
@@ -923,7 +984,8 @@ void Baseapp::reconnectRecoveryPeer()
 		recoveryPeer_ = next->first;
 		const auto needsPeer = [this](const auto& entry) { return entry.second.target == recoveryPeer_; };
 		const auto needsStagingPeer = [this](const auto& entry) { return entry.second.hasTarget(recoveryPeer_); };
-		if (components.findComponentChannel(CELLAPP_TYPE, recoveryPeer_) ||
+		if (hasConfirmedCellProcessExit(recoveryPeer_, next->second.process) ||
+			components.findComponentChannel(CELLAPP_TYPE, recoveryPeer_) ||
 			(!cellLosses_.count(recoveryPeer_) && !cellHandoffsByPeer_.count(recoveryPeer_) &&
 			 !std::any_of(cellRecoveryStaging_.begin(), cellRecoveryStaging_.end(), needsStagingPeer) &&
 			 !std::any_of(recoveryActivations_.begin(), recoveryActivations_.end(), needsPeer)))
@@ -942,7 +1004,7 @@ void Baseapp::reconnectRecoveryPeer()
 			recoveryEndpoint_.reset();
 			return;
 		}
-		endpoint.addr(*next->second.pIntAddr);
+		endpoint.addr(*next->second.component.pIntAddr);
 		endpoint.setnodelay(true);
 		if (endpoint.connect(false) != 0)
 		{
@@ -973,35 +1035,74 @@ void Baseapp::reconnectRecoveryPeer()
 		return;
 	}
 
-	const auto& peer = recoveryPeers_.at(recoveryPeer_);
-	auto* route = components.findComponent(recoveryPeer_);
-	if (route && (route->componentType != CELLAPP_TYPE || route->pChannel ||
-		!route->pIntAddr || !(*route->pIntAddr == *peer.pIntAddr)))
+	auto& saved = recoveryPeers_.at(recoveryPeer_);
+	const auto& peer = saved.component;
+	const auto* route = components.findComponent(recoveryPeer_);
+	if (hasConfirmedCellProcessExit(recoveryPeer_, saved.process) ||
+		(route && (route->componentType != CELLAPP_TYPE || route->pChannel ||
+		 !route->pIntAddr || !(*route->pIntAddr == *peer.pIntAddr) || (route->pid && peer.pid && route->pid != peer.pid))))
 	{
 		forgetRecoveryPeer(recoveryPeer_);
 		return;
 	}
-	const bool added = route == nullptr;
-	if (added)
+	// TCP 已建立，但注册用途可能已换成同编号的新进程；在收到同实例回执前不提供实体路由。
+	if (components.registerConnectedComponent(saved.component, recoveryEndpoint_.release(),
+		recoveryPeer_, false, &recoveryChannel_) == 0)
+		recoveryConnectDeadline_ = now + 2 * stampsPerSecond();
+}
+
+void Baseapp::onCellRecoveryPeerProcess(Network::Channel* channel, uint64 process)
+{
+	if (!channel || !channel->isInternal() || channel->isDestroyed() || channel->condemn() != 0 ||
+		!process || !ServerConfig::getSingleton().getCellAppMgr().cellappmgr_space_partitioning_enabled || isShuttingdown())
+		return;
+	const auto cid = channel->componentID();
+	auto& components = Components::getSingleton();
+	if (channel != recoveryChannel_)
+	{
+		if (components.isExpectedComponentChannel(CELLAPP_TYPE, channel))
+		{
+			const auto known = cellProcessOn(*channel);
+			if (!known || known == process)
+				cellProcesses_[cid] = {channel->sessionEpoch(), process};
+		}
+		return;
+	}
+
+	const auto saved = recoveryPeers_.find(cid);
+	if (cid != recoveryPeer_ || saved == recoveryPeers_.end() || saved->second.process != process ||
+		hasConfirmedCellProcessExit(cid, process))
+	{
+		forgetRecoveryPeer(recoveryPeer_);
+		return;
+	}
+	if (timestamp() >= recoveryConnectDeadline_)
+	{
+		cancelRecoveryConnection();
+		return;
+	}
+	const auto& peer = saved->second.component;
+	auto* route = components.findComponent(cid);
+	if (!route)
 	{
 		std::string externalAddress(peer.externalAddressEx);
 		components.addComponent(peer.uid, peer.username, CELLAPP_TYPE, peer.cid, peer.globalOrderid,
 			peer.groupOrderid, peer.gus, peer.pIntAddr->ip, peer.pIntAddr->port, peer.pExtAddr->ip,
 			peer.pExtAddr->port, externalAddress, peer.pid, peer.cpu, peer.mem, peer.usedmem,
-			peer.extradata, peer.extradata1, peer.extradata2, peer.extradata3);
-		route = components.findComponent(CELLAPP_TYPE, peer.uid, peer.cid);
+			peer.extradata, peer.extradata1, peer.extradata2, peer.extradata3, channel);
+		route = components.findComponent(CELLAPP_TYPE, peer.uid, cid);
 	}
-	if (route && components.registerConnectedComponent(*route, recoveryEndpoint_.release(), recoveryPeer_, false) == 0)
+	else if (route->componentType == CELLAPP_TYPE && !route->pChannel && route->pIntAddr &&
+		*route->pIntAddr == *peer.pIntAddr && (!route->pid || !peer.pid || route->pid == peer.pid))
+		route->pChannel = channel;
+
+	if (route && route->pChannel == channel)
 	{
-		INFO_MSG(fmt::format("Baseapp::cellRecovery: reconnected CellApp {}.\n", recoveryPeer_));
-		forgetRecoveryPeer(recoveryPeer_);
+		cellProcesses_[cid] = {channel->sessionEpoch(), process};
+		recoveryChannel_ = nullptr;
+		INFO_MSG(fmt::format("Baseapp::cellRecovery: reconnected CellApp {}, process={}.\n", cid, process));
 	}
-	else
-	{
-		recoveryEndpoint_.reset();
-		if (added && route)
-			components.delComponent(peer.uid, CELLAPP_TYPE, peer.cid, false, false);
-	}
+	forgetRecoveryPeer(cid);
 }
 
 void Baseapp::onRecoveryCellBackup(Network::Channel* channel, MemoryStream& stream)

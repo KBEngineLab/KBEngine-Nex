@@ -360,6 +360,7 @@ NETWORK_INTERFACE_DECLARE_BEGIN(BaseappInterface)
 	BASEAPP_MESSAGE_DECLARE_ARGS2(onCellProcessExit, NETWORK_FIXED_MESSAGE, COMPONENT_ID, cid, uint64, process)
 	BASEAPP_MESSAGE_DECLARE_STREAM(onRecoveryCellBackup, NETWORK_VARIABLE_MESSAGE)
 	BASEAPP_MESSAGE_DECLARE_STREAM(onStageRecoveryCellBackup, NETWORK_VARIABLE_MESSAGE)
+	BASEAPP_MESSAGE_DECLARE_ARGS1(onCellRecoveryPeerProcess, NETWORK_FIXED_MESSAGE, uint64, process)
 
 	//--------------------------------------------Proxy---------------------------------------------------------
 	/**

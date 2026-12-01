@@ -131,6 +131,11 @@ struct CellBackup
 		return cell == source && space == currentSpace && generation == currentGeneration;
 	}
 
+	uint64 snapshotProcess(COMPONENT_ID source, SPACE_ID currentSpace, uint64 currentGeneration) const
+	{
+		return session && !data.empty() && matchesRoute(source, currentSpace, currentGeneration) ? process : 0;
+	}
+
 	bool ownsSnapshot(COMPONENT_ID source, uint64 sourceProcess, SPACE_ID currentSpace, uint64 currentGeneration) const
 	{
 		return sourceProcess && process == sourceProcess && matchesRoute(source, currentSpace, currentGeneration);

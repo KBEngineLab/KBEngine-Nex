@@ -807,6 +807,8 @@ int main()
 
 	CellRecovery::CellBackup backup;
 	backup.bindRoute(8002, 19, 230, 10, 4);
+	if (!check(backup.snapshotProcess(8002, 10, 4) == 0, "empty_backup_cannot_identify_disconnected_process"))
+		return 1;
 	backup.beginRequest(19, 31, 99);
 	MemoryStream backupStream;
 	backup.stamp().write(backupStream);
@@ -848,6 +850,10 @@ int main()
 		!backup.hasSnapshotOn(21), "new_session_requests_full_snapshot_without_waiting"))
 		return 1;
 	backup.beginRequest(21, 33, 100);
+	if (!check(backup.snapshotProcess(8003, 10, 5) == 231 &&
+		backup.snapshotProcess(8002, 10, 5) == 0 && backup.snapshotProcess(8003, 11, 5) == 0 &&
+		backup.snapshotProcess(8003, 10, 4) == 0, "reconnect_can_identify_process_only_from_current_route_backup"))
+		return 1;
 	if (!check(backup.ownsSnapshot(8003, 231, 10, 5) && backup.data == std::vector<uint8>{42} &&
 		!backup.ownsSnapshot(8003, 232, 10, 5) && !backup.ownsSnapshot(8003, 0, 10, 5) &&
 		!backup.ownsSnapshot(8003, 231, 10, 4) && !backup.ownsSnapshot(8003, 231, 11, 5) &&

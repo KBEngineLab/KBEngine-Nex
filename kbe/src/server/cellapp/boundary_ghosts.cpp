@@ -418,7 +418,7 @@ bool BoundaryGhosts::retainHandoffSource(Space& space, Entity& entity, uint64 se
 	if (!cell || !channel || channel->sessionEpoch() != session)
 		return false;
 
-	// 源已失去权威，只保留坐标节点和已有客户端关系。代次 0 不接受普通增量。
+	// 源已失去权威，只保留坐标节点和已有客户端关系。副本编号为 0 时不接收普通增量。
 	const auto inserted = incoming_.emplace(entity.id(), Incoming{source, channel->addr(), session, 0,
 		cell->cellID, timestamp() + 5 * stampsPerSecond()});
 	if (!inserted.second)
@@ -672,8 +672,8 @@ void BoundaryGhosts::receive(Space& space, COMPONENT_ID source, Network::Channel
 			{
 				if (!entity->isBoundaryGhost() || current == incoming_.end() || entity->spaceID() != space.id())
 					return;
-				// 新旧 Real 通过不同连接发送消息。新副本先到时，以路由代次确认归属，
-				// 旧 Real 随后到达的 REMOVE 仍须匹配副本来源和创建代次。
+				// 新旧 Real 通过不同连接发送消息。新副本先到时，用路由版本号判断归属。
+				// 来自旧 Real 的 REMOVE 即使晚到，仍须匹配当前副本的来源和编号。
 				const auto currentEpoch = entity->routingEpoch();
 				if (routingEpoch < currentEpoch ||
 					(routingEpoch == currentEpoch && current->second.source != source))
@@ -737,7 +737,7 @@ void BoundaryGhosts::receive(Space& space, COMPONENT_ID source, Network::Channel
 				app.destroyEntity(id, false);
 				break;
 			}
-			// 这里未移除坐标节点；后到的旧来源消息须重新匹配来源和代次，不能覆盖新快照。
+			// 保留坐标节点；后来收到的消息仍须匹配当前副本的来源和编号，旧来源消息不能覆盖新快照。
 			current->second = {successor, next->addr(), next->sessionEpoch(), 0, nextCell,
 				timestamp() + 5 * stampsPerSecond(), earlyAbsence.epoch > epoch ? earlyAbsence : HandoffCopyAbsence{}};
 			entity->setBoundaryGhost(successor);

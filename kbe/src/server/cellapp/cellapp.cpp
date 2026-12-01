@@ -952,6 +952,16 @@ void Cellapp::destroyObjPool()
 }
 
 //-------------------------------------------------------------------------------------
+void Cellapp::onRegisterNewApp(Network::Channel* channel, int32 uid, std::string& username,
+	COMPONENT_TYPE type, COMPONENT_ID cid, COMPONENT_ORDER globalOrder, COMPONENT_ORDER groupOrder,
+	uint32 intIP, uint16 intPort, uint32 extIP, uint16 extPort, std::string& extAddress)
+{
+	if (registerNewApp(channel, uid, username, type, cid, globalOrder, groupOrder,
+		intIP, intPort, extIP, extPort, extAddress) && type == BASEAPP_TYPE && spacePartitioningEnabled())
+		sendRecoveryPeerProcess(*channel);
+}
+
+//-------------------------------------------------------------------------------------
 void Cellapp::onGetEntityAppFromDbmgr(Network::Channel* pChannel, int32 uid, std::string& username,
 						COMPONENT_TYPE componentType, COMPONENT_ID componentID, COMPONENT_ORDER globalorderID, COMPONENT_ORDER grouporderID,
 						uint32 intaddr, uint16 intport, uint32 extaddr, uint16 extport, std::string& extaddrEx)
@@ -2278,7 +2288,7 @@ void Cellapp::_onCreateCellEntityFromBaseapp(std::string& entityType, ENTITY_ID 
 		// 设置entity的baseEntityCall
 		EntityCall* entitycall = new EntityCall(e->pScriptModule(), NULL, componentID, entityID, ENTITYCALL_TYPE_BASE);
 		e->baseEntityCall(entitycall);
-		// 首次 Ghost 需要非零路由代次；恢复时仍必须沿用备份中的代次。
+		// 首个 Ghost 需要非零路由版本号；恢复时仍必须沿用备份中的版本号。
 		if (inRescore || !partitioning)
 			e->routingEpoch(routingEpoch);
 		
@@ -4535,10 +4545,25 @@ uint64 Cellapp::queryCellPeerProcess(Network::Channel& channel)
 	return peer.process;
 }
 
+void Cellapp::sendRecoveryPeerProcess(Network::Channel& channel)
+{
+	auto* bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
+	bundle->newMessage(BaseappInterface::onCellRecoveryPeerProcess);
+	(*bundle) << CellRecovery::recoveryProcessID();
+	channel.send(bundle);
+}
+
 void Cellapp::onTeleportPeerProcess(Network::Channel* channel, uint64 process)
 {
-	if (!spacePartitioningEnabled() || !canSendCellHandoff(channel) ||
-		!Components::getSingleton().isExpectedComponentChannel(CELLAPP_TYPE, channel))
+	if (!spacePartitioningEnabled() || !canSendCellHandoff(channel))
+		return;
+	auto& components = Components::getSingleton();
+	if (!process && components.isExpectedComponentChannel(BASEAPP_TYPE, channel))
+	{
+		sendRecoveryPeerProcess(*channel);
+		return;
+	}
+	if (!components.isExpectedComponentChannel(CELLAPP_TYPE, channel))
 		return;
 	if (!process)
 	{

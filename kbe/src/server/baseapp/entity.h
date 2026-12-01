@@ -296,6 +296,7 @@ public:
 	bool isLostPartitionReal(const CellRecovery::LostReal& expected) const;
 	void loseCell();
 	const std::vector<uint8>* partitionRecoveryCellData(const CellRecovery::LostReal& expected) const;
+	uint64 recoveryCellBackupProcess(COMPONENT_ID cell) const;
 	void partitionRecoveryPosition(float& x, float& z) const;
 	bool routeRecoveredCell(const CellRecovery::LostReal& expected, const Network::Channel& target, uint64 targetProcess);
 	bool partitionRestorePending() const { return partitionRestorePending_; }

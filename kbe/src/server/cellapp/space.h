@@ -245,7 +245,7 @@ protected:
 
 	NavigationHandlePtr			pNavHandle_;
 
-	// 代次用于拒绝路径切换后晚到的异步结果，加载状态用于阻止重复任务并让移动控制器等待。
+	// 用导航加载编号拒绝切换路径后晚到的结果；加载状态用于防止重复启动任务，并让移动控制器等待。
 	// The generation rejects late asynchronous results after path changes; the loading flag prevents duplicates and lets movement wait.
 	uint64						geometryLoadGeneration_;
 	bool						isGeometryLoading_;

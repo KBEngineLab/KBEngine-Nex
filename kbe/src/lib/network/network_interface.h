@@ -43,7 +43,7 @@ class Packet;
 class EventDispatcher;
 class MessageHandlers;
 
-// Channel 使用对象池后，裸指针地址会被后续会话复用。索引必须同时保存会话代次，
+// Channel 使用对象池后，裸指针地址会被后续连接复用。索引必须同时保存连接编号，
 // 否则旧地址条目可能把新对象误判成原连接并在 Watcher 扫描时解引用错误的传输状态。
 // Channel addresses are reused by the object pool, so the index must snapshot the
 // session generation or a stale entry may treat a later object as the old connection.

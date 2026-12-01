@@ -168,8 +168,9 @@ public:
 
 	int connectComponent(COMPONENT_TYPE componentType, int32 uid, COMPONENT_ID componentID, bool printlog = true);
 	// 已连接的 Endpoint 由组件连接接收，注册失败时也由这里释放。
+	// 需要验证对端实例时只返回待确认 Channel，不提前发布组件路由。
 	int registerConnectedComponent(ComponentInfos& component, Network::EndPoint* endpoint,
-		COMPONENT_ID channelComponentID, bool printlog = true);
+		COMPONENT_ID channelComponentID, bool printlog = true, Network::Channel** pendingChannel = nullptr);
 
 	typedef std::map<int32/*uid*/, COMPONENT_ORDER/*lastorder*/> ORDER_LOG;
 	ORDER_LOG& getGlobalOrderLog(){ return _globalOrderLog; }

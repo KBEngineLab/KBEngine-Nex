@@ -1546,7 +1546,7 @@ Space::RecoveryResult Space::installRecoveryEntity(const CellRecovery::StageKey&
 		return Result::Rejected;
 	}
 	entity->createNamespace(attributes.get(), true);
-	// Base 没有交接记录时会报告 0；保留新 Real 的初始代次，邻区才能接受它的 Ghost 快照。
+	// Base 没有交接记录时会报告 0；保留新 Real 的初始路由版本号，邻区才能接受它的 Ghost 快照。
 	entity->routingEpoch(std::max(entity->routingEpoch(), routingEpoch));
 	entity->isSpace(ownsSpace);
 	entity->baseEntityCall(new EntityCall(module, nullptr, base, key.entity, ENTITYCALL_TYPE_BASE));

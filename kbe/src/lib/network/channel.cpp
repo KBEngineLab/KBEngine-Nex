@@ -290,7 +290,8 @@ bool Channel::initialize(NetworkInterface & networkInterface,
 		KBE_ASSERT(pPacketReceiver_->type() == PacketReceiver::TCP_PACKET_RECEIVER);
 
 		// UDP不需要注册描述符
-		pNetworkInterface_->dispatcher().registerReadFileDescriptor(*pEndPoint_, pPacketReceiver_);
+		if (!pNetworkInterface_->dispatcher().registerReadFileDescriptor(*pEndPoint_, pPacketReceiver_))
+			return false;
 
 		// 需要发送数据时再注册
 		// pPacketSender_ = new TCPPacketSender(*pEndPoint_, *pNetworkInterface_);

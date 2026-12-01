@@ -632,7 +632,10 @@ void Entity::sendToCellapp(Network::Channel* pChannel, Network::Bundle* pBundle)
 {
 	if (!pChannel)
 	{
-		ERROR_MSG(fmt::format("{}::sendToCellapp: pChannel == NULL! entityID={}\n", this->scriptName(), id()));
+		const auto* message = pBundle ? pBundle->pCurrMsgHandler() : nullptr;
+		ERROR_MSG(fmt::format("{}::sendToCellapp: no Channel, entityID={}, cellapp={}, message={}.\n",
+			scriptName(), id(), cellEntityCall_ ? cellEntityCall_->componentID() : 0,
+			message ? message->name : "unknown"));
 		Network::Bundle::reclaimPoolObject(pBundle);
 		return;
 	}
@@ -2307,6 +2310,10 @@ bool Entity::markPartitionRealLost(const CellRecovery::LostReal& loss)
 	if (isDestroyed() || !cellEntityCall() || cellEntityCall()->componentID() != loss.cellapp ||
 		spaceID() != loss.space || hasPendingCellTransfer() || lostPartitionReal_)
 		return false;
+	// 相同组件编号可能已用于新实例；旧批次不能撤销已绑定到新实例的实体归属。
+	if (recoveryCellBackup_ && recoveryCellBackup_->cell == loss.cellapp &&
+		recoveryCellBackup_->session > loss.cellSession && recoveryCellBackup_->process != loss.cellProcess)
+		return false;
 
 	// 此处只记录归属。没有核实备份前，不能清除引用，也不能创建替代实体。
 	lostPartitionReal_ = std::make_unique<CellRecovery::LostReal>(loss);
@@ -2329,6 +2336,12 @@ const std::vector<uint8>* Entity::partitionRecoveryCellData(const CellRecovery::
 		!backup->ownsSnapshot(expected.cellapp, expected.cellProcess, expected.space, cellBackupGeneration_))
 		return nullptr;
 	return &backup->data;
+}
+
+uint64 Entity::recoveryCellBackupProcess(COMPONENT_ID cell) const
+{
+	const auto* backup = recoveryCellBackup_.get();
+	return backup ? backup->snapshotProcess(cell, spaceID(), cellBackupGeneration_) : 0;
 }
 
 void Entity::partitionRecoveryPosition(float& x, float& z) const

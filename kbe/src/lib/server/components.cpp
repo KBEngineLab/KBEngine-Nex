@@ -469,7 +469,7 @@ int Components::connectComponent(COMPONENT_TYPE componentType, int32 uid, COMPON
 
 //-------------------------------------------------------------------------------------
 int Components::registerConnectedComponent(ComponentInfos& component, Network::EndPoint* pEndpoint,
-	COMPONENT_ID componentID, bool printlog)
+	COMPONENT_ID componentID, bool printlog, Network::Channel** pendingChannel)
 {
 	auto* pComponentInfos = &component;
 	const COMPONENT_TYPE componentType = component.componentType;
@@ -489,22 +489,17 @@ int Components::registerConnectedComponent(ComponentInfos& component, Network::E
 			return -1;
 		}
 
-		pComponentInfos->pChannel = pChannel;
-		pComponentInfos->pChannel->componentID(componentID);
-		if(!_pNetworkInterface->registerChannel(pComponentInfos->pChannel))
+		pChannel->componentID(componentID);
+		if(!_pNetworkInterface->registerChannel(pChannel))
 		{
 			if (printlog)
 			{
 				ERROR_MSG(fmt::format("Components::connectComponent: registerChannel({}) is failed!\n",
-					pComponentInfos->pChannel->c_str()));
+					pChannel->c_str()));
 			}
 
-			pComponentInfos->pChannel->destroy();
-			Network::Channel::reclaimPoolObject(pComponentInfos->pChannel);
-
-			// 此时不可强制释放内存，destroy中已经对其减引用
-			// SAFE_RELEASE(pComponentInfos->pChannel);
-			pComponentInfos->pChannel = NULL;
+			pChannel->destroy();
+			Network::Channel::reclaimPoolObject(pChannel);
 			return -1;
 		}
 		else
@@ -575,7 +570,20 @@ int Components::registerConnectedComponent(ComponentInfos& component, Network::E
 				KBE_ASSERT(false && "invalid componentType.\n");
 			}
 
-			pComponentInfos->pChannel->send(pBundle);
+			pChannel->send(pBundle);
+			// 首包发送同步失败时不发布路由，也不触发已登记组件的断线恢复。
+			if (pChannel->isDestroyed() || pChannel->condemn() != 0)
+			{
+				_pNetworkInterface->deregisterChannel(pChannel);
+				if (!pChannel->isDestroyed())
+					pChannel->destroy();
+				Network::Channel::reclaimPoolObject(pChannel);
+				return -1;
+			}
+			if (pendingChannel)
+				*pendingChannel = pChannel;
+			else
+				pComponentInfos->pChannel = pChannel;
 		}
 	}
 	return 0;

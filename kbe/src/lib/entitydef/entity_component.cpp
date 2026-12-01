@@ -34,9 +34,9 @@ BASE_SCRIPT_INIT(EntityComponent, 0, 0, 0, 0, 0)
 */
 
 EntityComponent::ENTITY_COMPONENTS EntityComponent::entity_components;
-// 组件热更全局代次。每次 reloadScript 开始时自增，用于判断某个组件本轮是否已经处理过。
+// 全局热更轮次编号。每次 reloadScript 开始时递增，用来判断组件在本轮是否已处理。
 uint32 EntityComponent::reloadGeneration_ = 0;
-// 当前代次中实际完成 reload 的组件数量，最终写入 reload 日志。
+// 本轮实际完成热更的组件数量，最终写入 reload 日志。
 uint32 EntityComponent::reloadCount_ = 0;
 
 
@@ -704,7 +704,7 @@ PyObject* EntityComponent::tp_str()
 //-------------------------------------------------------------------------------------
 void EntityComponent::beginReload()
 {
-	// 开启新的热更代次，同时清零统计值。
+	// 开始新一轮热更，同时清零统计值。
 	// lastReloadGeneration_ 与 reloadGeneration_ 相等的组件会跳过，避免重复处理。
 	++reloadGeneration_;
 	reloadCount_ = 0;
@@ -714,7 +714,7 @@ void EntityComponent::beginReload()
 void EntityComponent::reload(bool fullReload)
 {
 	// 同一轮 reload 中，一个组件可能先被 owner Entity 刷新，又在全局组件列表中再次遇到。
-	// 代次相同代表已经处理过，直接返回即可。
+	// 上次刷新轮次与当前轮次相同，说明这个组件本轮已处理。
 	if (reloadGeneration_ > 0 && lastReloadGeneration_ == reloadGeneration_)
 		return;
 
