@@ -643,9 +643,11 @@ int main()
 	CellRecovery::ScopeResult{11, CellRecovery::Scope::REMOVED}.write(closingScope);
 	BoundedStreamReader closingReader(closingScope);
 	CellRecovery::Reply closingReply;
-	const CellHandoff::Route route{8001, 8002, 2, 101, 102, 10, 7};
+	const CellHandoff::Route route{8001, 8002, 2, 101, 102, 10, 7, 123, 231};
 	auto staleRoute = route;
 	--staleRoute.layoutVersion;
+	auto replacementProcess = route;
+	++replacementProcess.targetProcess;
 	MemoryStream handoff;
 	route.write(handoff);
 	BoundedStreamReader handoffReader(handoff);
@@ -665,42 +667,97 @@ int main()
 			targetExitResult.replacementExited && !targetExitResult.replacement, "confirmed_replacement_exit") ||
 		!check(closingReply.read(closingReader) && closingReply.scopes[0].scope == CellRecovery::Scope::CLOSING &&
 			closingReply.scopes[1].scope == CellRecovery::Scope::REMOVED, "closing_scope_is_not_removed") ||
-		!check(restoredRoute.read(handoffReader) && restoredRoute == route, "versioned_cell_handoff") ||
+		!check(restoredRoute.read(handoffReader) && handoffReader.empty() && restoredRoute.hasProcesses() &&
+			restoredRoute == route, "versioned_cell_handoff") ||
+		!check(!route.sameAttempt(replacementProcess), "reject_handoff_from_replacement_process") ||
 		!check(!route.sameAttempt(staleRoute), "reject_stale_handoff_layout"))
 		return 1;
 
 	MemoryStream dispatchStream;
-	TeleportStatus::Dispatch{8002, 10, 4, 231}.write(dispatchStream);
+	TeleportStatus::Dispatch{8002, 10, 4, 231, 123}.write(dispatchStream);
 	BoundedStreamReader dispatchReader(dispatchStream);
 	TeleportStatus::Dispatch dispatch;
 	MemoryStream incompleteDispatch;
 	incompleteDispatch << COMPONENT_ID(8002) << SPACE_ID(10) << uint64(4);
 	BoundedStreamReader incompleteDispatchReader(incompleteDispatch);
 	MemoryStream unknownProcess;
-	TeleportStatus::Dispatch{8002, 10, 4, 0}.write(unknownProcess);
+	TeleportStatus::Dispatch{8002, 10, 4, 0, 123}.write(unknownProcess);
 	BoundedStreamReader unknownProcessReader(unknownProcess);
+	MemoryStream unknownSource;
+	TeleportStatus::Dispatch{8002, 10, 4, 231, 0}.write(unknownSource);
+	BoundedStreamReader unknownSourceReader(unknownSource);
 	if (!check(dispatch.read(dispatchReader) && dispatchReader.empty() && dispatch.target == 8002 &&
-		dispatch.origin == 10 && dispatch.epoch == 4 && dispatch.targetProcess == 231, "teleport_dispatch_reservation") ||
+		dispatch.origin == 10 && dispatch.epoch == 4 && dispatch.targetProcess == 231 && dispatch.sourceProcess == 123,
+		"teleport_dispatch_reservation") ||
 		!check(!dispatch.read(incompleteDispatchReader), "reject_truncated_teleport_reservation") ||
-		!check(!dispatch.read(unknownProcessReader), "reject_teleport_reservation_without_target_process"))
+		!check(!dispatch.read(unknownProcessReader), "reject_teleport_reservation_without_target_process") ||
+		!check(!dispatch.read(unknownSourceReader), "reject_teleport_reservation_without_source_process"))
+		return 1;
+
+	TeleportStatus::SourceExit scopeFirst;
+	scopeFirst.legacySpace = true;
+	TeleportStatus::SourceExit exitFirst;
+	exitFirst.confirmed = true;
+	if (!check(!scopeFirst.canRecoverLegacy() && !exitFirst.canRecoverLegacy(), "source_exit_requires_both_evidence"))
+		return 1;
+	scopeFirst.confirmed = true;
+	exitFirst.legacySpace = true;
+	if (!check(scopeFirst.canRecoverLegacy() && exitFirst.canRecoverLegacy(), "source_exit_evidence_can_arrive_out_of_order"))
+		return 1;
+
+	MemoryStream notInstalled;
+	TeleportStatus::Prepared{8001, 8002, 4, TeleportStatus::NOT_INSTALLED, 0, 231}.write(notInstalled);
+	BoundedStreamReader notInstalledReader(notInstalled);
+	MemoryStream notInstalledWithoutProcess;
+	TeleportStatus::Prepared{8001, 8002, 4, TeleportStatus::NOT_INSTALLED}.write(notInstalledWithoutProcess);
+	BoundedStreamReader notInstalledMissingProcess(notInstalledWithoutProcess);
+	BoundedStreamReader legacyNotInstalled(notInstalledWithoutProcess);
+	TeleportStatus::Prepared absent;
+	if (!check(absent.read(notInstalledReader, true) && absent.process == 231 &&
+		!absent.read(notInstalledMissingProcess, true) && absent.read(legacyNotInstalled, false),
+		"partitioned_teleport_not_installed_requires_process"))
+		return 1;
+
+	MemoryStream completionStream, legacyCompletion;
+	TeleportStatus::Completion{12, 8001, 8002, 4, 1, 123}.write(completionStream, true);
+	TeleportStatus::Completion{12, 8001, 8002, 4, 0}.write(legacyCompletion, false);
+	BoundedStreamReader completionReader(completionStream);
+	BoundedStreamReader legacyCompletionReader(legacyCompletion);
+	BoundedStreamReader missingCompletionProcess(legacyCompletion);
+	TeleportStatus::Completion completion;
+	if (!check(completion.read(completionReader, true) && completion.matchesReceiver(8001, 123, true) &&
+		!completion.matchesReceiver(8001, 124, true) && !completion.matchesReceiver(8002, 123, true),
+		"teleport_rollback_requires_original_source_process") ||
+		!check(!completion.read(missingCompletionProcess, true) && completion.read(legacyCompletionReader, false) &&
+			completion.matchesReceiver(8002, 0, false), "legacy_teleport_completion_format"))
+		return 1;
+	MemoryStream releaseStream, activateStream;
+	TeleportStatus::Completion{12, 8001, 8002, 4, TeleportStatus::RELEASE_SOURCE, 123}.write(releaseStream, true);
+	TeleportStatus::Completion{12, 8001, 8002, 4, TeleportStatus::FINISH_TARGET, 231}.write(activateStream, true);
+	BoundedStreamReader releaseReader(releaseStream), activateReader(activateStream);
+	if (!check(completion.read(releaseReader, true) && completion.matchesReceiver(8001, 123, true) &&
+			!completion.matchesReceiver(8002, 123, true), "teleport_release_only_reaches_source_process") ||
+		!check(completion.read(activateReader, true) && completion.matchesReceiver(8002, 231, true) &&
+			!completion.matchesReceiver(8002, 230, true) && !completion.matchesReceiver(8001, 231, true),
+			"teleport_activation_only_reaches_destination_process"))
 		return 1;
 
 	using PrepareAction = TeleportStatus::PrepareAction;
-	const auto readPrepare = [](PrepareAction action, uint64 targetProcess, uint64 exitedSource, bool partitioning)
+	const auto readPrepare = [](PrepareAction action, uint64 targetProcess, uint64 sourceProcess, bool partitioning)
 	{
 		MemoryStream stream;
-		TeleportStatus::PrepareRequest{12, 8001, 8002, 4, action, targetProcess, exitedSource}.write(stream, partitioning);
+		TeleportStatus::PrepareRequest{12, 8001, 8002, 4, action, targetProcess, sourceProcess}.write(stream, partitioning);
 		BoundedStreamReader reader(stream);
 		TeleportStatus::PrepareRequest request;
 		return request.read(reader, partitioning) && request.entity == 12 &&
 			request.source == 8001 && request.target == 8002 && request.epoch == 4 &&
-			request.action == action && request.targetProcess == targetProcess && request.exitedSourceProcess == exitedSource;
+			request.action == action && request.targetProcess == targetProcess && request.sourceProcess == sourceProcess;
 	};
 	if (!check(readPrepare(PrepareAction::Validate, 0, 0, false), "legacy_teleport_prepare_format") ||
 		!check(readPrepare(PrepareAction::CheckAfterSourceExit, 231, 130, true) &&
 			!readPrepare(PrepareAction::CheckAfterSourceExit, 231, 0, true), "source_exit_check_requires_source_process") ||
-		!check(readPrepare(PrepareAction::DiscardTarget, 231, 0, true) &&
-			!readPrepare(PrepareAction::DiscardTarget, 0, 0, true), "target_discard_requires_target_process"))
+		!check(readPrepare(PrepareAction::DiscardTarget, 231, 130, true) &&
+			!readPrepare(PrepareAction::DiscardTarget, 0, 130, true), "target_discard_requires_target_process"))
 		return 1;
 
 	MemoryStream completedLocalTeleport;

@@ -274,14 +274,8 @@ public:
 	void teleportRefEntity(Entity* entity, Position3D& pos, Direction3D& dir);
 	void teleportRefEntityCall(EntityCall* nearbyMBRef, Position3D& pos, Direction3D& dir);
 	void addTeleportBackupToStream(MemoryStream& stream, const Position3D& pos, const Direction3D& dir);
-	struct TeleportBackup
-	{
-		MemoryStream::SmartPoolObjectPtr data;
-		CellRecovery::BackupDigest digest{};
-	};
-	TeleportBackup& targetTeleportBackup() { return targetTeleportBackup_; }
 	bool dispatchTeleport(ENTITY_ID targetEntity, COMPONENT_ID target, const Position3D& pos,
-		const Direction3D& dir, uint64 epoch = 0);
+		const Direction3D& dir, uint64 epoch = 0, uint64 targetProcess = 0);
 
 	/**
 		传送前置决策以及成功、失败回调；onTeleport返回false时拒绝传送。
@@ -630,7 +624,8 @@ public:
 	/** 
 		转变为ghost, 自身必须为real
 	*/
-	void changeToGhost(COMPONENT_ID realCell, KBEngine::MemoryStream& s, uint64 epoch = 0, bool handoff = false);
+	void changeToGhost(COMPONENT_ID realCell, KBEngine::MemoryStream& s, uint64 epoch = 0, bool handoff = false,
+		size_t snapshotLimit = MemoryStream::MAX_SIZE);
 	void retainCellHandoffGhost();
 	bool isMigrationSource() const { return migrationSource_; }
 	bool isCellHandoffSource() const { return handoffSource_; }
@@ -760,7 +755,6 @@ protected:
 	};
 	bool												activatingRecovery_ = false;
 	std::unique_ptr<RecoveryTeleport>					deferredRecoveryTeleport_;
-	TeleportBackup										targetTeleportBackup_;
 	void executeTeleport(PyObject* nearby, Position3D& pos, Direction3D& dir);
 	void addCellPropertiesToStream(uint32 flags, MemoryStream* stream, bool useAliasID);
 	std::unique_ptr<CellHandoff::CopyReservation> handoffCopies_;

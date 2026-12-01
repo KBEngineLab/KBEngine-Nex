@@ -73,7 +73,8 @@ bool checkHandoffAbsenceOrdering()
 bool checkHandoffBody(KBEngine::COMPONENT_ID base)
 {
 	using namespace KBEngine;
-	const CellHandoff::Route route{8001, 8002, 2, 101, base ? 102u : 0u, 1, 2};
+	const CellHandoff::Route route{8001, 8002, 2, 101, base ? 102u : 0u, 1, 2,
+		base ? uint64(11) : uint64(0), base ? uint64(22) : uint64(0)};
 	const CellHandoff::PeerProcesses processes{11, 22};
 	const Position3D pos(1.f, 2.f, 3.f);
 	const Direction3D dir;

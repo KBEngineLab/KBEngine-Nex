@@ -1422,6 +1422,8 @@ void Cellappmgr::checkLostPartitionCells()
 			continue;
 		}
 		notifyCellProcessExit(it->first.first, it->first.second);
+		INFO_MSG(fmt::format("Cellappmgr::cellRecovery: process exit confirmed, cellapp={}, process={}.\n",
+			it->first.first, it->first.second));
 		it = disconnectedCellProcesses_.erase(it);
 	}
 	for (auto it = lostPartitionCells_.begin(); it != lostPartitionCells_.end();)
@@ -1516,11 +1518,16 @@ void Cellappmgr::reqCellRecoveryScope(Network::Channel* channel, MemoryStream& s
 		return;
 
 	// 失败和暂停的布局仍归管理器所有，不能因为缺少活动 Cell 就按旧式 Space 重建。
-	const bool stillRegistered = cellapps_.count(query.lost) != 0;
+	const auto* registered = components.findComponent(CELLAPP_TYPE, query.lost);
+	const bool stillRegistered = cellapps_.count(query.lost) != 0 && registered && registered->pChannel &&
+		!registered->pChannel->isDestroyed() && registered->pChannel->condemn() == 0;
 	auto* bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
 	bundle->newMessage(BaseappInterface::onCellRecoveryScope);
 	(*bundle) << query.lost << query.session << static_cast<uint16>(query.spaces.size());
 	const auto lost = lostPartitionCells_.find(query.lost);
+	const auto disconnected = disconnectedCellProcesses_.lower_bound({query.lost, 0});
+	const bool awaitingExit = (lost != lostPartitionCells_.end() && lost->second.watch) ||
+		(disconnected != disconnectedCellProcesses_.end() && disconnected->first.first == query.lost);
 	CellRecovery::Reply::TargetRoutes targetRoutes;
 	const auto addTargetRoute = [&](COMPONENT_ID cid, uint64 session)
 	{
@@ -1543,7 +1550,7 @@ void Cellappmgr::reqCellRecoveryScope(Network::Channel* channel, MemoryStream& s
 			if (closedSpacesWithCellLoss_.count(space))
 				result.scope = CellRecovery::Scope::REMOVED;
 			else
-				result.scope = stillRegistered ? CellRecovery::Scope::UNKNOWN : CellRecovery::Scope::LEGACY;
+				result.scope = stillRegistered || awaitingExit ? CellRecovery::Scope::UNKNOWN : CellRecovery::Scope::LEGACY;
 		}
 		else
 		{

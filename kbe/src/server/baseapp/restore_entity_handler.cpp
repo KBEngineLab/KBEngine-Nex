@@ -37,7 +37,6 @@ entities_(),
 inProcess_(false),
 restoreSpaces_(),
 otherRestoredSpaces_(),
-broadcastOtherBaseapps_(false),
 tickReport_(0),
 spaceIDs_(),
 cellappID_(cellappID),
@@ -70,55 +69,115 @@ void RestoreEntityHandler::pushEntity(ENTITY_ID id)
 {
 	RestoreData data;
 	data.id = id;
-	data.creatingCell = false;
-	data.processed = false;
 
 	Entity* pEntity = Baseapp::getSingleton().findEntity(data.id);
-	if(pEntity && !pEntity->isDestroyed())
-	{
-		data.spaceID = pEntity->spaceID();
+	if (!pEntity || pEntity->isDestroyed())
+		return;
+	data.spaceID = pEntity->spaceID();
 
-		if(pEntity->isCreatedSpace())
+	if (pEntity->isCreatedSpace())
+		restoreSpaces_.push_back(data);
+	else
+	{
+		entities_.push_back(data);
+		const auto known = [&](const RestoreData& item) { return item.spaceID == data.spaceID && item.processed; };
+		if (std::none_of(restoreSpaces_.begin(), restoreSpaces_.end(), known) &&
+			std::none_of(otherRestoredSpaces_.begin(), otherRestoredSpaces_.end(), known) &&
+			std::find(spaceIDs_.begin(), spaceIDs_.end(), data.spaceID) == spaceIDs_.end())
 		{
-			restoreSpaces_.push_back(data);
-		}
-		else
-		{
-			entities_.push_back(data);
+			spaceIDs_.push_back(data.spaceID);
 		}
 	}
+	watchedTeleports_.erase(id);
+	start();
+}
 
-	std::vector<SPACE_ID>::const_iterator iter = std::find(spaceIDs_.begin(), spaceIDs_.end(), data.spaceID);
-	if(iter == spaceIDs_.end())
-	{
-		spaceIDs_.push_back(data.spaceID);
-	}
+void RestoreEntityHandler::watchTeleport(ENTITY_ID id, SPACE_ID space, uint64 epoch)
+{
+	watchedTeleports_.insert_or_assign(id, WatchedTeleport{space, epoch});
+	start();
+}
 
-	if(!inProcess_)
+void RestoreEntityHandler::start()
+{
+	if (!inProcess_)
 	{
 		inProcess_ = true;
+		tickReport_ = timestamp();
 		networkInterface_.dispatcher().addTask(this);
 	}
+}
 
-	tickReport_ = timestamp();
+void RestoreEntityHandler::failSpace(ENTITY_ID id, SPACE_ID space)
+{
+	RestoreData data;
+	data.id = id;
+	data.spaceID = space;
+	publishRestoredSpace(data, nullptr);
+	restoreSpaces_.push_back(data);
+	start();
+}
+
+void RestoreEntityHandler::publishRestoredSpace(RestoreData& data, Entity* entity)
+{
+	data.processed = true;
+	spaceIDs_.erase(std::remove(spaceIDs_.begin(), spaceIDs_.end(), data.spaceID), spaceIDs_.end());
+	const bool destroyed = !entity || entity->isDestroyed() || entity->spaceID() != data.spaceID ||
+		!entity->cellEntityCall();
+	const auto target = destroyed ? COMPONENT_ID(0) : entity->cellEntityCall()->componentID();
+	const auto type = destroyed ? ENTITY_SCRIPT_UID(0) : entity->pScriptModule()->getUType();
+	for (const auto& peer : Components::getSingleton().getComponents(BASEAPP_TYPE))
+	{
+		auto* channel = peer.pChannel;
+		if (!channel || channel->isDestroyed() || channel->condemn() != 0)
+			continue;
+		auto* bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
+		bundle->newMessage(BaseappInterface::onRestoreSpaceCellFromOtherBaseapp);
+		(*bundle) << g_componentID << target << data.spaceID << data.id << type << destroyed;
+		if (ServerConfig::getSingleton().getCellAppMgr().cellappmgr_space_partitioning_enabled)
+			(*bundle) << cellappID_;
+		channel->send(bundle);
+	}
 }
 
 //-------------------------------------------------------------------------------------
 bool RestoreEntityHandler::process()
 {
+	auto& base = Baseapp::getSingleton();
+	if (!watchedTeleports_.empty() && timestamp() >= nextTeleportWatchCheck_)
+	{
+		nextTeleportWatchCheck_ = timestamp() + stampsPerSecond();
+		for (auto it = watchedTeleports_.begin(); it != watchedTeleports_.end();)
+		{
+			const auto* entity = base.findEntity(it->first);
+			if (!entity || entity->teleportSourceEpoch(cellappID_, it->second.space) != it->second.epoch)
+				it = watchedTeleports_.erase(it);
+			else
+				++it;
+		}
+	}
+	// 只保留落点时不发起恢复，也不探测其他 CellApp。
+	if (entities_.empty() && std::all_of(restoreSpaces_.begin(), restoreSpaces_.end(),
+		[](const RestoreData& data) { return data.processed; }))
+	{
+		if (!watchedTeleports_.empty())
+			return true;
+		inProcess_ = false;
+		base.onRestoreEntitiesOver(this);
+		return false;
+	}
+
 	Components::COMPONENTS& cts = Components::getSingleton().getComponents(CELLAPP_TYPE);
 	Network::Channel* pChannel = NULL;
 
-	if(cts.size() > 0)
+	for (const auto& peer : cts)
 	{
-		Components::COMPONENTS::iterator ctiter = cts.begin();
-		if((*ctiter).pChannel == NULL)
+		if (peer.cid != cellappID_ && peer.pChannel &&
+			!peer.pChannel->isDestroyed() && peer.pChannel->condemn() == 0)
 		{
-			canRestore(false);
-			return true;
+			pChannel = peer.pChannel;
+			break;
 		}
-
-		pChannel = (*ctiter).pChannel;
 	}
 
 	if(pChannel == NULL)
@@ -160,98 +219,34 @@ bool RestoreEntityHandler::process()
 				entities_.size(), restoreSpaces_.size(), cellappID_));
 		}
 
-		int spaceCellCount = 0;
-
-		// 必须等待space恢复
-		std::vector<RestoreData>::iterator restoreSpacesIter = restoreSpaces_.begin();
-		for(; restoreSpacesIter != restoreSpaces_.end(); ++restoreSpacesIter)
+		bool waiting = false;
+		for (auto& data : restoreSpaces_)
 		{
-			Entity* pEntity = Baseapp::getSingleton().findEntity((*restoreSpacesIter).id);
-			
-			if(pEntity)
+			if (data.processed)
+				continue;
+			if (++count > g_kbeSrvConfig.getBaseApp().entityRestoreSize)
+				return true;
+			SmartPointer<Entity> entity(base.findEntity(data.id));
+			if (!entity || entity->isDestroyed())
+				publishRestoredSpace(data, nullptr);
+			else if (!data.creatingCell)
 			{
-				if(++count > (int)g_kbeSrvConfig.getBaseApp().entityRestoreSize)
-				{
-					return true;
-				}
-
-				if((*restoreSpacesIter).creatingCell == false)
-				{
-					(*restoreSpacesIter).creatingCell = true;
-					pEntity->restoreCell(NULL);
-				}
-				else
-				{
-					if(pEntity->cellEntityCall() == NULL)
-					{
-						return true;
-					}
-					else
-					{
-						spaceCellCount++;
-						if(!(*restoreSpacesIter).processed)
-						{
-							(*restoreSpacesIter).processed = true;
-							pEntity->onRestore();
-						}
-					}
-				}
+				data.creatingCell = true;
+				entity->restoreCell(nullptr);
+				waiting = true;
 			}
+			else if (entity->cellEntityCall())
+			{
+				entity->onRestore();
+				publishRestoredSpace(data, entity.get());
+			}
+			else if (entity->creatingCell())
+				waiting = true;
 			else
-			{
-				ERROR_MSG(fmt::format("RestoreEntityHandler::process({}): lose space({}).\n", cellappID_, (*restoreSpacesIter).id));
-			}
+				publishRestoredSpace(data, nullptr);
 		}
-		
-		if(spaceCellCount != (int)restoreSpaces_.size())
+		if (waiting)
 			return true;
-
-		// 通知其他baseapp， space恢复了cell
-		if(!broadcastOtherBaseapps_)
-		{
-			broadcastOtherBaseapps_ = true;
-
-			INFO_MSG(fmt::format("RestoreEntityHandler::process({}): begin broadcast-spaceGetCell to otherBaseapps...\n", cellappID_));
-
-			std::vector<RestoreData>::iterator restoreSpacesIter = restoreSpaces_.begin();
-			for(; restoreSpacesIter != restoreSpaces_.end(); ++restoreSpacesIter)
-			{
-				Entity* pEntity = Baseapp::getSingleton().findEntity((*restoreSpacesIter).id);
-				bool destroyed = (pEntity == NULL || pEntity->isDestroyed());
-				COMPONENT_ID baseappID = g_componentID;
-				COMPONENT_ID cellappID = 0;
-				SPACE_ID spaceID = (*restoreSpacesIter).spaceID;
-				ENTITY_ID spaceEntityID = (*restoreSpacesIter).id;
-				ENTITY_SCRIPT_UID utype = 0;
-
-				if(!destroyed)
-				{
-					utype = pEntity->pScriptModule()->getUType();
-					cellappID = pEntity->cellEntityCall()->componentID();
-				}
-
-				spaceIDs_.erase(std::remove(spaceIDs_.begin(), spaceIDs_.end(), spaceID), spaceIDs_.end());
-
-				Network::Channel* pChannel = NULL;
-				Components::COMPONENTS& cts = Components::getSingleton().getComponents(BASEAPP_TYPE);
-				Components::COMPONENTS::iterator comsiter = cts.begin();
-				for(; comsiter != cts.end(); ++comsiter)
-				{
-					pChannel = (*comsiter).pChannel;
-					
-					if(pChannel)
-					{
-						INFO_MSG(fmt::format("RestoreEntityHandler::process({4}): broadcast baseapp[{0}, {1}], spaceID[{2}], utype[{3}]...\n", 
-							(*comsiter).cid, pChannel->c_str(), spaceID, utype, cellappID_));
-
-						Network::Bundle* pBundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
-						(*pBundle).newMessage(BaseappInterface::onRestoreSpaceCellFromOtherBaseapp);
-						(*pBundle) << baseappID << cellappID << spaceID << spaceEntityID << utype << destroyed;
-						pChannel->send(pBundle);
-					}
-				}
-			}
-		}
 	}
 
 	if(spaceIDs_.size() > 0)
@@ -271,9 +266,10 @@ bool RestoreEntityHandler::process()
 	for(; iter != entities_.end(); )
 	{
 		RestoreData& data = (*iter);
-		Entity* pEntity = Baseapp::getSingleton().findEntity(data.id);
+		SmartPointer<Entity> held(base.findEntity(data.id));
+		auto* pEntity = held.get();
 
-		if(pEntity)
+		if(pEntity && !pEntity->isDestroyed())
 		{
 			if(++count > g_kbeSrvConfig.getBaseApp().entityRestoreSize)
 			{
@@ -333,39 +329,24 @@ bool RestoreEntityHandler::process()
 						WARNING_MSG(fmt::format("RestoreEntityHandler::process({}): not fount spaceCell, killed pEntity({})!", 
 							cellappID_, delID));
 
-						if(Baseapp::getSingleton().findEntity(delID) == NULL)
-							iter = entities_.erase(iter);
-
+						iter = entities_.erase(iter);
 						continue;
 					}
 				}
 
-				iter++;
+				if (data.creatingCell && !pEntity->creatingCell() && !pEntity->cellEntityCall())
+				{
+					iter = entities_.erase(iter);
+					pEntity->loseCell();
+				}
+				else
+					++iter;
 			}
 		}
 		else
 		{
 			iter = entities_.erase(iter);
 		}
-	}
-
-	if(entities_.size() == 0)
-	{
-		std::vector<RestoreData>::iterator restoreSpacesIter = otherRestoredSpaces_.begin();
-		for(; restoreSpacesIter != otherRestoredSpaces_.end(); ++restoreSpacesIter)
-		{
-			if((*restoreSpacesIter).cell)
-			{
-				Py_DECREF((*restoreSpacesIter).cell);
-				(*restoreSpacesIter).cell = NULL;
-			}
-		}
-		
-		otherRestoredSpaces_.clear();
-
-		inProcess_ = false;
-		Baseapp::getSingleton().onRestoreEntitiesOver(this);
-		return false;
 	}
 
 	return true;
@@ -375,10 +356,14 @@ bool RestoreEntityHandler::process()
 void RestoreEntityHandler::onRestoreSpaceCellFromOtherBaseapp(COMPONENT_ID baseappID, COMPONENT_ID cellappID,
 															 SPACE_ID spaceID, ENTITY_ID spaceEntityID, ENTITY_SCRIPT_UID utype, bool destroyed)
 {
-	std::vector<SPACE_ID>::size_type oldsize = spaceIDs_.size();
-	spaceIDs_.erase(std::remove(spaceIDs_.begin(), spaceIDs_.end(), spaceID), spaceIDs_.end());
-	if(oldsize == spaceIDs_.size())
+	const auto awaitingSpace = std::find(spaceIDs_.begin(), spaceIDs_.end(), spaceID) != spaceIDs_.end();
+	const auto watchingSpace = std::any_of(watchedTeleports_.begin(), watchedTeleports_.end(),
+		[&](const auto& item) { return item.second.space == spaceID; });
+	if ((!awaitingSpace && !watchingSpace) ||
+		std::any_of(otherRestoredSpaces_.begin(), otherRestoredSpaces_.end(),
+			[&](const RestoreData& item) { return item.spaceID == spaceID; }))
 		return;
+	spaceIDs_.erase(std::remove(spaceIDs_.begin(), spaceIDs_.end(), spaceID), spaceIDs_.end());
 
 	RestoreData data;
 	data.id = spaceEntityID;

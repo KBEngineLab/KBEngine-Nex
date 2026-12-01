@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 import math
 import time
 
@@ -838,6 +839,8 @@ def verify_rejected_layout_removal(cells, space):
 
 
 def verify_layout_removal(cells, result, base, origin_space, output):
+    from space_split_runtime import pause_console
+
     if not result.get("enabled"):
         return
     space_id = result["space"]
@@ -878,73 +881,38 @@ def verify_layout_removal(cells, result, base, origin_space, output):
             f"(0, 0, 0), (0, 0, 0)), KBEngine.entities[{eid}].isReal())[1]"
         )
 
-    # 目标安装后暂缓发出迁移结束消息，等控制器暂停 BaseApp；开始登记不会被这次暂停拦住。
-    installed = output / "space-layout-target-installed"
-    paused = output / "space-layout-base-paused"
-    release = output / "space-layout-base-release"
-    hook = f"""
-import pathlib, time
-from SpawnPoint import SpawnPoint
-_layout_previous = SpawnPoint.__dict__.get('onTeleportSuccess')
-_layout_installed = pathlib.Path({str(installed)!r})
-_layout_paused = pathlib.Path({str(paused)!r})
-def _layout_on_teleport(self, nearby):
-    if self.id == {first}:
-        _layout_installed.touch()
-        deadline = time.monotonic() + 12
-        while not _layout_paused.exists() and time.monotonic() < deadline:
-            time.sleep(0.02)
-    if _layout_previous:
-        _layout_previous(self, nearby)
-SpawnPoint.onTeleportSuccess = _layout_on_teleport
-"""
-    destination.evaluate(f"exec({hook!r})")
-    hold = (
-        "import pathlib, time\n"
-        f"pathlib.Path({str(paused)!r}).touch()\n"
-        f"_layout_release = pathlib.Path({str(release)!r})\n"
-        "_layout_deadline = time.monotonic() + 20\n"
-        "while not _layout_release.exists() and time.monotonic() < _layout_deadline:\n"
-        "    time.sleep(0.02)\n"
-        "_layout_released = _layout_release.exists()\n"
-    )
-    try:
+    # 先让 Base 批准发送，再让目标暂存快照；暂停期间目标不能成为 Real。
+    with ExitStack() as target_hold:
+        target_hold.enter_context(pause_console(destination, output, "space-layout-target"))
         teleport(first)
-        wait_for("目标已安装第一轮快照", installed.exists, bool, timeout=8)
-        with ThreadPoolExecutor(max_workers=1) as executor:
-            held = executor.submit(base.evaluate, f"(exec({hold!r}), _layout_released)[1]", 25)
-            try:
-                wait_for("BaseApp 暂停处理迁移确认", paused.exists, bool, timeout=5)
-                require(entity_is_real(destination, first, space_id), "目标没有已安装的迁移实体")
-                error = captured_error(
-                    destination, f"(KBEngine.entities[{result['owner_entity']}].destroySpace(), "
-                    f"KBEngine.addSpaceGeometryMapping({space_id}, None, {mapping!r}, True))"
-                )
-                require(error and error[0] == "RuntimeError", "删除请求后仍接受新的导航更新")
-                wait_for("已收到 REMOVE 但未销毁",
-                         lambda: destination.evaluate(f"KBEngine.getSpaceLayout({space_id})"),
-                         lambda value: value and value["state"] == "releasing", timeout=5)
-                require(not destination.evaluate(f"KBEngine.getSpaceLayout({space_id})['acceptsEntities']"),
-                        "等待迁移完成时未公布 Space 已停止接收实体")
-                error = captured_error(
-                    destination, f"KBEngine.createEntity('SpawnPoint', {space_id}, "
-                    "(0.0, 0.0, 0.0), (0.0, 0.0, 0.0), {'spawnEntityNO': 40001003})"
-                )
-                require(error and error[0] == "RuntimeError", "等待迁移完成时仍允许脚本创建 Real")
-                require(not teleport(second), "第二次传送未发往远端")
-                wait_for("删除中的 Space 拒绝新迁入并恢复源实体",
-                         lambda: entity_is_real(origin, second, origin_space["space"]), bool, timeout=5)
-                require(entity_is_real(destination, first, space_id),
-                        "迁移尚未提交时目标实体已被运行期删除")
-            finally:
-                release.touch()
-            require(held.result(), "BaseApp 在测试放行前已结束等待")
-    finally:
-        paused.touch(exist_ok=True)
-        destination.evaluate(
-            "(delattr(SpawnPoint, 'onTeleportSuccess') if _layout_previous is None else "
-            "setattr(SpawnPoint, 'onTeleportSuccess', _layout_previous))"
-        )
+        wait_for("源已发出第一轮快照",
+                 lambda: origin.evaluate(
+                     f"bool(KBEngine.entities.get({first}) and not KBEngine.entities[{first}].isReal())"
+                 ), bool, timeout=8)
+        with pause_console(base, output, "space-layout-base"):
+            target_hold.close()
+            require(not entity_is_real(destination, first, space_id), "Base 提交前目标已成为 Real")
+            error = captured_error(
+                destination, f"(KBEngine.entities[{result['owner_entity']}].destroySpace(), "
+                f"KBEngine.addSpaceGeometryMapping({space_id}, None, {mapping!r}, True))"
+            )
+            require(error and error[0] == "RuntimeError", "删除请求后仍接受新的导航更新")
+            wait_for("已收到 REMOVE 但未销毁",
+                     lambda: destination.evaluate(f"KBEngine.getSpaceLayout({space_id})"),
+                     lambda value: value and value["state"] == "releasing", timeout=5)
+            require(not destination.evaluate(f"KBEngine.getSpaceLayout({space_id})['acceptsEntities']"),
+                    "等待迁移完成时未公布 Space 已停止接收实体")
+            error = captured_error(
+                destination, f"KBEngine.createEntity('SpawnPoint', {space_id}, "
+                "(0.0, 0.0, 0.0), (0.0, 0.0, 0.0), {'spawnEntityNO': 40001003})"
+            )
+            require(error and error[0] == "RuntimeError", "等待迁移完成时仍允许脚本创建 Real")
+            require(not teleport(second), "第二次传送未发往远端")
+            wait_for("删除中的 Space 拒绝新迁入并恢复源实体",
+                     lambda: entity_is_real(origin, second, origin_space["space"]), bool, timeout=5)
+            require(not entity_is_real(destination, first, space_id), "Space 删除过程中目标提前成为 Real")
+            require(destination.evaluate(f"KBEngine.getSpaceLayout({space_id}) is not None"),
+                    "已暂存迁移尚未提交，目标 Space 已被删除")
 
     wait_for(
         "整个逻辑 Space 删除",

@@ -669,6 +669,8 @@ Entity* Space::findEntity(ENTITY_ID entityID)
 //-------------------------------------------------------------------------------------
 bool Space::hasPendingMigrationEntities(bool includeSources) const
 {
+	if (stagedTeleports_)
+		return true;
 	for (SPACE_ENTITIES::const_iterator iter = entities_.begin(); iter != entities_.end(); ++iter)
 	{
 		const Entity* entity = (*iter).get();

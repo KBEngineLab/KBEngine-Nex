@@ -385,6 +385,35 @@ protected:
 		bool restored = false;
 	};
 	std::map<ENTITY_ID, std::unique_ptr<OutgoingTeleport>> outgoingTeleports_;
+	struct StagedCellTransfer
+	{
+		MemoryStream::SmartPoolObjectPtr snapshot;
+		MemoryStream::SmartPoolObjectPtr backup;
+		CellRecovery::BackupDigest digest{};
+	};
+	void stageCellTransfer(Space& space, const MemoryStream& stream, size_t offset, size_t backupLength,
+		StagedCellTransfer& transfer);
+	void releaseStagedCellTransfer(SPACE_ID space, const StagedCellTransfer& transfer);
+	size_t stagedCellTransferBytes_ = 0;
+	struct IncomingTeleport
+	{
+		COMPONENT_ID base = 0;
+		COMPONENT_ID source = 0;
+		uint64 epoch = 0;
+		uint64 sourceProcess = 0;
+		SPACE_ID origin = 0;
+		SPACE_ID space = 0;
+		ENTITY_ID nearby = 0;
+		ENTITY_SCRIPT_UID type = 0;
+		Position3D pos;
+		Direction3D dir;
+		StagedCellTransfer transfer;
+	};
+	void stageIncomingTeleport(Network::Channel& source, MemoryStream& stream, ENTITY_ID id,
+		IncomingTeleport&& incoming);
+	bool activateIncomingTeleport(ENTITY_ID id, IncomingTeleport& incoming, Network::Channel& base);
+	std::map<ENTITY_ID, IncomingTeleport> incomingTeleports_;
+	IncomingTeleport takeIncomingTeleport(std::map<ENTITY_ID, IncomingTeleport>::iterator entry);
 	struct LocalTeleport
 	{
 		COMPONENT_ID base = 0;
@@ -429,6 +458,10 @@ protected:
 	{
 		CellHandoff::Route route;
 		COMPONENT_ID base;
+		Position3D pos;
+		Direction3D dir;
+		StagedCellTransfer transfer;
+		std::unique_ptr<CellHandoff::CopyReservation> copies;
 	};
 	std::map<ENTITY_ID, AdmittedCellHandoff> admittedCellHandoffs_;
 	std::map<ENTITY_ID, IncomingPeerCellHandoff> incomingPeerCellHandoffs_;

@@ -39,6 +39,16 @@ void Baseapp::onCellProcessExit(Network::Channel* channel, COMPONENT_ID cid, uin
 	}
 	// 保留到本轮传送登记和下一次重试都能看到退出确认。
 	recentCellProcessExits_[{cid, process}] = now + 30 * stampsPerSecond();
+	INFO_MSG(fmt::format("Baseapp::cellRecovery: process exit confirmed, cellapp={}, process={}.\n", cid, process));
+	const auto handoffs = cellHandoffsByPeer_.find(cid);
+	if (handoffs != cellHandoffsByPeer_.end())
+	{
+		for (const auto id : handoffs->second)
+		{
+			if (auto* entity = findEntity(id))
+				entity->confirmTeleportPeerExit(cid, process);
+		}
+	}
 	for (auto& [key, staging] : cellRecoveryStaging_)
 	{
 		const auto target = staging.targets.find(cid);
@@ -66,7 +76,8 @@ void Baseapp::deferCellLoss(Network::Channel& channel)
 	if (!cid)
 		return;
 
-	if (std::any_of(cellRecoveryStaging_.begin(), cellRecoveryStaging_.end(),
+	if (cellHandoffsByPeer_.count(cid) ||
+		std::any_of(cellRecoveryStaging_.begin(), cellRecoveryStaging_.end(),
 			[cid](const auto& entry) { return entry.second.committed && entry.second.hasTarget(cid); }) ||
 		std::any_of(recoveryActivations_.begin(), recoveryActivations_.end(),
 			[cid](const auto& entry) { return entry.second.target == cid; }))
@@ -95,6 +106,8 @@ void Baseapp::deferCellLoss(Network::Channel& channel)
 		{
 			auto& group = loss.pending[entity->spaceID()];
 			group.routed.push_back(entity->id());
+			if (const auto epoch = entity->teleportSourceEpoch(cid, entity->spaceID()))
+				legacyRestoreHandler(cid).watchTeleport(entity->id(), entity->spaceID(), epoch);
 			// 换图回执可能仍在等待确认，但旧 Space 的恢复记录不能代表新 Space 已分区。
 			const auto activation = recoveryActivations_.find(entity->id());
 			group.managed = group.managed || (activation != recoveryActivations_.end() &&
@@ -302,8 +315,13 @@ void Baseapp::onCellRecoveryScope(Network::Channel* channel, MemoryStream& strea
 		}
 		else if (scope == Scope::LEGACY && !candidates.managed && candidates.handoffs.empty())
 		{
+			INFO_MSG(fmt::format("Baseapp::cellRecovery: legacy Space, space={}, cellapp={}.\n", space, reply.lost));
 			for (const auto id : candidates.routed)
+			{
+				if (auto* entity = findEntity(id))
+					entity->onLegacyTeleportSourceScope(reply.lost, space);
 				loss.legacy.emplace_back(space, id);
+			}
 		}
 		loss.pending.erase(group);
 	}
@@ -385,10 +403,13 @@ void Baseapp::processConfirmedCellLosses()
 			if (recoverPartitionReal(*entity, loss))
 				++batch.lostReals;
 		}
-		else if (!awaitTeleport && entity && !entity->isDestroyed() && !entity->hasPendingCellTransfer() &&
-			entity->spaceID() == batch.space && entity->cellEntityCall() &&
-			entity->cellEntityCall()->componentID() == batch.lost)
-			entity->loseCell();
+		else if (!awaitTeleport && entity && !entity->isDestroyed())
+		{
+			entity->onCellTransferSpaceRemoved(batch.lost, batch.space);
+			if (!entity->hasPendingCellTransfer() && entity->spaceID() == batch.space && entity->cellEntityCall() &&
+				entity->cellEntityCall()->componentID() == batch.lost)
+				entity->loseCell();
+		}
 		ids.pop_back();
 		if (batch.handoffs.empty() && batch.routed.empty())
 		{
@@ -902,7 +923,8 @@ void Baseapp::reconnectRecoveryPeer()
 		const auto needsPeer = [this](const auto& entry) { return entry.second.target == recoveryPeer_; };
 		const auto needsStagingPeer = [this](const auto& entry) { return entry.second.hasTarget(recoveryPeer_); };
 		if (components.findComponentChannel(CELLAPP_TYPE, recoveryPeer_) ||
-			(!std::any_of(cellRecoveryStaging_.begin(), cellRecoveryStaging_.end(), needsStagingPeer) &&
+			(!cellHandoffsByPeer_.count(recoveryPeer_) &&
+			 !std::any_of(cellRecoveryStaging_.begin(), cellRecoveryStaging_.end(), needsStagingPeer) &&
 			 !std::any_of(recoveryActivations_.begin(), recoveryActivations_.end(), needsPeer)))
 		{
 			forgetRecoveryPeer(recoveryPeer_);
@@ -1003,7 +1025,7 @@ void Baseapp::restoreLegacyCellEntities(COMPONENT_ID cid, const std::vector<ENTI
 	RestoreEntityHandler* handler = nullptr;
 	for (const auto id : ids)
 	{
-		auto* entity = findEntity(id);
+		SmartPointer<Entity> entity(findEntity(id));
 		if (!entity || !entity->cellEntityCall() || entity->cellEntityCall()->componentID() != cid ||
 			(excludeTransfers && entity->hasPendingCellTransfer()))
 			continue;
@@ -1011,14 +1033,44 @@ void Baseapp::restoreLegacyCellEntities(COMPONENT_ID cid, const std::vector<ENTI
 		auto* cell = entity->cellEntityCall();
 		S_RELEASE(cell);
 		entity->cellEntityCall(nullptr);
+		entity->onCellAppDeath(ServerConfig::getSingleton().getCellAppMgr().cellappmgr_space_partitioning_enabled);
 		entity->installCellDataAttr(entity->getCellData());
-		entity->onCellAppDeath();
+		if (entity->isDestroyed())
+			continue;
 		if (!handler)
-		{
-			handler = new RestoreEntityHandler(cid, networkInterface());
-			pRestoreEntityHandlers_.emplace_back(handler);
-		}
+			handler = &legacyRestoreHandler(cid);
 		handler->pushEntity(id);
 	}
+}
+
+RestoreEntityHandler& Baseapp::legacyRestoreHandler(COMPONENT_ID cid)
+{
+	for (const auto& handler : pRestoreEntityHandlers_)
+	{
+		if (handler->cellappID() == cid)
+			return *handler;
+	}
+	auto* handler = new RestoreEntityHandler(cid, networkInterface());
+	pRestoreEntityHandlers_.emplace_back(handler);
+	return *handler;
+}
+
+void Baseapp::recoverLegacyTeleportSource(Entity& entity, const CellRecovery::LostReal& loss)
+{
+	SmartPointer<Entity> held(&entity);
+	const auto id = entity.id();
+	const bool createdSpace = entity.isCreatedSpace();
+	if (entity.prepareLegacyTeleportRecovery(loss))
+	{
+		legacyRestoreHandler(loss.cellapp).pushEntity(id);
+		return;
+	}
+	WARNING_MSG(fmt::format("Baseapp::cellRecovery: no usable teleport source backup, entity={}, "
+		"cellapp={}, space={}.\n", id, loss.cellapp, loss.space));
+	if (!entity.isDestroyed() && entity.spaceID() == loss.space && entity.cellEntityCall() &&
+		entity.cellEntityCall()->componentID() == loss.cellapp && !entity.hasPendingCellTransfer())
+		entity.loseCell();
+	if (createdSpace)
+		legacyRestoreHandler(loss.cellapp).failSpace(id, loss.space);
 }
 }

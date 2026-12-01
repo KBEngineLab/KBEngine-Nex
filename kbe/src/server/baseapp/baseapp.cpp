@@ -94,7 +94,7 @@ bool validateDBIDCallbackHeader(const MemoryStream& stream, bool hasSourceCompon
 			reader.read(entityID) && entityID > 0));
 }
 
-bool validateRestoreSpaceCallbackHeader(const MemoryStream& stream)
+bool validateRestoreSpaceCallbackHeader(const MemoryStream& stream, bool partitioning)
 {
 	BoundedStreamReader reader(stream);
 	COMPONENT_ID baseappID = 0;
@@ -103,11 +103,13 @@ bool validateRestoreSpaceCallbackHeader(const MemoryStream& stream)
 	ENTITY_ID spaceEntityID = 0;
 	ENTITY_SCRIPT_UID scriptType = 0;
 	bool destroyed = false;
+	COMPONENT_ID lostCellapp = 0;
 	return reader.read(baseappID) && baseappID > 0 &&
-		reader.read(cellappID) && cellappID > 0 &&
+		reader.read(cellappID) &&
 		reader.read(spaceID) && spaceID > 0 &&
 		reader.read(spaceEntityID) && spaceEntityID > 0 &&
-		reader.read(scriptType) && reader.read(destroyed);
+		reader.read(scriptType) && reader.read(destroyed) && (destroyed || cellappID > 0) &&
+		(!partitioning || (reader.read(lostCellapp) && lostCellapp > 0)) && reader.empty();
 }
 
 bool validateEntityCallbackHeader(const MemoryStream& stream)
@@ -828,11 +830,14 @@ void Baseapp::handleGameTick()
 		nextCellHandoffRetry_ = timestamp() + stampsPerSecond();
 		for (auto it = cellHandoffs_.begin(); it != cellHandoffs_.end();)
 		{
-			auto* entity = findEntity(*it);
+			auto* entity = findEntity(it->first);
 			if (entity && entity->retryCellHandoff())
 				++it;
 			else
+			{
+				untrackCellHandoffPeers(it->first, it->second);
 				it = cellHandoffs_.erase(it);
+			}
 		}
 	}
 
@@ -849,6 +854,34 @@ void Baseapp::handleGameTick()
 
 	handleBackup();
 	handleArchive();
+}
+
+void Baseapp::trackCellHandoff(ENTITY_ID id, COMPONENT_ID source, COMPONENT_ID target)
+{
+	const CellHandoffPeers peers{source, target};
+	const auto [entry, added] = cellHandoffs_.try_emplace(id, peers);
+	if (!added)
+	{
+		if (entry->second == peers)
+			return;
+		untrackCellHandoffPeers(id, entry->second);
+		entry->second = peers;
+	}
+	cellHandoffsByPeer_[source].insert(id);
+	cellHandoffsByPeer_[target].insert(id);
+}
+
+void Baseapp::untrackCellHandoffPeers(ENTITY_ID id, const CellHandoffPeers& peers)
+{
+	for (const auto cid : {peers.first, peers.second})
+	{
+		const auto peer = cellHandoffsByPeer_.find(cid);
+		if (peer == cellHandoffsByPeer_.end())
+			continue;
+		peer->second.erase(id);
+		if (peer->second.empty())
+			cellHandoffsByPeer_.erase(peer);
+	}
 }
 
 //-------------------------------------------------------------------------------------
@@ -1013,36 +1046,34 @@ void Baseapp::notifyCellAppDeath(const Network::Address& addr)
 //-------------------------------------------------------------------------------------
 void Baseapp::onRequestRestoreCB(Network::Channel* pChannel, KBEngine::MemoryStream& s)
 {
-	if(pChannel == NULL || pChannel->isExternal())
+	if(pChannel == NULL || pChannel->isExternal() || pChannel->isDestroyed() || pChannel->condemn() != 0)
 		return;
-	if (s.length() < sizeof(COMPONENT_ID) * 2 + sizeof(bool))
+	BoundedStreamReader reader(s);
+	COMPONENT_ID responder = 0, lost = 0;
+	uint8 canRestore = 0;
+	const bool parsed = reader.read(responder) && responder && reader.read(lost) && lost &&
+		reader.read(canRestore) && canRestore <= 1 && reader.empty();
+	s.done();
+	if (!parsed)
 	{
-		WARNING_MSG("Baseapp::onRequestRestoreCB: rejected incomplete fixed header.\n");
-		s.done();
+		WARNING_MSG("Baseapp::onRequestRestoreCB: rejected malformed reply.\n");
 		return;
 	}
-	
-	COMPONENT_ID cid, source_cid;
-	bool canRestore = true;
-
-	s >> cid >> source_cid >> canRestore;
-	Components::ComponentInfos* sourceInfos = Components::getSingleton().findComponent(pChannel);
-	if (sourceInfos == NULL || sourceInfos->componentType != CELLAPP_TYPE ||
-		sourceInfos->cid != source_cid || cid == 0)
+	auto& components = Components::getSingleton();
+	if (components.findComponentChannel(CELLAPP_TYPE, responder) != pChannel)
 	{
-		WARNING_MSG(fmt::format("Baseapp::onRequestRestoreCB: rejected unbound CellApp source, cid={}, source_cid={}.\n",
-			cid, source_cid));
-		s.done();
+		WARNING_MSG(fmt::format("Baseapp::onRequestRestoreCB: rejected unbound CellApp, responder={}, lost={}.\n",
+			responder, lost));
 		return;
 	}
 
 	DEBUG_MSG(fmt::format("Baseapp::onRequestRestoreCB: cid={}, source_cid={}, canRestore={}, channel={}.\n", 
-		cid, source_cid, canRestore, pChannel->c_str()));
+		responder, lost, canRestore != 0, pChannel->c_str()));
 
 	std::vector< KBEShared_ptr< RestoreEntityHandler > >::iterator resiter = pRestoreEntityHandlers_.begin();
 	for(; resiter != pRestoreEntityHandlers_.end(); ++resiter)
 	{
-		if((*resiter)->cellappID() == source_cid)
+		if((*resiter)->cellappID() == lost)
 		{
 			(*resiter)->canRestore(canRestore);
 			break;
@@ -1069,7 +1100,8 @@ void Baseapp::onRestoreSpaceCellFromOtherBaseapp(Network::Channel* pChannel, KBE
 {
 	if(pChannel->isExternal())
 		return;
-	if (!validateRestoreSpaceCallbackHeader(s))
+	const bool partitioning = g_serverConfig.getCellAppMgr().cellappmgr_space_partitioning_enabled;
+	if (!validateRestoreSpaceCallbackHeader(s, partitioning))
 	{
 		WARNING_MSG("Baseapp::onRestoreSpaceCellFromOtherBaseapp: rejected malformed fixed header.\n");
 		s.done();
@@ -1081,8 +1113,11 @@ void Baseapp::onRestoreSpaceCellFromOtherBaseapp(Network::Channel* pChannel, KBE
 	ENTITY_ID spaceEntityID = 0;
 	bool destroyed = false;
 	ENTITY_SCRIPT_UID utype = 0;
+	COMPONENT_ID lostCellappID = 0;
 
 	s >> baseappID >> cellappID >> spaceID >> spaceEntityID >> utype >> destroyed;
+	if (partitioning)
+		s >> lostCellappID;
 	Components::ComponentInfos* sourceInfos = Components::getSingleton().findComponent(pChannel);
 	if (sourceInfos == NULL || sourceInfos->componentType != BASEAPP_TYPE ||
 		sourceInfos->cid != baseappID)
@@ -1097,10 +1132,25 @@ void Baseapp::onRestoreSpaceCellFromOtherBaseapp(Network::Channel* pChannel, KBE
 		"restoreEntityHandlers({4})\n",
 		baseappID, spaceID, spaceEntityID, destroyed, pRestoreEntityHandlers_.size(), cellappID));
 
+	if (partitioning)
+	{
+		// 远端可能比本地更早看到源断链。只为匹配此 Space 的预约保留落点。
+		const auto pending = cellHandoffsByPeer_.find(lostCellappID);
+		if (pending != cellHandoffsByPeer_.end())
+		{
+			for (const auto id : pending->second)
+			{
+				const auto* entity = findEntity(id);
+				if (const auto epoch = entity ? entity->teleportSourceEpoch(lostCellappID, spaceID) : 0)
+					legacyRestoreHandler(lostCellappID).watchTeleport(id, spaceID, epoch);
+			}
+		}
+	}
 	std::vector< KBEShared_ptr< RestoreEntityHandler > >::iterator resiter = pRestoreEntityHandlers_.begin();
 	for(; resiter != pRestoreEntityHandlers_.end(); ++resiter)
 	{
-		(*resiter)->onRestoreSpaceCellFromOtherBaseapp(baseappID, cellappID, spaceID, spaceEntityID, utype, destroyed);
+		if (!partitioning || (*resiter)->cellappID() == lostCellappID)
+			(*resiter)->onRestoreSpaceCellFromOtherBaseapp(baseappID, cellappID, spaceID, spaceEntityID, utype, destroyed);
 	}
 }
 
@@ -2957,6 +3007,8 @@ void Baseapp::restoreSpaceInCell(Entity* pEntity)
 	EntityCall* clientEntityCall = pEntity->clientEntityCall();
 	bool hasClient = (clientEntityCall != NULL);
 	(*pBundle) << hasClient;
+	if (g_serverConfig.getCellAppMgr().cellappmgr_space_partitioning_enabled)
+		(*pBundle) << pEntity->recoveryRoutingEpoch();
 
 	MemoryStream* s = MemoryStream::createPoolObject(OBJECTPOOL_POINT);
 
@@ -3543,6 +3595,8 @@ void Baseapp::createCellEntity(EntityCallAbstract* createToCellEntityCall, Entit
 	(*pBundle) << componentID_;
 	(*pBundle) << hasClient;
 	(*pBundle) << pEntity->inRestore();
+	if (pEntity->inRestore() && g_serverConfig.getCellAppMgr().cellappmgr_space_partitioning_enabled)
+		(*pBundle) << pEntity->recoveryRoutingEpoch();
 
 	MemoryStream* s = MemoryStream::createPoolObject(OBJECTPOOL_POINT);
 
@@ -3605,6 +3659,8 @@ void Baseapp::forwardCreateCellEntityToOtherBaseapp(EntityCallAbstract* createTo
 	(*pBundle) << componentID_;
 	(*pBundle) << (pEntity->clientEntityCall() != NULL);
 	(*pBundle) << pEntity->inRestore();
+	if (pEntity->inRestore() && g_serverConfig.getCellAppMgr().cellappmgr_space_partitioning_enabled)
+		(*pBundle) << pEntity->recoveryRoutingEpoch();
 
 	MemoryStream* pCellData = MemoryStream::createPoolObject(OBJECTPOOL_POINT);
 	try

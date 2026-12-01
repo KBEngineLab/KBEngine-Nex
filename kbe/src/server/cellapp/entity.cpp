@@ -299,7 +299,6 @@ void Entity::onCoordinateNodesDestroy(EntityCoordinateNode* pEntityCoordinateNod
 void Entity::onDestroy(bool callScript)
 {
 	Cellapp::getSingleton().forgetLocalTeleport(id());
-	targetTeleportBackup_ = {};
 	activatingRecovery_ = false;
 	deferredRecoveryTeleport_.reset();
 	handoffCopies_.reset();
@@ -4427,7 +4426,7 @@ void Entity::teleportRefEntityCall(EntityCall* nearbyMBRef, Position3D& pos, Dir
 
 //-------------------------------------------------------------------------------------
 bool Entity::dispatchTeleport(ENTITY_ID targetEntity, COMPONENT_ID target, const Position3D& pos,
-	const Direction3D& dir, uint64 epoch)
+	const Direction3D& dir, uint64 epoch, uint64 targetProcess)
 {
 	auto* channel = Components::getSingleton().findComponentChannel(CELLAPP_TYPE, target);
 	if (!channel || channel->isDestroyed() || channel->condemn() != 0)
@@ -4445,6 +4444,7 @@ bool Entity::dispatchTeleport(ENTITY_ID targetEntity, COMPONENT_ID target, const
 	// 即使目标未创建实体，也能按 BaseApp 和本轮编号返回失败。
 	(*pBundle) << (baseEntityCall() != NULL ? baseEntityCall()->componentID() : COMPONENT_ID(0));
 	(*pBundle) << g_componentID;
+	const bool staged = baseEntityCall() && Cellapp::getSingleton().spacePartitioningEnabled();
 
 	MemoryStream* s = MemoryStream::createPoolObject(OBJECTPOOL_POINT);
 	EntityPtr held(this);
@@ -4452,7 +4452,31 @@ bool Entity::dispatchTeleport(ENTITY_ID targetEntity, COMPONENT_ID target, const
 
 	try
 	{
-		changeToGhost(target, *s, epoch);
+		size_t snapshotLimit = MemoryStream::MAX_SIZE;
+		if (staged)
+		{
+			// 目标尚未入场。用指定的目标坐标生成恢复备份，不在目标阶段启动脚本或定时器。
+			auto backup = MemoryStream::createSmartPoolObj(OBJECTPOOL_POINT);
+			addTeleportBackupToStream(*backup->get(), pos, dir);
+			const auto length = backup->get()->length();
+			if (!targetProcess || !length || length > CellRecovery::MAX_STAGED_BACKUP_BYTES)
+			{
+				MemoryStream::reclaimPoolObject(s);
+				Network::Bundle::reclaimPoolObject(pBundle);
+				Entity::bufferCallback(false);
+				return false;
+			}
+			CellRecovery::BackupDigest digest{};
+			KBE_SHA1 sha;
+			sha.Input(backup->get()->data(), length);
+			sha.Result(digest.data());
+			(*pBundle) << CellRecovery::recoveryProcessID() << targetProcess << static_cast<uint32>(length);
+			CellRecovery::writeBackupDigest(*pBundle, digest);
+			pBundle->append(*backup->get());
+			// 接收端按完整消息组包，给显式传送头和恢复备份留出空间。
+			snapshotLimit = CellRecovery::MAX_STAGED_BACKUP_BYTES - length;
+		}
+		changeToGhost(target, *s, epoch, false, snapshotLimit);
 	}
 	catch (MemoryStreamWriteOverflow & err)
 	{
@@ -5121,7 +5145,8 @@ void Entity::onUpdateGhostVolatileData(KBEngine::MemoryStream& s)
 }
 
 //-------------------------------------------------------------------------------------
-void Entity::changeToGhost(COMPONENT_ID realCell, KBEngine::MemoryStream& s, uint64 epoch, bool handoff)
+void Entity::changeToGhost(COMPONENT_ID realCell, KBEngine::MemoryStream& s, uint64 epoch, bool handoff,
+	size_t snapshotLimit)
 {
 	// 一个entity要转变为ghost
 	// 首先需要设置自身的realCell
@@ -5136,6 +5161,8 @@ void Entity::changeToGhost(COMPONENT_ID realCell, KBEngine::MemoryStream& s, uin
 		(latestEpoch == std::numeric_limits<uint64>::max() ? 1 : latestEpoch + 1);
 	// 快照完整后再停止源实体；写入失败不能改变路由或取消控制器。
 	addToStream(s, nextEpoch, handoff);
+	if (s.wpos() >= snapshotLimit)
+		throw MemoryStreamWriteOverflow(0, s.wpos(), snapshotLimit);
 
 	handoffSource_ = handoff;
 	if (handoff)

@@ -82,7 +82,8 @@ public:
 	*/
 	virtual void handleTimeout(TimerHandle handle, void * arg);
 	virtual void handleGameTick();
-	void trackCellHandoff(ENTITY_ID id) { cellHandoffs_.insert(id); }
+	void trackCellHandoff(ENTITY_ID id, COMPONENT_ID source, COMPONENT_ID target);
+	void recoverLegacyTeleportSource(Entity& entity, const CellRecovery::LostReal& loss);
 	bool recoverPartitionReal(Entity& entity, const CellRecovery::LostReal& loss);
 	void handleCheckStatusTick();
 	void evaluateClientVolatileBackpressure(Proxy* pProxy, Network::Channel* pClientChannel);
@@ -564,7 +565,10 @@ public:
 	static PyObject* __py_getFlags(PyObject* self, PyObject* args);
 	
 protected:
-	std::set<ENTITY_ID> cellHandoffs_;
+	using CellHandoffPeers = std::pair<COMPONENT_ID, COMPONENT_ID>;
+	std::map<ENTITY_ID, CellHandoffPeers> cellHandoffs_;
+	std::map<COMPONENT_ID, std::set<ENTITY_ID>> cellHandoffsByPeer_;
+	void untrackCellHandoffPeers(ENTITY_ID id, const CellHandoffPeers& peers);
 	uint64 nextCellHandoffRetry_ = 0;
 	TimerHandle												loopCheckTimerHandle_;
 
@@ -715,6 +719,7 @@ protected:
 	void deferCellLoss(Network::Channel& channel);
 	void notifyCellAppDeath(const Network::Address& address);
 	void restoreLegacyCellEntities(COMPONENT_ID cid, const std::vector<ENTITY_ID>& ids, bool excludeTransfers);
+	RestoreEntityHandler& legacyRestoreHandler(COMPONENT_ID cid);
 
 	TimerHandle												pResmgrTimerHandle_;
 

@@ -247,10 +247,8 @@ public:
 	/** 网络接口
 		entity请求迁移到另一个cellapp上的过程开始和结束。
 	*/
-	void onMigrationCellappStart(Network::Channel* pChannel, COMPONENT_ID sourceCellAppID,
-		COMPONENT_ID targetCellAppID, uint64 epoch, uint8 refreshWitness);
-	void onMigrationCellappEnd(Network::Channel* pChannel, COMPONENT_ID sourceCellAppID,
-		COMPONENT_ID targetCellAppID, uint64 epoch, SPACE_ID spaceID);
+	void onMigrationCellappStart(Network::Channel* pChannel, MemoryStream& stream);
+	void onMigrationCellappEnd(Network::Channel* pChannel, MemoryStream& stream);
 	void onMigrationCellappPrepared(Network::Channel* channel, MemoryStream& stream);
 	void onCellHandoff(Network::Channel* channel, MemoryStream& stream);
 	bool retryCellHandoff();
@@ -276,7 +274,11 @@ public:
 	/**
 		cellapp宕了
 	*/
-	void onCellAppDeath();
+	void onCellAppDeath(bool preserveRoutingEpoch = false);
+	uint64 teleportSourceEpoch(COMPONENT_ID cid, SPACE_ID space) const;
+	void confirmTeleportPeerExit(COMPONENT_ID cid, uint64 process);
+	void onLegacyTeleportSourceScope(COMPONENT_ID cid, SPACE_ID space);
+	bool prepareLegacyTeleportRecovery(const CellRecovery::LostReal& loss);
 	bool hasPendingCellTransfer() const
 	{
 		return cellHandoffAction_ != CellHandoff::NONE || migrationEpoch_ != 0;
@@ -289,6 +291,7 @@ public:
 	bool deferCellHandoffClientMessage(Network::Channel* sender, Network::Channel* client,
 		const MemoryStream& stream);
 	void onPartitionCellExit(const CellRecovery::LostReal& loss);
+	void onCellTransferSpaceRemoved(COMPONENT_ID cid, SPACE_ID space);
 	bool markPartitionRealLost(const CellRecovery::LostReal& loss);
 	bool isLostPartitionReal(const CellRecovery::LostReal& expected) const;
 	void loseCell();
@@ -379,17 +382,35 @@ protected:
 	COMPONENT_ID							migrationCommitTargetCellAppID_;
 	uint64									migrationEpoch_ = 0;
 	uint64									completedMigrationEpoch_ = 0;
+	struct CompletedTeleport
+	{
+		COMPONENT_ID source;
+		COMPONENT_ID target;
+		uint64 sourceProcess;
+		uint64 targetProcess;
+	};
+	std::unique_ptr<CompletedTeleport>		completedTeleport_;
 	COMPONENT_ID							migrationAttemptSource_ = 0;
 	COMPONENT_ID							migrationAttemptTarget_ = 0;
 	SPACE_ID								migrationSpace_ = 0;
 	uint64									migrationTargetSession_ = 0;
 	uint64									migrationTargetProcess_ = 0;
+	uint64									migrationSourceProcess_ = 0;
 	uint64									migrationWarningAt_ = 0;
 	std::unique_ptr<CellRecovery::LostReal>	migrationSourceLoss_;
+	TeleportStatus::SourceExit				migrationSourceExit_;
+	bool									migrationTargetExited_ = false;
+	bool									migrationTargetLegacy_ = false;
+	bool									migrationTargetSpaceRemoved_ = false;
+	CellHandoff::Action						migrationCompletionAction_ = CellHandoff::NONE;
+	std::unique_ptr<CellRecovery::LostReal>	migrationTargetLoss_;
 	bool									migrationDiscardPending_ = false;
 	bool									migrationRollbackPending_ = false;
 	bool									migrationWitnessPending_ = false;
 	bool									retryTeleport();
+	bool									canReserveCellTransfer(COMPONENT_ID source, SPACE_ID origin, uint64 epoch,
+												uint64 sourceProcess, COMPONENT_ID target, uint64 targetProcess) const;
+	void									finishCommittedTeleport();
 	void									resolveRejectedTeleport();
 	void									resetTeleport();
 	void									refreshTeleportWitness();
@@ -398,6 +419,8 @@ protected:
 	std::unique_ptr<CellRecovery::CellBackup> decodeRecoveryCellBackup(MemoryStream& stream, PyObjectPtr& decoded);
 	void									bindRecoveryCellBackup(std::unique_ptr<CellRecovery::CellBackup> backup,
 												const Network::Channel& channel);
+	void									commitCellTransfer(SPACE_ID space, Network::Channel& target,
+												std::unique_ptr<CellRecovery::CellBackup> backup, PyObject* decoded);
 	std::unique_ptr<CellRecovery::CellBackup>	recoveryCellBackup_;
 	uint64									cellBackupGeneration_ = 0;
 	TeleportStatus::LocalReceipt				localTeleportReceipt_;
@@ -414,6 +437,10 @@ protected:
 	std::unique_ptr<CellHandoffClientMessages> cellHandoffClientMessages_;
 	void									finishCellHandoffSourceRelease();
 	void									restoreCellHandoffSource();
+	bool									deferMigratingClientInput(Network::Channel& client, const MemoryStream& stream);
+	void									flushMigratingClientInput();
+	bool									waitingForClientCellRoute() const;
+	std::unique_ptr<CellHandoffClientMessages> migratingClientInput_;
 	std::unique_ptr<CellRecovery::LostReal>	lostPartitionReal_;
 	bool									destroyCellAfterHandoff_ = false;
 	

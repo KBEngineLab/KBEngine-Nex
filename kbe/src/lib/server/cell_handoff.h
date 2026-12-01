@@ -24,7 +24,8 @@ enum Action : uint8
 	FINISH_TARGET,
 	TARGET_FINISHED,
 	DISCARD_TARGET,
-	CHECK_TARGET_AFTER_SOURCE_EXIT
+	CHECK_TARGET_AFTER_SOURCE_EXIT,
+	TARGET_UNAVAILABLE
 };
 
 struct Route
@@ -36,11 +37,16 @@ struct Route
 	uint32 targetPid = 0;
 	SPACE_ID space = 0;
 	uint64 layoutVersion = 0;
+	uint64 sourceProcess = 0;
+	uint64 targetProcess = 0;
+
+	bool hasProcesses() const { return sourceProcess && targetProcess; }
 
 	bool sameAttempt(const Route& other) const
 	{
 		return source == other.source && target == other.target && epoch == other.epoch &&
-			sourcePid == other.sourcePid && space == other.space && layoutVersion == other.layoutVersion;
+			sourcePid == other.sourcePid && space == other.space && layoutVersion == other.layoutVersion &&
+			sourceProcess == other.sourceProcess && targetProcess == other.targetProcess;
 	}
 
 	bool operator==(const Route& other) const
@@ -51,13 +57,15 @@ struct Route
 	template<class Stream>
 	void write(Stream& stream) const
 	{
-		stream << source << target << epoch << sourcePid << targetPid << space << layoutVersion;
+		stream << source << target << epoch << sourcePid << targetPid << space << layoutVersion <<
+			sourceProcess << targetProcess;
 	}
 
 	bool read(BoundedStreamReader& reader)
 	{
 		return reader.read(source) && reader.read(target) && reader.read(epoch) &&
 			reader.read(sourcePid) && reader.read(targetPid) && reader.read(space) && reader.read(layoutVersion) &&
+			reader.read(sourceProcess) && reader.read(targetProcess) && ((sourceProcess == 0) == (targetProcess == 0)) &&
 			source != 0 && target != 0 && source != target && epoch != 0 && sourcePid != 0 &&
 			space != 0 && layoutVersion != 0;
 	}

@@ -632,7 +632,7 @@ void Cellapp::handleGameTick()
 		retryCellHandoffMessages();
 	if (!localTeleports_.empty())
 		retryLocalTeleports();
-	if ((!pendingTeleportDispatches_.empty() || !outgoingTeleports_.empty() ||
+	if ((!pendingTeleportDispatches_.empty() || !outgoingTeleports_.empty() || !incomingTeleports_.empty() ||
 		!acceptedCellOnlyTeleports_.empty()) && timestamp() >= nextTeleportRetry_)
 		retryTeleports();
 	// 等 Space 和坐标节点更新完成后再执行脚本，避免回调中销毁或再次传送。
@@ -1933,6 +1933,17 @@ void Cellapp::onRestoreSpaceInCellFromBaseapp(Network::Channel* pChannel, KBEngi
 		s.done();
 		return;
 	}
+	uint64 routingEpoch = 0;
+	if (spacePartitioningEnabled())
+	{
+		BoundedStreamReader reader(s);
+		if (!reader.read(routingEpoch))
+		{
+			s.done();
+			return;
+		}
+		s.read_skip(sizeof(routingEpoch));
+	}
 
 	// DEBUG_MSG("Cellapp::onRestoreSpaceInCellFromBaseapp: spaceID=%u, entityType=%s, entityID=%d, componentID=%"PRAppID".\n", 
 	//	spaceID, entityType.c_str(), entitycallEntityID, componentID);
@@ -1952,6 +1963,7 @@ void Cellapp::onRestoreSpaceInCellFromBaseapp(Network::Channel* pChannel, KBEngi
 		// 灾难恢复重建空间实体时必须恢复运行时标志，使 KBEngine.spaces() 与首次创建结果一致。
 		// Disaster recovery must restore the runtime flag so KBEngine.spaces() matches the initial creation result.
 		e->isSpace(true);
+		e->routingEpoch(routingEpoch);
 
 		PyObject* cellData = e->createCellDataFromStream(&s);
 
@@ -2148,6 +2160,18 @@ void Cellapp::_onCreateCellEntityFromBaseapp(std::string& entityType, ENTITY_ID 
 		return;
 	}
 
+	uint64 routingEpoch = 0;
+	if (inRescore && spacePartitioningEnabled())
+	{
+		BoundedStreamReader reader(*pCellData);
+		if (!reader.read(routingEpoch))
+		{
+			sendCellCreationFailure(*cinfos->pChannel, entityID);
+			return;
+		}
+		pCellData->read_skip(sizeof(routingEpoch));
+	}
+
 	Entity* pCreateToEntity = pEntities_->find(createToEntityID);
 
 	// 可能spaceEntity已经销毁了， 但还未来得及通知到baseapp时
@@ -2193,6 +2217,7 @@ void Cellapp::_onCreateCellEntityFromBaseapp(std::string& entityType, ENTITY_ID 
 		// 设置entity的baseEntityCall
 		EntityCall* entitycall = new EntityCall(e->pScriptModule(), NULL, componentID, entityID, ENTITYCALL_TYPE_BASE);
 		e->baseEntityCall(entitycall);
+		e->routingEpoch(routingEpoch);
 		
 		KBE_SHA1 sha;
 		uint32 digest[5];
@@ -3325,7 +3350,7 @@ void Cellapp::considerAutoCellHandoff(Space& space, Entity& entity)
 	auto* baseCall = entity.baseEntityCall();
 	if (canSendCellHandoff(target) &&
 		space.boundaryGhosts().handoffCopyGeneration(entity.id(), destination->cellappID, target->sessionEpoch()) &&
-		(baseCall ? canSendCellHandoff(baseCall->getChannel()) : queryCellPeerProcess(*target) != 0))
+		(!baseCall || canSendCellHandoff(baseCall->getChannel())) && queryCellPeerProcess(*target))
 		pendingAutoCellHandoffs_.insert(entity.id());
 }
 
@@ -3386,8 +3411,8 @@ bool Cellapp::beginCellHandoff(ENTITY_ID id, bool automatic)
 	if (!canSendCellHandoff(target) || (baseCall && !canSendCellHandoff(base)) ||
 		!space->boundaryGhosts().handoffCopyGeneration(id, destination->cellappID, target->sessionEpoch()))
 		return false;
-	const uint64 targetProcess = baseCall ? 0 : queryCellPeerProcess(*target);
-	if (!baseCall && !targetProcess)
+	const uint64 targetProcess = queryCellPeerProcess(*target);
+	if (!targetProcess)
 		return false;
 
 	const uint64 epoch = entity->reserveRoutingEpoch();
@@ -3399,6 +3424,11 @@ bool Cellapp::beginCellHandoff(ENTITY_ID id, bool automatic)
 	pending->base = baseCall ? baseCall->componentID() : 0;
 	if (!baseCall)
 		pending->processes = {CellRecovery::recoveryProcessID(), targetProcess};
+	else
+	{
+		pending->route.sourceProcess = CellRecovery::recoveryProcessID();
+		pending->route.targetProcess = targetProcess;
+	}
 	pending->session = target->sessionEpoch();
 	pending->automatic = automatic;
 	auto& entry = *outgoingCellHandoffs_.emplace(id, std::move(pending)).first->second;
@@ -3442,18 +3472,36 @@ void Cellapp::dispatchCellHandoff(Entity& entity, OutgoingCellHandoff& pending)
 		space->layoutVersion() != route.layoutVersion || !destination || destination->cellappID != route.target ||
 		(pending.automatic && !space->isDrainingCell() && !space->localCellBounds().crossedBy(pos.x, pos.z, cellHandoffMargin_)) ||
 		!canSendCellHandoff(target) || (route.targetPid && peer->pid && peer->pid != route.targetPid) ||
-		target->sessionEpoch() != pending.session || !generation;
+		target->sessionEpoch() != pending.session || !generation ||
+		(pending.base && queryCellPeerProcess(*target) != route.targetProcess);
 	if (pending.unsent)
 		return;
 
 	auto& body = pending.snapshot;
-	size_t snapshotOffset;
+	size_t snapshotOffset = 0;
 	try
 	{
 		const auto peers = space->boundaryGhosts().handoffPeers(entity.id(), route.target);
-		snapshotOffset = CellHandoff::writeSnapshotBody(body, entity.id(), entity.pScriptModule()->getUType(),
+		CellHandoff::writeSnapshotBody(body, entity.id(), entity.pScriptModule()->getUType(),
 			pos, dir, pending.base, generation, route, pending.processes, peers,
-			[&](MemoryStream& stream) { entity.changeToGhost(route.target, stream, route.epoch, true); });
+			[&](MemoryStream& stream)
+			{
+				if (pending.base)
+				{
+					auto backup = MemoryStream::createSmartPoolObj(OBJECTPOOL_POINT);
+					CellRecovery::BackupDigest digest{};
+					if (!captureRecoveryCellBackup(entity, *backup->get(), digest, &pos, &dir))
+					{
+						pending.unsent = true;
+						return;
+					}
+					stream << static_cast<uint32>(backup->get()->length());
+					CellRecovery::writeBackupDigest(stream, digest);
+					stream.append(*backup->get());
+				}
+				snapshotOffset = stream.wpos();
+				entity.changeToGhost(route.target, stream, route.epoch, true);
+			});
 	}
 	catch (const MemoryStreamWriteOverflow&)
 	{
@@ -3466,6 +3514,8 @@ void Cellapp::dispatchCellHandoff(Entity& entity, OutgoingCellHandoff& pending)
 			space->reportCellMergeBlock(entity.id(), "full handoff snapshot exceeds MemoryStream size limit");
 		return;
 	}
+	if (pending.unsent)
+		return;
 	auto* request = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
 	request->newMessage(CellappInterface::reqCellHandoff);
 	request->append(body);
@@ -3564,7 +3614,7 @@ void Cellapp::onCellHandoff(Network::Channel* channel, MemoryStream& stream)
 	const bool peer = findBoundCellappSource(channel) != NULL;
 	PeerProcesses processes;
 	const bool parsed = reader.read(id) && id > 0 && reader.read(action) && route.read(reader) &&
-		(!peer || processes.read(reader)) && reader.empty();
+		(peer ? !route.hasProcesses() && processes.read(reader) : route.hasProcesses()) && reader.empty();
 	stream.done();
 	if (!parsed || !spacePartitioningEnabled())
 		return;
@@ -3578,89 +3628,110 @@ void Cellapp::onCellHandoff(Network::Channel* channel, MemoryStream& stream)
 	auto* entity = findEntity(id);
 	const auto baseID = channel->componentID();
 	const auto localPid = static_cast<uint32>(getProcessPID());
+	const auto localProcess = CellRecovery::recoveryProcessID();
 	const auto matchesBase = entity && !entity->isDestroyed() && entity->baseEntityCall() &&
 		entity->baseEntityCall()->componentID() == baseID;
-	if (route.target == componentID_ && action == IDENTIFY_TARGET && route.targetPid == 0)
+	if (route.target == componentID_ && route.targetProcess == localProcess &&
+		action == IDENTIFY_TARGET && route.targetPid == 0)
 	{
 		// 直接注册的组件表可能没有 PID；由目标在已绑定的连接上确认。
 		route.targetPid = localPid;
 		sendCellHandoff(channel, id, TARGET_IDENTIFIED, route);
 		return;
 	}
-	if (route.target == componentID_ && route.targetPid == localPid)
+	if (route.target == componentID_ && route.targetPid == localPid && route.targetProcess == localProcess)
 	{
+		const auto admitted = admittedCellHandoffs_.find(id);
+		if (admitted != admittedCellHandoffs_.end() &&
+			(!(admitted->second.route == route) || admitted->second.base != baseID))
+			return;
+		auto* space = Spaces::findSpace(route.space);
+		const bool waiting = admitted != admittedCellHandoffs_.end();
+		const bool matchingGhost = entity && entity->isBoundaryGhost() &&
+			entity->spaceID() == route.space && entity->realCell() == route.source;
 		if (action == DISCARD_TARGET)
 		{
-			const auto admitted = admittedCellHandoffs_.find(id);
-			if (admitted == admittedCellHandoffs_.end())
+			if (waiting)
 			{
-				if (!entity || !entity->isReal())
-					sendCellHandoff(channel, id, TARGET_REJECTED, route);
-				return;
+				releaseStagedCellTransfer(route.space, admitted->second.transfer);
+				admittedCellHandoffs_.erase(admitted);
+				if (matchingGhost)
+					destroyEntity(id, false);
 			}
-			if (!(admitted->second.route == route) || admitted->second.base != baseID ||
-				(entity && (!matchesBase || !entity->isCellHandoffTarget() ||
-					entity->spaceID() != route.space || entity->routingEpoch() != route.epoch)))
-				return;
-			Entity::bufferCallback(true);
-			if (entity)
-				destroyEntity(id, false);
-			admittedCellHandoffs_.erase(admitted);
-			sendCellHandoff(channel, id, TARGET_REJECTED, route);
-			Entity::bufferCallback(false);
+			if (!entity || matchingGhost || !entity->isReal())
+				sendCellHandoff(channel, id, TARGET_REJECTED, route);
 			return;
 		}
-		auto* space = Spaces::findSpace(route.space);
-		if (action == CHECK_TARGET_AFTER_SOURCE_EXIT && (!entity || entity->isDestroyed() || !entity->isReal()))
+		if ((action == CHECK_TARGET || action == CHECK_TARGET_AFTER_SOURCE_EXIT) && waiting)
 		{
-			const auto admitted = admittedCellHandoffs_.find(id);
-			if (admitted != admittedCellHandoffs_.end() &&
-				(!(admitted->second.route == route) || admitted->second.base != baseID))
-				return;
-			const auto* source = Components::getSingleton().findComponentChannel(CELLAPP_TYPE, route.source);
-			const bool layoutStopped = space && (space->layoutVersion() > route.layoutVersion ||
-				(space->layoutVersion() == route.layoutVersion && space->layoutState() == SpaceLayout::FAILED));
-			// BaseApp 已确认源进程退出。等旧连接断开或旧布局停止接收后再拒绝，防止迟到快照被提升。
-			if (layoutStopped || !source || source->isDestroyed() || source->condemn() != 0)
+			if (matchingGhost && space && space->isGood() && space->layoutVersion() == route.layoutVersion)
 			{
-				if (admitted != admittedCellHandoffs_.end())
-					admittedCellHandoffs_.erase(admitted);
+				const auto& transfer = admitted->second.transfer;
+				sendCellHandoff(channel, id, TARGET_READY, route, transfer.backup->get(), &transfer.digest);
+			}
+			else
+			{
+				releaseStagedCellTransfer(route.space, admitted->second.transfer);
+				admittedCellHandoffs_.erase(admitted);
 				sendCellHandoff(channel, id, TARGET_REJECTED, route);
 			}
 			return;
 		}
-		if (!matchesBase || !entity->isReal() || entity->spaceID() != route.space ||
-			entity->routingEpoch() != route.epoch ||
-			entity->migrationRelayCell() != route.source)
-			return;
-		if (!space || space->layoutVersion() != route.layoutVersion)
-			return;
-		if ((action == CHECK_TARGET || action == CHECK_TARGET_AFTER_SOURCE_EXIT) &&
-			entity->isCellHandoffTarget() && space->isGood())
+		if (action == CHECK_TARGET_AFTER_SOURCE_EXIT && (!entity || !entity->isReal()))
 		{
-			EntityPtr held(entity);
-			auto data = MemoryStream::createSmartPoolObj(OBJECTPOOL_POINT);
-			CellRecovery::BackupDigest digest{};
-			const bool captured = captureRecoveryCellBackup(*entity, *data->get(), digest);
-			if (!entity->isDestroyed() && entity->isCellHandoffTarget() && entity->spaceID() == route.space &&
-				entity->routingEpoch() == route.epoch)
-				sendCellHandoff(channel, id, TARGET_READY, route,
-					captured ? data->get() : nullptr, captured ? &digest : nullptr);
+			auto* source = Components::getSingleton().findComponentChannel(CELLAPP_TYPE, route.source);
+			const bool layoutStopped = space && (space->layoutVersion() > route.layoutVersion ||
+				(space->layoutVersion() == route.layoutVersion && space->layoutState() == SpaceLayout::FAILED));
+			const auto connectedProcess = canSendCellHandoff(source) ? queryCellPeerProcess(*source) : 0;
+			// BaseApp 已确认源进程退出。等旧连接断开或旧布局停止接收后再拒绝，防止迟到快照被提升。
+			if (layoutStopped || !canSendCellHandoff(source) ||
+				(connectedProcess && connectedProcess != route.sourceProcess))
+				sendCellHandoff(channel, id, TARGET_REJECTED, route);
+			return;
 		}
-		else if (action == FINISH_TARGET)
+		if (action != FINISH_TARGET)
+			return;
+		if (!waiting)
 		{
-			// 回调内可以排入下一轮，先让 BaseApp 收到本轮完成通知。
-			sendCellHandoff(channel, id, TARGET_FINISHED, route);
-			if (entity->isCellHandoffTarget())
-			{
-				admittedCellHandoffs_.erase(id);
-				EntityPtr held(entity);
-				entity->completeCellHandoff();
-			}
+			const bool activated = matchesBase && entity->isReal() && entity->spaceID() == route.space &&
+				entity->routingEpoch() == route.epoch && entity->migrationRelayCell() == route.source;
+			sendCellHandoff(channel, id, activated ? TARGET_FINISHED : TARGET_UNAVAILABLE, route);
+			return;
 		}
+		auto incoming = std::move(admitted->second);
+		releaseStagedCellTransfer(route.space, incoming.transfer);
+		admittedCellHandoffs_.erase(admitted);
+		if (!matchingGhost || !space || !space->isGood() || space->layoutVersion() != route.layoutVersion)
+		{
+			sendCellHandoff(channel, id, TARGET_UNAVAILABLE, route);
+			return;
+		}
+		EntityPtr held(entity);
+		Entity::bufferCallback(true);
+		entity->removeFlags(ENTITY_FLAGS_BOUNDARY_GHOST);
+		entity->addFlags(ENTITY_FLAGS_INITING);
+		entity->beginCellHandoffTarget(route.source, std::move(incoming.copies));
+		try
+		{
+			entity->changeToReal(0, *incoming.transfer.snapshot->get(), true);
+		}
+		catch (const MemoryStreamException&)
+		{
+			destroyEntity(id, false);
+			sendCellHandoff(channel, id, TARGET_UNAVAILABLE, route);
+			Entity::bufferCallback(false);
+			return;
+		}
+		entity->migrationRelayCell(route.source);
+		entity->setPositionAndDirection(incoming.pos, incoming.dir);
+		entity->restoreProximitys();
+		// 回调内可以排入下一轮，先让 Base 收到本轮完成通知。
+		sendCellHandoff(channel, id, TARGET_FINISHED, route);
+		entity->completeCellHandoff();
+		Entity::bufferCallback(false);
 		return;
 	}
-	if (route.source != componentID_ || route.sourcePid != localPid)
+	if (route.source != componentID_ || route.sourcePid != localPid || route.sourceProcess != localProcess)
 		return;
 	auto entry = outgoingCellHandoffs_.find(id);
 	if (entry == outgoingCellHandoffs_.end())
@@ -3839,8 +3910,7 @@ bool Cellapp::hasUnfinishedIncomingCellHandoff(SPACE_ID space, uint64 layoutVers
 	return std::any_of(admittedCellHandoffs_.begin(), admittedCellHandoffs_.end(), [&](const auto& entry)
 		{
 			const auto& route = entry.second.route;
-			return route.space == space && route.layoutVersion == layoutVersion && route.source == source &&
-				isWaiting(entry.first);
+			return route.space == space && route.layoutVersion == layoutVersion && route.source == source;
 		}) ||
 		std::any_of(incomingPeerCellHandoffs_.begin(), incomingPeerCellHandoffs_.end(), [&](const auto& entry)
 		{
@@ -3933,15 +4003,29 @@ void Cellapp::reqCellHandoff(Network::Channel* channel, MemoryStream& stream)
 		!header.read(baseID) || !header.read(generation) || !route.read(header) ||
 		sender->cid != route.source || (sender->pid && sender->pid != route.sourcePid) ||
 		componentID_ != route.target ||
-		(baseID ? static_cast<uint32>(getProcessPID()) != route.targetPid :
-			(route.targetPid != 0 || !processes.read(header) || processes.target != CellRecovery::recoveryProcessID())))
+		(baseID ? (!route.hasProcesses() || route.targetProcess != CellRecovery::recoveryProcessID() ||
+			static_cast<uint32>(getProcessPID()) != route.targetPid) :
+			(route.hasProcesses() || route.targetPid != 0 || !processes.read(header) ||
+			 processes.target != CellRecovery::recoveryProcessID())))
 	{
 		stream.done();
 		return;
 	}
 	CopyPeers copies;
-	const bool validCopies = readCopyPeers(header, route, copies);
-	const size_t snapshotPos = stream.rpos() + stream.length() - header.remaining();
+	bool validCopies = readCopyPeers(header, route, copies);
+	uint32 backupLength = 0;
+	size_t backupOffset = 0;
+	CellRecovery::BackupDigest digest{};
+	if (validCopies && baseID)
+	{
+		validCopies = header.read(backupLength) && backupLength && backupLength <= CellRecovery::MAX_STAGED_BACKUP_BYTES &&
+			CellRecovery::readBackupDigest(header, digest);
+		backupOffset = stream.wpos() - header.remaining();
+		validCopies = validCopies && header.skip(backupLength) &&
+			admittedCellHandoffs_.size() + incomingTeleports_.size() < 256 &&
+			stagedCellTransferBytes_ + stream.wpos() - backupOffset <= 4 * MemoryStream::MAX_SIZE;
+	}
+	const size_t snapshotPos = stream.wpos() - header.remaining();
 	auto* base = Components::getSingleton().findComponentChannel(BASEAPP_TYPE, baseID);
 	auto* space = Spaces::findSpace(route.space);
 	auto* entity = findEntity(id);
@@ -3957,7 +4041,7 @@ void Cellapp::reqCellHandoff(Network::Channel* channel, MemoryStream& stream)
 			return;
 		}
 	}
-	if (admittedCellHandoffs_.count(id))
+	if (admittedCellHandoffs_.count(id) || incomingTeleports_.count(id))
 	{
 		stream.done();
 		return;
@@ -3986,8 +4070,7 @@ void Cellapp::reqCellHandoff(Network::Channel* channel, MemoryStream& stream)
 	if (!validCopies || !spacePartitioningEnabled() || !spacePartitioningConfirmed() || isShuttingdown() ||
 		!space || !space->canAcceptNewEntities() || space->layoutState() != SpaceLayout::ACTIVE ||
 		!destination || destination->cellappID != componentID_ || !space->layout().cellForApp(route.source) ||
-		(baseID ? !canSendCellHandoff(base) :
-			(!autoCellHandoffEnabled() || incomingPeerCellHandoffs_.size() >= SpaceLayout::MAX_CELLS)) ||
+		(!baseID && (!autoCellHandoffEnabled() || incomingPeerCellHandoffs_.size() >= SpaceLayout::MAX_CELLS)) ||
 		!entity || !entity->isBoundaryGhost() ||
 		entity->spaceID() != route.space || entity->realCell() != route.source ||
 		entity->pScriptModule()->getUType() != type || route.layoutVersion != space->layoutVersion() ||
@@ -4007,11 +4090,18 @@ void Cellapp::reqCellHandoff(Network::Channel* channel, MemoryStream& stream)
 		return;
 	}
 
-	// 即使目标随后被销毁，也不能把已经安装过的快照当成没有收到。
 	if (baseID)
-		admittedCellHandoffs_.emplace(id, AdmittedCellHandoff{route, baseID});
-	else
-		incomingPeerCellHandoffs_.emplace(id, IncomingPeerCellHandoff{route, processes});
+	{
+		// 保留 Ghost 及其 AOI 关系，直到 Base 已提交路由且源端已释放。
+		AdmittedCellHandoff incoming{route, baseID, pos, dir, {}, std::move(reservation)};
+		incoming.transfer.digest = digest;
+		stageCellTransfer(*space, stream, backupOffset, backupLength, incoming.transfer);
+		admittedCellHandoffs_.emplace(id, std::move(incoming));
+		sendCellHandoff(base, id, TARGET_INSTALLED, route);
+		stream.done();
+		return;
+	}
+	incomingPeerCellHandoffs_.emplace(id, IncomingPeerCellHandoff{route, processes});
 	stream.rpos(snapshotPos);
 	EntityPtr held(entity);
 	Entity::bufferCallback(true);
@@ -4022,11 +4112,8 @@ void Cellapp::reqCellHandoff(Network::Channel* channel, MemoryStream& stream)
 	entity->migrationRelayCell(route.source);
 	entity->setPositionAndDirection(pos, dir);
 	entity->restoreProximitys();
-	if (!baseID)
-		sendPeerCellHandoff(*channel, id, TARGET_INSTALLED, route, processes);
+	sendPeerCellHandoff(*channel, id, TARGET_INSTALLED, route, processes);
 	Entity::bufferCallback(false);
-	if (baseID)
-		sendCellHandoff(base, id, TARGET_INSTALLED, route);
 	stream.done();
 }
 
@@ -4043,7 +4130,8 @@ void Cellapp::checkCellHandoffSnapshot(Network::Channel* channel, MemoryStream& 
 	const auto* sender = findBoundCellappSource(channel);
 	if (!parsed || !spacePartitioningEnabled() || !sender || sender->pChannel != channel ||
 		sender->cid != route.source || (sender->pid && sender->pid != route.sourcePid) ||
-		route.target != componentID_ || route.targetPid != static_cast<uint32>(getProcessPID()))
+		route.target != componentID_ || !route.hasProcesses() || route.targetProcess != CellRecovery::recoveryProcessID() ||
+		route.targetPid != static_cast<uint32>(getProcessPID()))
 		return;
 
 	// 快照只发送一次。同一连接按序处理；重连后旧连接不再是有效来源。
@@ -4085,6 +4173,8 @@ void sendTeleportBase(Network::Channel* channel, const Network::MessageHandler& 
 	bundle->newMessage(handler);
 	(*bundle) << id << source << target << epoch;
 	((*bundle) << ... << details);
+	if (Cellapp::getSingleton().spacePartitioningEnabled())
+		(*bundle) << CellRecovery::recoveryProcessID();
 	channel->send(bundle);
 }
 
@@ -4099,16 +4189,18 @@ void sendTeleportReply(Network::Channel* channel, ENTITY_ID id, COMPONENT_ID sou
 
 void sendTeleportStatus(Network::Channel* channel, ENTITY_ID id, COMPONENT_ID source,
 	uint64 epoch, TeleportStatus::Value status, SPACE_ID space = 0, const MemoryStream* snapshot = nullptr,
-	const CellRecovery::BackupDigest& digest = {})
+	const CellRecovery::BackupDigest& digest = {}, COMPONENT_ID target = 0)
 {
 	if (!canSendCellHandoff(channel))
 		return;
 	auto* bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
 	bundle->newMessage(BaseappInterface::onMigrationCellappPrepared);
 	(*bundle) << id;
-	const auto process = status == TeleportStatus::REJECTED && Cellapp::getSingleton().spacePartitioningEnabled() ?
+	const auto process = status >= TeleportStatus::REJECTED &&
+		Cellapp::getSingleton().spacePartitioningEnabled() ?
 		CellRecovery::recoveryProcessID() : 0;
-	TeleportStatus::Prepared{source, g_componentID, epoch, static_cast<uint8>(status), space, process}.write(*bundle);
+	TeleportStatus::Prepared{source, target ? target : g_componentID, epoch,
+		static_cast<uint8>(status), space, process}.write(*bundle);
 	if (snapshot)
 		appendRecoveryCellBackup(*bundle, *snapshot, digest);
 	channel->send(bundle);
@@ -4140,7 +4232,7 @@ bool Cellapp::requestTeleportDispatch(Entity& entity, EntityCall& destination, c
 	if (!epoch)
 		return false;
 	PendingTeleportDispatch pending;
-	pending.route = {destination.componentID(), entity.spaceID(), epoch};
+	pending.route = {destination.componentID(), entity.spaceID(), epoch, 0, CellRecovery::recoveryProcessID()};
 	pending.targetEntity = destination.id();
 	pending.base = baseCall->componentID();
 	pending.baseSession = base->sessionEpoch();
@@ -4160,14 +4252,15 @@ void Cellapp::sendPendingTeleportDispatch(ENTITY_ID id, PendingTeleportDispatch&
 	auto& components = Components::getSingleton();
 	auto* base = components.findComponentChannel(BASEAPP_TYPE, pending.base);
 	auto* target = components.findComponentChannel(CELLAPP_TYPE, pending.route.target);
-	if (!canSendCellHandoff(base) || base->sessionEpoch() != pending.baseSession ||
-		!canSendCellHandoff(target) || target->sessionEpoch() != pending.targetSession)
+	if (!canSendCellHandoff(base) || !canSendCellHandoff(target))
 		return;
 
 	const uint64 process = queryCellPeerProcess(*target);
-	if (process)
+	if (process && (!pending.route.targetProcess || process == pending.route.targetProcess))
 	{
 		pending.route.targetProcess = process;
+		pending.baseSession = base->sessionEpoch();
+		pending.targetSession = target->sessionEpoch();
 		sendTeleportReservation(*base, id, pending.route);
 	}
 }
@@ -4226,7 +4319,8 @@ void Cellapp::onTeleportDispatchPermission(Network::Channel* channel, MemoryStre
 	const auto pending = it->second;
 	if (pending.base != channel->componentID() || pending.baseSession != channel->sessionEpoch() ||
 		pending.route.epoch != route.epoch || pending.route.target != route.target ||
-		pending.route.origin != route.origin || pending.route.targetProcess != route.targetProcess)
+		pending.route.origin != route.origin || pending.route.targetProcess != route.targetProcess ||
+		pending.route.sourceProcess != route.sourceProcess)
 		return;
 	pendingTeleportDispatches_.erase(it);
 	auto* entity = findEntity(id);
@@ -4243,7 +4337,8 @@ void Cellapp::onTeleportDispatchPermission(Network::Channel* channel, MemoryStre
 	auto* target = components.findComponentChannel(CELLAPP_TYPE, route.target);
 	if (!isShuttingdown() && timestamp() < pending.deadline && canSendCellHandoff(target) &&
 		target->sessionEpoch() == pending.targetSession &&
-		entity->dispatchTeleport(pending.targetEntity, route.target, pending.pos, pending.dir, route.epoch))
+		queryCellPeerProcess(*target) == route.targetProcess &&
+		entity->dispatchTeleport(pending.targetEntity, route.target, pending.pos, pending.dir, route.epoch, route.targetProcess))
 		return;
 	if (!entity->isDestroyed())
 		cancelTeleportDispatch(*entity, pending);
@@ -4299,6 +4394,12 @@ void Cellapp::retryTeleports()
 	const uint64 now = timestamp();
 	nextTeleportRetry_ = now + stampsPerSecond();
 	auto& components = Components::getSingleton();
+	for (const auto& [id, pending] : incomingTeleports_)
+	{
+		auto* base = components.findComponentChannel(BASEAPP_TYPE, pending.base);
+		sendTeleportBase(base, BaseappInterface::onMigrationCellappEnd, id,
+			pending.source, componentID_, pending.epoch, pending.space);
+	}
 	for (auto it = pendingTeleportDispatches_.begin(); it != pendingTeleportDispatches_.end();)
 	{
 		if (now < it->second.deadline)
@@ -4426,6 +4527,20 @@ void Cellapp::reqTeleportToCellApp(Network::Channel* pChannel, MemoryStream& s)
 		WARNING_MSG(fmt::format("Cellapp::reqTeleportToCellApp: rejected sourceCellID={}, payloadSourceCellID={}.\n",
 			sourceInfos->cid, ghostCell));
 		s.done();
+		return;
+	}
+
+	if (entityBaseappID && spacePartitioningEnabled())
+	{
+		IncomingTeleport incoming;
+		incoming.base = entityBaseappID;
+		incoming.source = ghostCell;
+		incoming.origin = spaceID;
+		incoming.nearby = nearbyMBRefID;
+		incoming.type = entityType;
+		incoming.pos = pos;
+		incoming.dir = dir;
+		stageIncomingTeleport(*pChannel, s, teleportEntityID, std::move(incoming));
 		return;
 	}
 
@@ -4566,12 +4681,158 @@ void Cellapp::reqTeleportToCellApp(Network::Channel* pChannel, MemoryStream& s)
 		(*pBundle).newMessage(BaseappInterface::onMigrationCellappEnd);
 		(*pBundle) << e->id();
 		(*pBundle) << ghostCell << g_componentID << epoch << e->spaceID();
+		if (spacePartitioningEnabled())
+			(*pBundle) << CellRecovery::recoveryProcessID();
 		e->baseEntityCall()->sendCall(pBundle);
 	}
 
 	sendTeleportReply(pChannel, teleportEntityID, ghostCell, entityBaseappID, epoch, true);
 	
 	Py_DECREF(e);
+}
+
+void Cellapp::stageIncomingTeleport(Network::Channel& source, MemoryStream& stream, ENTITY_ID id,
+	IncomingTeleport&& incoming)
+{
+	BoundedStreamReader reader(stream);
+	uint64 targetProcess = 0;
+	uint32 backupLength = 0;
+	if (id <= 0 || !reader.read(incoming.sourceProcess) || !incoming.sourceProcess ||
+		!reader.read(targetProcess) || targetProcess != CellRecovery::recoveryProcessID() ||
+		!reader.read(backupLength) || !backupLength || backupLength > CellRecovery::MAX_STAGED_BACKUP_BYTES ||
+		!CellRecovery::readBackupDigest(reader, incoming.transfer.digest))
+	{
+		stream.done();
+		return;
+	}
+	const auto backupOffset = stream.wpos() - reader.remaining();
+	ENTITY_SCRIPT_UID type = 0;
+	SPACE_ID origin = 0;
+	uint8 destroyed = 0;
+	COMPONENT_ID baseID = 0;
+	if (!reader.skip(backupLength) || !reader.read(type) || type != incoming.type ||
+		!reader.read(incoming.epoch) || !incoming.epoch || !reader.read(origin) || origin != incoming.origin ||
+		!reader.read(destroyed) || destroyed || !reader.skip(sizeof(bool) + 2 * sizeof(float) + sizeof(int8)) ||
+		!reader.read(baseID) || baseID != incoming.base)
+	{
+		stream.done();
+		return;
+	}
+	const auto connected = queryCellPeerProcess(source);
+	auto* base = Components::getSingleton().findComponentChannel(BASEAPP_TYPE, incoming.base);
+	const auto* nearby = findEntity(incoming.nearby);
+	auto* space = nearby && !nearby->isDestroyed() && nearby->isReal() ? Spaces::findSpace(nearby->spaceID()) : nullptr;
+	const auto* existing = findEntity(id);
+	const auto* module = EntityDef::findScriptModule(incoming.type);
+	if (incomingTeleports_.count(id) || admittedCellHandoffs_.count(id))
+	{
+		stream.done();
+		return;
+	}
+	if ((connected && connected != incoming.sourceProcess) || isShuttingdown() || !space || !space->canAcceptNewEntities() ||
+		incomingTeleports_.size() + admittedCellHandoffs_.size() >= 256 ||
+		stagedCellTransferBytes_ + stream.wpos() - backupOffset > 4 * MemoryStream::MAX_SIZE ||
+		!module || !module->hasCell() || !std::isfinite(incoming.pos.x) || !std::isfinite(incoming.pos.y) ||
+		!std::isfinite(incoming.pos.z) || !std::isfinite(incoming.dir.roll()) ||
+		!std::isfinite(incoming.dir.pitch()) || !std::isfinite(incoming.dir.yaw()) ||
+		(existing && (!existing->isBoundaryGhost() || existing->realCell() != incoming.source ||
+			existing->pScriptModule()->getUType() != incoming.type)))
+	{
+		sendTeleportStatus(base, id, incoming.source, incoming.epoch, TeleportStatus::NOT_INSTALLED);
+		stream.done();
+		return;
+	}
+
+	// 这里只保存迁移数据。构造实体会安装定时器和 Witness，必须等路由提交及源端释放。
+	incoming.space = space->id();
+	stageCellTransfer(*space, stream, backupOffset, backupLength, incoming.transfer);
+	stream.done();
+	const auto& pending = incomingTeleports_.emplace(id, std::move(incoming)).first->second;
+	sendTeleportBase(base, BaseappInterface::onMigrationCellappEnd, id,
+		pending.source, componentID_, pending.epoch, pending.space);
+}
+
+void Cellapp::stageCellTransfer(Space& space, const MemoryStream& stream, size_t offset, size_t backupLength,
+	StagedCellTransfer& transfer)
+{
+	transfer.backup = MemoryStream::createSmartPoolObj(OBJECTPOOL_POINT);
+	transfer.snapshot = MemoryStream::createSmartPoolObj(OBJECTPOOL_POINT);
+	const auto snapshotOffset = offset + backupLength;
+	transfer.backup->get()->append(stream.data() + offset, backupLength);
+	transfer.snapshot->get()->append(stream.data() + snapshotOffset, stream.wpos() - snapshotOffset);
+	stagedCellTransferBytes_ += stream.wpos() - offset;
+	space.addStagedTeleport();
+}
+
+void Cellapp::releaseStagedCellTransfer(SPACE_ID id, const StagedCellTransfer& transfer)
+{
+	stagedCellTransferBytes_ -= transfer.snapshot->get()->wpos() + transfer.backup->get()->wpos();
+	if (auto* space = Spaces::findSpace(id))
+		space->removeStagedTeleport();
+}
+
+Cellapp::IncomingTeleport Cellapp::takeIncomingTeleport(std::map<ENTITY_ID, IncomingTeleport>::iterator entry)
+{
+	auto incoming = std::move(entry->second);
+	incomingTeleports_.erase(entry);
+	releaseStagedCellTransfer(incoming.space, incoming.transfer);
+	return incoming;
+}
+
+bool Cellapp::activateIncomingTeleport(ENTITY_ID id, IncomingTeleport& incoming, Network::Channel& base)
+{
+	auto* space = Spaces::findSpace(incoming.space);
+	auto* module = EntityDef::findScriptModule(incoming.type);
+	auto* existing = findEntity(id);
+	if (isShuttingdown() || !space || !space->isGood() || !module ||
+		(existing && (!existing->isBoundaryGhost() || existing->realCell() != incoming.source ||
+			existing->pScriptModule()->getUType() != incoming.type)))
+		return false;
+	if (existing)
+		destroyEntity(id, false);
+	EntityPtr entity(createEntity(module->getName(), nullptr, false, id, false));
+	if (!entity)
+		return false;
+
+	Entity::bufferCallback(true);
+	try
+	{
+		entity->createFromStream(*incoming.transfer.snapshot->get());
+	}
+	catch (const MemoryStreamException&)
+	{
+		// 反序列化读入的是源 Space；对象尚未加入任何 Space，不能从源 Space 的实体列表删除。
+		entity->spaceID(0);
+		destroyEntity(id, false);
+		Entity::bufferCallback(false);
+		return false;
+	}
+	entity->stopMove();
+	entity->ghostCell(0);
+	entity->migrationRelayCell(incoming.source);
+	entity->spaceID(incoming.space);
+	entity->setPositionAndDirection(incoming.pos, incoming.dir);
+
+	// Base 按同一 TCP 连接处理完成通知和之后的入场消息。
+	sendTeleportStatus(&base, id, incoming.source, incoming.epoch, TeleportStatus::TARGET_FINISHED);
+	if (auto* client = entity->clientEntityCall())
+	{
+		auto* bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
+		NETWORK_ENTITY_MESSAGE_FORWARD_CLIENT_BEGIN(id, (*bundle));
+		ENTITY_MESSAGE_FORWARD_CLIENT_BEGIN(bundle, ClientInterface::onEntityLeaveSpace, leaveSpace);
+		(*bundle) << id;
+		ENTITY_MESSAGE_FORWARD_CLIENT_END(bundle, ClientInterface::onEntityLeaveSpace, leaveSpace);
+		client->sendCall(bundle);
+	}
+	space->addEntityAndEnterWorld(entity.get(), false, true);
+	Entity::bufferCallback(false);
+	if (!entity->isDestroyed())
+	{
+		auto* nearby = findEntity(incoming.nearby);
+		entity->onTeleportSuccess(nearby && !nearby->isDestroyed() ? static_cast<PyObject*>(nearby) : Py_None,
+			incoming.origin);
+	}
+	return true;
 }
 
 //-------------------------------------------------------------------------------------
@@ -4622,6 +4883,9 @@ void Cellapp::reqTeleportToCellAppCB(Network::Channel* pChannel, MemoryStream& s
 	const bool parsed = payload.read(epoch) && payload.empty() && teleportEntityID > 0 && epoch;
 	s.done();
 	if (!parsed)
+		return;
+	// 分割模式由 Base 决定是否回退，不能用另一条 Cell 连接上的早期结果解除源端限制。
+	if (entityBaseappID && spacePartitioningEnabled())
 		return;
 	const auto it = outgoingTeleports_.find(teleportEntityID);
 	if (it != outgoingTeleports_.end() && it->second->base == entityBaseappID &&
@@ -4675,6 +4939,20 @@ void Cellapp::reqTeleportToCellAppCheck(Network::Channel* channel, MemoryStream&
 	}
 	auto* entity = findEntity(id);
 	auto* base = Components::getSingleton().findComponentChannel(BASEAPP_TYPE, baseID);
+	if (baseID && spacePartitioningEnabled())
+	{
+		const auto staged = incomingTeleports_.find(id);
+		if (staged != incomingTeleports_.end())
+		{
+			const auto& pending = staged->second;
+			if (pending.base == baseID && pending.source == source->cid && pending.epoch == epoch)
+				sendTeleportBase(base, BaseappInterface::onMigrationCellappEnd, id,
+					source->cid, componentID_, epoch, pending.space);
+		}
+		else if (check == TeleportCheck::ORDERED_QUERY && (!entity || !entity->isReal()))
+			sendTeleportStatus(base, id, source->cid, epoch, TeleportStatus::NOT_INSTALLED);
+		return;
+	}
 	if (entity && !entity->isDestroyed() && entity->isReal() && entity->routingEpoch() == epoch &&
 		entity->migrationRelayCell() == source->cid &&
 		(baseID ? (entity->baseEntityCall() && entity->baseEntityCall()->componentID() == baseID) : !entity->baseEntityCall()))
@@ -4713,6 +4991,40 @@ void Cellapp::reqTeleportToCellAppPrepare(Network::Channel* pChannel, MemoryStre
 	const auto teleportEntityID = request.entity;
 	const auto sourceCellAppID = request.source;
 	const auto epoch = request.epoch;
+	if (partitioning)
+	{
+		const auto staged = incomingTeleports_.find(teleportEntityID);
+		if (staged != incomingTeleports_.end())
+		{
+			const auto& pending = staged->second;
+			if (pending.base != pChannel->componentID() || pending.epoch != epoch ||
+				pending.source != sourceCellAppID || pending.sourceProcess != request.sourceProcess)
+				return;
+			const auto* space = Spaces::findSpace(pending.space);
+			// 关闭前已暂存的迁移保留 Space，必须能完成；关闭后的新迁入在暂存时拒绝。
+			if (request.action != PrepareAction::DiscardTarget && !isShuttingdown() && space && space->isGood())
+			{
+				sendTeleportStatus(pChannel, teleportEntityID, sourceCellAppID, epoch, TeleportStatus::READY,
+					pending.space, pending.transfer.backup->get(), pending.transfer.digest);
+				return;
+			}
+			takeIncomingTeleport(staged);
+		}
+		else if (request.action == PrepareAction::CheckAfterSourceExit)
+		{
+			auto* source = components.findComponentChannel(CELLAPP_TYPE, sourceCellAppID);
+			// 确认进程退出后仍检查旧连接，避免在处理已经入队的快照前过早回复拒绝。
+			if (canSendCellHandoff(source))
+			{
+				const auto process = queryCellPeerProcess(*source);
+				if (!process || process == request.sourceProcess)
+					return;
+			}
+		}
+		sendTeleportStatus(pChannel, teleportEntityID, sourceCellAppID, epoch, TeleportStatus::REJECTED);
+		return;
+	}
+
 	EntityPtr entity(findEntity(teleportEntityID));
 	const auto* space = entity ? Spaces::findSpace(entity->spaceID()) : nullptr;
 	const bool live = entity && !entity->isDestroyed() && entity->isReal();
@@ -4723,68 +5035,20 @@ void Cellapp::reqTeleportToCellAppPrepare(Network::Channel* pChannel, MemoryStre
 		entity->baseEntityCall() && entity->baseEntityCall()->componentID() == pChannel->componentID();
 	const bool ready = pending && space && space->isGood();
 
-	if (request.action == PrepareAction::DiscardTarget)
-	{
-		// 只清理本轮尚未提交的目标。重复查询可以在目标已经删除后补发确认。
-		if (pending && entity->targetTeleportBackup().data)
-			destroyEntity(teleportEntityID, false);
-		else if (live)
-			return;
-		sendTeleportStatus(pChannel, teleportEntityID, sourceCellAppID, epoch, TeleportStatus::REJECTED);
-		return;
-	}
-	if (!ready && request.action == PrepareAction::CheckAfterSourceExit)
-	{
-		auto* source = components.findComponentChannel(CELLAPP_TYPE, sourceCellAppID);
-		// 原连接还在时，快照可能排在另一条连接的查询之后。
-		if (canSendCellHandoff(source))
-		{
-			const auto process = queryCellPeerProcess(*source);
-			if (!process || process == request.exitedSourceProcess)
-				return;
-		}
-		if (pending)
-			destroyEntity(teleportEntityID, false);
-		else if (live)
-			return;
-		sendTeleportStatus(pChannel, teleportEntityID, sourceCellAppID, epoch, TeleportStatus::REJECTED);
-		return;
-	}
-	if (ready && partitioning)
-	{
-		auto& backup = entity->targetTeleportBackup();
-		if (!backup.data)
-		{
-			Entity::TeleportBackup captured{MemoryStream::createSmartPoolObj(OBJECTPOOL_POINT)};
-			// 进入提交查询后，目标才有一条可由 Base 重试的拒绝路径。释放目标后才能允许源回滚。
-			if (!std::isfinite(entity->position().x) || !std::isfinite(entity->position().z) ||
-				!captureRecoveryCellBackup(*entity, *captured.data->get(), captured.digest) || entity->isDestroyed())
-			{
-				WARNING_MSG(fmt::format("Cellapp::reqTeleportToCellAppPrepare: no usable target snapshot, entity={}, epoch={}.\n",
-					teleportEntityID, epoch));
-				if (!entity->isDestroyed())
-					destroyEntity(teleportEntityID, false);
-				sendTeleportStatus(pChannel, teleportEntityID, sourceCellAppID, epoch, TeleportStatus::REJECTED);
-				return;
-			}
-			// 重试必须返回同一份快照。Base 可能已提交，只是完成通知还未到达。
-			backup = std::move(captured);
-		}
-		sendTeleportStatus(pChannel, teleportEntityID, sourceCellAppID, epoch, TeleportStatus::READY,
-			entity->spaceID(), backup.data->get(), backup.digest);
-	}
-	else
-		sendTeleportStatus(pChannel, teleportEntityID, sourceCellAppID, epoch,
-			ready ? TeleportStatus::READY : (live ? TeleportStatus::WAIT : TeleportStatus::REJECTED));
+	sendTeleportStatus(pChannel, teleportEntityID, sourceCellAppID, epoch,
+		ready ? TeleportStatus::READY : (live ? TeleportStatus::WAIT : TeleportStatus::REJECTED));
 }
 
 //-------------------------------------------------------------------------------------
 void Cellapp::reqTeleportToCellAppOver(Network::Channel* pChannel, MemoryStream& s)
 {
-	const size_t completionHeaderSize = sizeof(ENTITY_ID) + sizeof(COMPONENT_ID) * 2 + sizeof(uint64) + sizeof(uint8);
-	if (s.length() < completionHeaderSize)
+	BoundedStreamReader reader(s);
+	TeleportStatus::Completion completion;
+	const bool partitioning = spacePartitioningEnabled();
+	if (!completion.read(reader, partitioning) ||
+		!completion.matchesReceiver(componentID_, CellRecovery::recoveryProcessID(), partitioning))
 	{
-		WARNING_MSG("Cellapp::reqTeleportToCellAppOver: rejected incomplete fixed header.\n");
+		WARNING_MSG("Cellapp::reqTeleportToCellAppOver: rejected invalid route or CellApp process.\n");
 		s.done();
 		return;
 	}
@@ -4795,23 +5059,52 @@ void Cellapp::reqTeleportToCellAppOver(Network::Channel* pChannel, MemoryStream&
 		return;
 	}
 
-	ENTITY_ID teleportEntityID = 0;
-	COMPONENT_ID sourceCellAppID = 0;
-	COMPONENT_ID targetCellAppID = 0;
-
-	uint64 epoch = 0;
-	uint8 abort = 0;
-	s >> teleportEntityID >> sourceCellAppID >> targetCellAppID >> epoch >> abort;
-	if (sourceCellAppID == 0 || targetCellAppID == 0 || !epoch || abort > 1 ||
-		(g_componentID != sourceCellAppID && g_componentID != targetCellAppID))
+	const auto& [teleportEntityID, sourceCellAppID, targetCellAppID, epoch, action, receiverProcess] = completion;
+	s.done();
+	const auto baseID = pChannel->componentID();
+	if (action == TeleportStatus::FINISH_TARGET)
 	{
-		WARNING_MSG(fmt::format("Cellapp::reqTeleportToCellAppOver: rejected invalid route, "
-			"entity={}, sourceCellAppID={}, targetCellAppID={}, localCellAppID={}.\n",
-			teleportEntityID, sourceCellAppID, targetCellAppID, g_componentID));
-		s.done();
+		const auto staged = incomingTeleports_.find(teleportEntityID);
+		if (staged != incomingTeleports_.end())
+		{
+			const auto& pending = staged->second;
+			if (pending.base != baseID || pending.source != sourceCellAppID || pending.epoch != epoch)
+				return;
+			auto incoming = takeIncomingTeleport(staged);
+			if (!activateIncomingTeleport(teleportEntityID, incoming, *pChannel))
+				sendTeleportStatus(pChannel, teleportEntityID, sourceCellAppID, epoch, TeleportStatus::TARGET_UNAVAILABLE);
+		}
+		else
+		{
+			const auto* entity = findEntity(teleportEntityID);
+			const bool activated = entity && !entity->isDestroyed() && entity->isReal() &&
+				entity->routingEpoch() == epoch && entity->migrationRelayCell() == sourceCellAppID &&
+				entity->baseEntityCall() && entity->baseEntityCall()->componentID() == baseID;
+			sendTeleportStatus(pChannel, teleportEntityID, sourceCellAppID, epoch,
+				activated ? TeleportStatus::TARGET_FINISHED : TeleportStatus::TARGET_UNAVAILABLE);
+		}
 		return;
 	}
-	
+	if (action == TeleportStatus::RELEASE_SOURCE)
+	{
+		const auto pending = outgoingTeleports_.find(teleportEntityID);
+		if (pending != outgoingTeleports_.end())
+		{
+			const auto& source = *pending->second;
+			if (source.base != baseID || source.epoch != epoch || source.target != targetCellAppID || source.restored)
+				return;
+			auto* entity = findEntity(teleportEntityID);
+			if (entity && (entity->isReal() || entity->routingEpoch() != epoch || entity->realCell() != targetCellAppID))
+				return;
+			outgoingTeleports_.erase(pending);
+			if (entity)
+				destroyEntity(teleportEntityID, false);
+		}
+		sendTeleportStatus(pChannel, teleportEntityID, sourceCellAppID, epoch, TeleportStatus::SOURCE_RELEASED,
+			0, nullptr, {}, targetCellAppID);
+		return;
+	}
+
 	// 某些情况下实体可能此时找不到了，例如：副本销毁了
 	Entity* entity = Cellapp::getSingleton().findEntity(teleportEntityID);
 	if(entity == NULL)
@@ -4840,7 +5133,7 @@ void Cellapp::reqTeleportToCellAppOver(Network::Channel* pChannel, MemoryStream&
 		s.done();
 		return;
 	}
-	if (abort)
+	if (action == TeleportStatus::RESTORE_SOURCE)
 	{
 		if (g_componentID == sourceCellAppID && sourceCellAppID != targetCellAppID)
 			restoreTeleportSource(teleportEntityID, targetCellAppID, epoch);
@@ -4893,7 +5186,6 @@ void Cellapp::reqTeleportToCellAppOver(Network::Channel* pChannel, MemoryStream&
 		}
 
 		entity->removeFlags(ENTITY_FLAGS_TELEPORT_START);
-		entity->targetTeleportBackup() = {};
 	}
 }
 
