@@ -1341,7 +1341,8 @@ void Cellappmgr::watchPartitionCell(Network::Channel& channel, const Components:
 	if (!watch)
 		return;
 	disconnectedCellProcesses_.erase({source.cid, process});
-	partitionCellProcesses_.emplace(source.cid, PartitionCellProcess{channel.sessionEpoch(), process, std::move(watch)});
+	partitionCellProcesses_.emplace(source.cid,
+		PartitionCellProcess{channel.sessionEpoch(), process, *source.pIntAddr, std::move(watch)});
 	INFO_MSG(fmt::format("Cellappmgr::cellRecovery: monitoring CellApp process, cellapp={}, session={}, pid={}.\n",
 		source.cid, channel.sessionEpoch(), identity.pid));
 }
@@ -1378,8 +1379,7 @@ void Cellappmgr::onSpaceLayoutCellLost(COMPONENT_ID cid, uint64 session)
 	const auto process = partitionCellProcesses_.find(cid);
 	if (process != partitionCellProcesses_.end() && process->second.session == session)
 	{
-		lost.process = process->second.process;
-		lost.watch = std::move(process->second.watch);
+		static_cast<PartitionCellProcess&>(lost) = std::move(process->second);
 		partitionCellProcesses_.erase(process);
 	}
 	if (!lost.layouts.empty())
@@ -1389,10 +1389,10 @@ void Cellappmgr::onSpaceLayoutCellLost(COMPONENT_ID cid, uint64 session)
 		lostPartitionCells_.try_emplace(cid, std::move(lost));
 	}
 	else if (lost.watch)
-		disconnectedCellProcesses_.try_emplace({cid, lost.process}, std::move(lost.watch));
+		disconnectedCellProcesses_.try_emplace({cid, lost.process}, std::move(static_cast<PartitionCellProcess&>(lost)));
 }
 
-void Cellappmgr::notifyCellProcessExit(COMPONENT_ID cid, uint64 process)
+void Cellappmgr::notifyCellProcessExit(COMPONENT_ID cid, uint64 process, const Network::Address& address)
 {
 	auto notify = [&](COMPONENT_TYPE type, const Network::MessageHandler& message)
 	{
@@ -1404,6 +1404,8 @@ void Cellappmgr::notifyCellProcessExit(COMPONENT_ID cid, uint64 process)
 			auto* bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
 			bundle->newMessage(message);
 			(*bundle) << cid << process;
+			if (type == BASEAPP_TYPE)
+				(*bundle) << address.ip << address.port;
 			channel->send(bundle);
 		}
 	};
@@ -1416,12 +1418,12 @@ void Cellappmgr::checkLostPartitionCells()
 	// 传送目标可以只承载旧式 Space，仍要确认该 Cell 进程是否已退出。
 	for (auto it = disconnectedCellProcesses_.begin(); it != disconnectedCellProcesses_.end();)
 	{
-		if (!it->second->exited())
+		if (!it->second.watch->exited())
 		{
 			++it;
 			continue;
 		}
-		notifyCellProcessExit(it->first.first, it->first.second);
+		notifyCellProcessExit(it->first.first, it->first.second, it->second.address);
 		INFO_MSG(fmt::format("Cellappmgr::cellRecovery: process exit confirmed, cellapp={}, process={}.\n",
 			it->first.first, it->first.second));
 		it = disconnectedCellProcesses_.erase(it);
@@ -1442,7 +1444,8 @@ void Cellappmgr::checkLostPartitionCells()
 		if (lost.layouts.empty())
 		{
 			if (lost.watch)
-				disconnectedCellProcesses_.try_emplace({it->first, lost.process}, std::move(lost.watch));
+				disconnectedCellProcesses_.try_emplace({it->first, lost.process},
+					std::move(static_cast<PartitionCellProcess&>(lost)));
 			it = lostPartitionCells_.erase(it);
 			continue;
 		}
@@ -1450,7 +1453,7 @@ void Cellappmgr::checkLostPartitionCells()
 		{
 			lost.exited = true;
 			lost.watch.reset();
-			notifyCellProcessExit(it->first, lost.process);
+			notifyCellProcessExit(it->first, lost.process, lost.address);
 			INFO_MSG(fmt::format("Cellappmgr::cellRecovery: process exit confirmed, cellapp={}, session={}, spaces={}.\n",
 				it->first, lost.session, lost.layouts.size()));
 			for (const auto& [space, version] : lost.layouts)

@@ -468,7 +468,7 @@ public:
 	*/
 	void onRequestRestoreCB(Network::Channel* pChannel, KBEngine::MemoryStream& s);
 	void onCellRecoveryScope(Network::Channel* channel, MemoryStream& stream);
-	void onCellProcessExit(Network::Channel* channel, COMPONENT_ID cid, uint64 process);
+	void onCellProcessExit(Network::Channel* channel, COMPONENT_ID cid, uint64 process, uint32 ip, uint16 port);
 	void onCellRecoveryPeerProcess(Network::Channel* channel, uint64 process);
 	bool hasConfirmedCellProcessExit(COMPONENT_ID cid, uint64 process) const;
 	void onRecoveryCellBackup(Network::Channel* channel, MemoryStream& stream);

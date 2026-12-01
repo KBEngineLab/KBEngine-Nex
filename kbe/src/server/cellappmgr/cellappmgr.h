@@ -202,7 +202,7 @@ protected:
 	void onSpaceLayoutCellLost(COMPONENT_ID cid, uint64 session);
 	void watchPartitionCell(Network::Channel& channel, const Components::ComponentInfos& source,
 		const CellRecovery::ProcessIdentity& identity, uint64 process);
-	void notifyCellProcessExit(COMPONENT_ID cid, uint64 process);
+	void notifyCellProcessExit(COMPONENT_ID cid, uint64 process, const Network::Address& address);
 	void checkLostPartitionCells();
 	uint64 lostPartitionCellsWaiting() const;
 	uint64 lostPartitionCellsExited() const;
@@ -211,15 +211,13 @@ protected:
 	{
 		uint64 session = 0;
 		uint64 process = 0;
+		Network::Address address;
 		std::unique_ptr<CellRecovery::ProcessWatch> watch;
 	};
 
-	struct LostPartitionCell
+	struct LostPartitionCell : PartitionCellProcess
 	{
-		uint64 session = 0;
-		uint64 process = 0;
 		std::map<SPACE_ID, uint64> layouts;
-		std::unique_ptr<CellRecovery::ProcessWatch> watch;
 		bool exited = false;
 	};
 
@@ -244,7 +242,7 @@ protected:
 	std::set<SPACE_ID> closedSpacesWithCellLoss_;
 	std::map<COMPONENT_ID, PartitionCellProcess> partitionCellProcesses_;
 	std::map<COMPONENT_ID, LostPartitionCell> lostPartitionCells_;
-	std::map<std::pair<COMPONENT_ID, uint64>, std::unique_ptr<CellRecovery::ProcessWatch>> disconnectedCellProcesses_;
+	std::map<std::pair<COMPONENT_ID, uint64>, PartitionCellProcess> disconnectedCellProcesses_;
 	uint64 nextSpaceLayoutCheck_ = 0;
 	SPACE_ID lastReplacementSpaceChecked_ = 0;
 	struct BalanceProbe

@@ -25,7 +25,7 @@ void sendRecoveryAction(Network::Channel& target, const CellRecovery::StageKey& 
 }
 }
 
-void Baseapp::onCellProcessExit(Network::Channel* channel, COMPONENT_ID cid, uint64 process)
+void Baseapp::onCellProcessExit(Network::Channel* channel, COMPONENT_ID cid, uint64 process, uint32 ip, uint16 port)
 {
 	if (!channel || channel->isExternal() || channel->isDestroyed() || channel->condemn() != 0 ||
 		channel != Components::getSingleton().getCellappmgrChannel() || !cid || !process || isShuttingdown())
@@ -40,7 +40,7 @@ void Baseapp::onCellProcessExit(Network::Channel* channel, COMPONENT_ID cid, uin
 			++it;
 	}
 	// 保留到本轮传送登记和下一次重试都能看到退出确认。
-	recentCellProcessExits_[{cid, process}] = now + 30 * stampsPerSecond();
+	const auto first = recentCellProcessExits_.insert_or_assign({cid, process}, now + 30 * stampsPerSecond()).second;
 	const auto reconnecting = recoveryPeers_.find(cid);
 	if (reconnecting != recoveryPeers_.end() && reconnecting->second.process == process)
 		forgetRecoveryPeer(cid);
@@ -67,6 +67,10 @@ void Baseapp::onCellProcessExit(Network::Channel* channel, COMPONENT_ID cid, uin
 			activation.targetProcess == process)
 			activation.targetExited = true;
 	}
+
+	// 地址属于退出实例，不能在同一组件 ID 已重连时从当前连接读取。
+	if (first && ip && port && ServerConfig::getSingleton().getCellAppMgr().cellappmgr_space_partitioning_enabled)
+		notifyCellAppDeath(Network::Address(ip, port));
 }
 
 bool Baseapp::hasConfirmedCellProcessExit(COMPONENT_ID cid, uint64 process) const
