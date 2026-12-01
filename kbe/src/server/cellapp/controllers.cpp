@@ -126,11 +126,15 @@ void Controllers::addToStream(KBEngine::MemoryStream& s, bool proximityOnly)
 //-------------------------------------------------------------------------------------
 void Controllers::createFromStream(KBEngine::MemoryStream& s, bool strict)
 {
+	Entity* entity = Cellapp::getSingleton().findEntity(entityID_);
+	KBE_ASSERT(entity);
+	readFromStream(s, entity, strict);
+}
+
+void Controllers::readFromStream(KBEngine::MemoryStream& s, Entity* entity, bool strict)
+{
 	uint32 size = 0;
 	s >> lastid_ >> size;
-
-	Entity* pEntity = Cellapp::getSingleton().findEntity(entityID_);
-	KBE_ASSERT(pEntity);
 
 	for(uint32 i=0; i<size; ++i)
 	{
@@ -144,7 +148,7 @@ void Controllers::createFromStream(KBEngine::MemoryStream& s, bool strict)
 		switch(type)
 		{
 		case Controller::CONTROLLER_TYPE_PROXIMITY:
-			pController = KBEShared_ptr<Controller>(new ProximityController(pEntity));
+			pController = KBEShared_ptr<Controller>(new ProximityController(entity));
 			break;
 		case Controller::CONTROLLER_TYPE_ROTATE:
 		case Controller::CONTROLLER_TYPE_MOVE:

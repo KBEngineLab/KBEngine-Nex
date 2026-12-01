@@ -647,8 +647,12 @@ public:
 	struct PreparedCellHandoff;
 	std::shared_ptr<PreparedCellHandoff> prepareCellHandoff(MemoryStream& snapshot);
 	bool activateCellHandoff(PreparedCellHandoff& prepared, MemoryStream& snapshot);
+	static bool validateTeleportSnapshot(MemoryStream& snapshot, ScriptDefModule& module, ENTITY_ID id,
+		SPACE_ID origin, COMPONENT_ID base);
 
 private:
+	static std::shared_ptr<PreparedCellHandoff> readMigrationSnapshot(MemoryStream& snapshot,
+		ScriptDefModule& module, ENTITY_ID id, SPACE_ID origin, Entity* handoffTarget);
 	void promoteGhost(COMPONENT_ID ghostCell);
 	void restoreSnapshotCalls(COMPONENT_ID base, ENTITY_ID controller);
 	Witness* createRestoredWitness();

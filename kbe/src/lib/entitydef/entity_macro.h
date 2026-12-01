@@ -566,10 +566,16 @@ public:																										\
 	PyObject* createCellDataFromStream(MemoryStream* mstream, bool requireComplete = false,					\
 		const CellDataValueReader* readValue = nullptr)														\
 	{																										\
+		return readCellDataFromStream(mstream, *pScriptModule_, id(), requireComplete, readValue);				\
+	}																										\
+																											\
+	static PyObject* readCellDataFromStream(MemoryStream* mstream, ScriptDefModule& module,					\
+		ENTITY_ID entityID, bool requireComplete, const CellDataValueReader* readValue)						\
+	{																										\
 		/* 组件默认值解析依赖当前实体和 Cell 域，必须在读取任何属性前建立上下文。 */						\
 		/* Component default parsing depends on the current entity and Cell domain, so bind the context before reading properties. */\
 		EntityDef::context().currComponentType = CELLAPP_TYPE;												\
-		EntityDef::context().currEntityID = id();															\
+		EntityDef::context().currEntityID = entityID;															\
 																															\
 		std::unique_ptr<PyObject, decltype(&Py_DecRef)> dict(PyDict_New(), Py_DecRef);							\
 		if (!dict)																							\
@@ -581,7 +587,7 @@ public:																										\
 		ADD_POSDIR_TO_PYDICT(cellData, pos, dir);															\
 																											\
 		ScriptDefModule::PROPERTYDESCRIPTION_UIDMAP& propertyDescrs =										\
-								pScriptModule_->getCellPropertyDescriptions_uidmap();						\
+								module.getCellPropertyDescriptions_uidmap();								\
 																											\
 		size_t count = propertyDescrs.size();															\
 																											\
@@ -615,7 +621,7 @@ public:																										\
 				return nullptr;																				\
 			if(iter == propertyDescrs.end())																\
 			{																								\
-				ERROR_MSG(fmt::format("{}::createCellDataFromStream: not found uid({})! entityID={}\n", scriptName(), uid, id()));	\
+				ERROR_MSG(fmt::format("{}::createCellDataFromStream: not found uid({})! entityID={}\n", module.getName(), uid, entityID));	\
 				break;																						\
 			}																								\
 																											\

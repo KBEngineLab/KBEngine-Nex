@@ -33,6 +33,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "network/fixed_messages.h"
 #include "client_lib/client_interface.h"
 #include "common/sha1.h"
+#include <utility>
 
 #ifndef CODE_INLINE
 #include "entity.inl"
@@ -1281,9 +1282,16 @@ void Entity::loseCell()
 	cellBackupWait_ = {};
 	creatingCell_ = false;
 	createdSpace_ = false;
-	
-	CALL_COMPONENTS_AND_ENTITY_METHOD(this,
-		SCRIPT_OBJECT_CALL_ARGS0(pyTempObj, const_cast<char*>("onLoseCell"), GETERR));
+
+	// 清空旧路由和迁移状态后才通知失败，避免脚本重入或重试回执重复结算。
+	const auto teleportFailed = std::exchange(notifyTeleportFailureOnCellLoss_, false);
+	if (teleportFailed)
+		onTeleportFailure();
+	if (!teleportFailed || !isDestroyed())
+	{
+		CALL_COMPONENTS_AND_ENTITY_METHOD(this,
+			SCRIPT_OBJECT_CALL_ARGS0(pyTempObj, const_cast<char*>("onLoseCell"), GETERR));
+	}
 
 	if (!isDestroyed())
 		invokeWriteToDBCallback(archive.callback, false);
@@ -1307,6 +1315,7 @@ void Entity::onRestore()
 
 	SCOPED_PROFILE(SCRIPTCALL_PROFILE);
 
+	notifyTeleportFailureOnCellLoss_ = false;
 	CALL_ENTITY_AND_COMPONENTS_METHOD(this,
 		SCRIPT_OBJECT_CALL_ARGS0(pyTempObj, const_cast<char*>("onRestore"), GETERR));
 
@@ -2682,6 +2691,8 @@ void Entity::finishCommittedTeleport()
 	const bool legacy = migrationTargetExited_ && migrationTargetLegacy_;
 	auto loss = std::move(migrationTargetLoss_);
 	resetTeleport();
+	// 已提交的目标有恢复路径时，只有恢复最终丢失 Cell 才报告传送失败。
+	notifyTeleportFailureOnCellLoss_ = removed || legacy || bool(loss);
 	if (removed)
 		loseCell();
 	else if (loss)
@@ -2775,6 +2786,15 @@ bool Entity::prepareLegacyTeleportRecovery(const CellRecovery::LostReal& loss)
 	onCellAppDeath(true);
 	installCellDataAttr(decoded.get());
 	return !isDestroyed();
+}
+
+void Entity::onLegacyRestoreSpaceMissing()
+{
+	// 已提交传送仍欠脚本一个失败结果；先通知，再由 onLoseCell 决定如何清理。
+	if (notifyTeleportFailureOnCellLoss_)
+		loseCell();
+	else
+		destroy();
 }
 
 bool Entity::canReserveCellTransfer(COMPONENT_ID source, SPACE_ID origin, uint64 epoch,
@@ -3309,6 +3329,7 @@ void Entity::onMigrationCellappPrepared(Network::Channel* pChannel, MemoryStream
 			{
 				WARNING_MSG(fmt::format("{}::onMigrationCellappPrepared: committed target rejected activation, "
 					"entity={}, epoch={}, cellapp={}.\n", scriptName(), id(), epoch, targetCellAppID));
+				notifyTeleportFailureOnCellLoss_ = true;
 				loseCell();
 			}
 		}

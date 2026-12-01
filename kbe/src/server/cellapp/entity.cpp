@@ -5496,6 +5496,31 @@ struct Entity::PreparedCellHandoff
 
 std::shared_ptr<Entity::PreparedCellHandoff> Entity::prepareCellHandoff(MemoryStream& s)
 {
+	return readMigrationSnapshot(s, *pScriptModule(), id(), spaceID(), this);
+}
+
+bool Entity::validateTeleportSnapshot(MemoryStream& s, ScriptDefModule& module, ENTITY_ID id,
+	SPACE_ID origin, COMPONENT_ID base)
+{
+	const auto offset = s.rpos();
+	const auto previousContext = EntityDef::context();
+	std::shared_ptr<PreparedCellHandoff> prepared;
+	try
+	{
+		prepared = readMigrationSnapshot(s, module, id, origin, nullptr);
+	}
+	catch (const MemoryStreamException&)
+	{
+	}
+	s.rpos(offset);
+	EntityDef::context() = previousContext;
+	SCRIPT_ERROR_CHECK();
+	return prepared && prepared->base == base;
+}
+
+std::shared_ptr<Entity::PreparedCellHandoff> Entity::readMigrationSnapshot(MemoryStream& s,
+	ScriptDefModule& module, ENTITY_ID id, SPACE_ID origin, Entity* handoffTarget)
+{
 	auto prepared = std::make_shared<PreparedCellHandoff>();
 	ENTITY_SCRIPT_UID type;
 	SPACE_ID space;
@@ -5503,7 +5528,7 @@ std::shared_ptr<Entity::PreparedCellHandoff> Entity::prepareCellHandoff(MemorySt
 	s >> type >> prepared->routeVersion >> space >> destroyed >> prepared->onGround >>
 		prepared->topSpeed >> prepared->topSpeedY >> prepared->layer >> prepared->base >>
 		customVolatile >> prepared->controller;
-	if (destroyed || space != spaceID() || type != pScriptModule()->getUType() || !prepared->base)
+	if (destroyed || space != origin || type != module.getUType() || !prepared->base)
 		return {};
 
 	for (auto& digest : prepared->persistentDigest)
@@ -5537,14 +5562,14 @@ std::shared_ptr<Entity::PreparedCellHandoff> Entity::prepareCellHandoff(MemorySt
 		}
 		return property.createFromStream(&stream);
 	};
-	prepared->cellData = PyObjectPtr(createCellDataFromStream(&s, true, &readValue), PyObjectPtr::STEAL_REF);
+	prepared->cellData = PyObjectPtr(readCellDataFromStream(&s, module, id, true, &readValue), PyObjectPtr::STEAL_REF);
 	if (!prepared->cellData)
 		return {};
 
 	s >> hasMove;
 	if (hasMove)
 	{
-		prepared->move.reset(new MoveController(this));
+		prepared->move.reset(new MoveController(handoffTarget));
 		prepared->moveHandler = prepared->move->readHandler(s, &prepared->moveArg);
 		if (!prepared->move->id())
 			return {};
@@ -5552,28 +5577,43 @@ std::shared_ptr<Entity::PreparedCellHandoff> Entity::prepareCellHandoff(MemorySt
 	s >> hasTurn;
 	if (hasTurn)
 	{
-		prepared->turn.reset(new TurnController(this));
+		prepared->turn.reset(new TurnController(handoffTarget));
 		prepared->turnHandler = prepared->turn->readHandler(s, &prepared->turnArg);
 		if (!prepared->turn->id() || (hasMove && prepared->turn->id() == prepared->move->id()))
 			return {};
 	}
 	s >> hasControllers;
 	if (hasMove || hasTurn || hasControllers)
-		prepared->controllers = std::make_unique<Controllers>(id());
+		prepared->controllers = std::make_unique<Controllers>(id);
 	if (hasMove)
 		prepared->controllers->add(prepared->move);
 	if (hasTurn)
 		prepared->controllers->add(prepared->turn);
 	if (hasControllers)
-		prepared->controllers->createFromStream(s, true);
+		prepared->controllers->readFromStream(s, handoffTarget, true);
 
 	uint32 observers;
-	s >> observers >> hasWitness;
-	// 同 Space 交接保留 Ghost 上观察者的关系，源快照不携带观察者列表。
-	if (observers)
+	s >> observers;
+	// 同 Space 交接保留 Ghost 上的观察关系；显式传送快照仍会携带源端观察者编号。
+	if ((handoffTarget && observers) || observers > s.length() / sizeof(ENTITY_ID))
 		return {};
+	s.read_skip(observers * sizeof(ENTITY_ID));
+	s >> hasWitness;
 	if (hasWitness)
-		prepared->view = Witness::readHandoffView(s);
+	{
+		if (handoffTarget)
+			prepared->view = Witness::readHandoffView(s);
+		else
+		{
+			float radius, hysteresis;
+			uint16 aliases;
+			uint32 entries;
+			s >> radius >> hysteresis >> aliases >> entries;
+			// 显式换图重新建立客户端视野，同版本发送端不会迁移旧的视野别名。
+			if (aliases || entries)
+				return {};
+		}
+	}
 
 	uint32 timerCount;
 	s >> timerCount;

@@ -868,6 +868,13 @@ def verify_layout_removal(cells, result, base, origin_space, output):
         ),
         lambda state: all(state),
     )
+    # 把回调结果留在源实体上，验证回滚保留的是原 Real，且不会重复通知。
+    origin.evaluate(
+        f"(setattr(KBEngine.entities[{second}], 'layout_test_failures', []), "
+        f"setattr(KBEngine.entities[{second}], 'onTeleportFailure', lambda: "
+        "(lambda entity: entity.layout_test_failures.append(entity.spaceID))"
+        f"(KBEngine.entities[{second}])))"
+    )
 
     def entity_is_real(console, eid, expected_space):
         return console.evaluate(
@@ -923,10 +930,14 @@ def verify_layout_removal(cells, result, base, origin_space, output):
     require(origin.evaluate(f"KBEngine.entities.get({first}) is None"),
             "已有迁移没有提交并清理源端")
     require(entity_is_real(origin, second, origin_space["space"]), "被拒绝的迁移未保留源端 Real")
+    require(origin.evaluate(f"KBEngine.entities[{second}].layout_test_failures") == [origin_space["space"]],
+            "源端回滚未在原 Space 恰好派发一次 onTeleportFailure")
+    origin.evaluate(f"delattr(KBEngine.entities[{second}], 'onTeleportFailure')")
     origin.evaluate(f"KBEngine.entities[{second}].destroy()")
     remove_route = f"del KBEngine.globalData[{route_key!r}]"
     base.evaluate(f"exec({remove_route!r})")
     result["logical_space_removed"] = True
     result["pending_migration_protected"] = True
     result["local_creation_rejected_while_releasing"] = True
+    result["rejected_teleport_failure_callback"] = True
     print(f"SPACE_LAYOUT_REMOVAL_PASS space={space_id}", flush=True)

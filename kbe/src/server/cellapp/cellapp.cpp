@@ -5284,17 +5284,29 @@ void Cellapp::reqTeleportToCellAppPrepare(Network::Channel* pChannel, MemoryStre
 		const auto staged = incomingTeleports_.find(teleportEntityID);
 		if (staged != incomingTeleports_.end())
 		{
-			const auto& pending = staged->second;
+			auto& pending = staged->second;
 			if (pending.base != pChannel->componentID() || pending.epoch != epoch ||
 				pending.source != sourceCellAppID || pending.sourceProcess != request.sourceProcess)
 				return;
 			const auto* space = Spaces::findSpace(pending.space);
+			auto* module = EntityDef::findScriptModule(pending.type);
+			const auto* existing = findEntity(teleportEntityID);
 			// 关闭前已暂存的迁移保留 Space，必须能完成；关闭后的新迁入在暂存时拒绝。
-			if (request.action != PrepareAction::DiscardTarget && !isShuttingdown() && space && space->isGood())
+			if (request.action != PrepareAction::DiscardTarget && !isShuttingdown() && space && space->isGood() &&
+				module && module->hasCell() && (!existing || (existing->isBoundaryGhost() &&
+					existing->realCell() == sourceCellAppID && existing->pScriptModule()->getUType() == pending.type)))
 			{
-				sendTeleportStatus(pChannel, teleportEntityID, sourceCellAppID, epoch, TeleportStatus::READY,
-					pending.space, pending.transfer.backup->get(), pending.transfer.digest);
-				return;
+				// 先验证可无副作用读取的部分；自定义解码和实体激活仍必须等待源端释放。
+				if (pending.snapshotValidated || Entity::validateTeleportSnapshot(*pending.transfer.snapshot->get(),
+					*module, teleportEntityID, pending.origin, pending.base))
+				{
+					pending.snapshotValidated = true;
+					sendTeleportStatus(pChannel, teleportEntityID, sourceCellAppID, epoch, TeleportStatus::READY,
+						pending.space, pending.transfer.backup->get(), pending.transfer.digest);
+					return;
+				}
+				WARNING_MSG(fmt::format("Cellapp::reqTeleportToCellAppPrepare: rejected migration snapshot, "
+					"entity={}, source={}, epoch={}.\n", teleportEntityID, sourceCellAppID, epoch));
 			}
 			takeIncomingTeleport(staged);
 		}
@@ -5359,7 +5371,7 @@ void Cellapp::reqTeleportToCellAppOver(Network::Channel* pChannel, MemoryStream&
 			if (pending.base != baseID || pending.source != sourceCellAppID || pending.epoch != epoch)
 				return;
 			auto incoming = takeIncomingTeleport(staged);
-			if (!activateIncomingTeleport(teleportEntityID, incoming, *pChannel))
+			if (!incoming.snapshotValidated || !activateIncomingTeleport(teleportEntityID, incoming, *pChannel))
 				sendTeleportStatus(pChannel, teleportEntityID, sourceCellAppID, epoch, TeleportStatus::TARGET_UNAVAILABLE);
 		}
 		else

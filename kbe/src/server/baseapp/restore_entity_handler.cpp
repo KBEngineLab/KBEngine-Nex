@@ -323,13 +323,10 @@ bool RestoreEntityHandler::process()
 					}
 					else
 					{
-						ENTITY_ID delID = pEntity->id();
-
-						pEntity->destroy();
-						WARNING_MSG(fmt::format("RestoreEntityHandler::process({}): not fount spaceCell, killed pEntity({})!", 
-							cellappID_, delID));
-
 						iter = entities_.erase(iter);
+						WARNING_MSG(fmt::format("RestoreEntityHandler::process({}): no restored Cell for space={}, entity={}.\n",
+							cellappID_, pEntity->spaceID(), pEntity->id()));
+						pEntity->onLegacyRestoreSpaceMissing();
 						continue;
 					}
 				}

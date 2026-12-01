@@ -282,6 +282,7 @@ public:
 	void confirmTeleportPeerExit(COMPONENT_ID cid, uint64 process);
 	void onLegacyTeleportSourceScope(COMPONENT_ID cid, SPACE_ID space);
 	bool prepareLegacyTeleportRecovery(const CellRecovery::LostReal& loss);
+	void onLegacyRestoreSpaceMissing();
 	bool hasPendingCellTransfer() const
 	{
 		return cellHandoffAction_ != CellHandoff::NONE || migrationEpoch_ != 0;
@@ -423,6 +424,7 @@ protected:
 	bool									migrationTargetExited_ = false;
 	bool									migrationTargetLegacy_ = false;
 	bool									migrationTargetSpaceRemoved_ = false;
+	bool									notifyTeleportFailureOnCellLoss_ = false;
 	CellHandoff::Action						migrationCompletionAction_ = CellHandoff::NONE;
 	std::unique_ptr<CellRecovery::LostReal>	migrationTargetLoss_;
 	bool									migrationDiscardPending_ = false;

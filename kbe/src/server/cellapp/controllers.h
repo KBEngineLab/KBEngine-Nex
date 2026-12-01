@@ -44,6 +44,7 @@ public:
 
 	void addToStream(KBEngine::MemoryStream& s, bool proximityOnly = false);
 	void createFromStream(KBEngine::MemoryStream& s, bool strict = false);
+	void readFromStream(KBEngine::MemoryStream& s, Entity* entity, bool strict);
 	void installPrepared(const Controllers& prepared);
 
 private:

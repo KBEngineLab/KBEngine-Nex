@@ -416,6 +416,7 @@ protected:
 		Position3D pos;
 		Direction3D dir;
 		StagedCellTransfer transfer;
+		bool snapshotValidated = false;
 	};
 	void stageIncomingTeleport(Network::Channel& source, MemoryStream& stream, ENTITY_ID id,
 		IncomingTeleport&& incoming);
