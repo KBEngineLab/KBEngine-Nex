@@ -981,7 +981,8 @@ void Entity::onCreateCellFailure(void)
 		createdSpace_ = false;
 	cellBackupWait_ = {};
 
-	SCRIPT_OBJECT_CALL_ARGS0(this, const_cast<char*>("onCreateCellFailure"), false);
+	CALL_ENTITY_AND_COMPONENTS_METHOD(this,
+		SCRIPT_OBJECT_CALL_ARGS0(pyTempObj, const_cast<char*>("onCreateCellFailure"), GETERR));
 }
 
 //-------------------------------------------------------------------------------------
@@ -1171,7 +1172,10 @@ void Entity::onGetCell(Network::Channel* pChannel, COMPONENT_ID componentID)
 		cellEntityCall_ = new EntityCall(pScriptModule_, NULL, componentID, id_, ENTITYCALL_TYPE_CELL);
 
 	if(!inRestore_)
-		SCRIPT_OBJECT_CALL_ARGS0(this, const_cast<char*>("onGetCell"), false);
+	{
+		CALL_ENTITY_AND_COMPONENTS_METHOD(this,
+			SCRIPT_OBJECT_CALL_ARGS0(pyTempObj, const_cast<char*>("onGetCell"), GETERR));
+	}
 
 	if (!isDestroyed() && hasFlags(ENTITY_FLAGS_DESTROY_AFTER_GETCELL))
 	{
@@ -1303,7 +1307,8 @@ void Entity::onRestore()
 
 	SCOPED_PROFILE(SCRIPTCALL_PROFILE);
 
-	SCRIPT_OBJECT_CALL_ARGS0(this, const_cast<char*>("onRestore"), false);
+	CALL_ENTITY_AND_COMPONENTS_METHOD(this,
+		SCRIPT_OBJECT_CALL_ARGS0(pyTempObj, const_cast<char*>("onRestore"), GETERR));
 
 	inRestore_ = false;
 	isArchiveing_ = false;
@@ -2229,7 +2234,8 @@ void Entity::onTeleportFailure()
 {
 	SCOPED_PROFILE(SCRIPTCALL_PROFILE);
 
-	SCRIPT_OBJECT_CALL_ARGS0(this, const_cast<char*>("onTeleportFailure"), false);
+	CALL_ENTITY_AND_COMPONENTS_METHOD(this,
+		SCRIPT_OBJECT_CALL_ARGS0(pyTempObj, const_cast<char*>("onTeleportFailure"), GETERR));
 }
 
 //-------------------------------------------------------------------------------------
@@ -2238,7 +2244,8 @@ void Entity::onTeleportSuccess(SPACE_ID spaceID)
 	SCOPED_PROFILE(SCRIPTCALL_PROFILE);
 
 	this->spaceID(spaceID);
-	SCRIPT_OBJECT_CALL_ARGS0(this, const_cast<char*>("onTeleportSuccess"), false);
+	CALL_ENTITY_AND_COMPONENTS_METHOD(this,
+		SCRIPT_OBJECT_CALL_ARGS0(pyTempObj, const_cast<char*>("onTeleportSuccess"), GETERR));
 }
 
 namespace
