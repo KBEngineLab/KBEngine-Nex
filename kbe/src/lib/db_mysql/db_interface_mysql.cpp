@@ -751,12 +751,18 @@ const char* DBInterfaceMysql::c_str()
 //-------------------------------------------------------------------------------------
 const char* DBInterfaceMysql::getstrerror()
 {
+	if (!pMysql_)
+		return "database connection is not attached";
+
 	return mysql_error(pMysql_);
 }
 
 //-------------------------------------------------------------------------------------
 int DBInterfaceMysql::getlasterror()
 {
+	if (!pMysql_)
+		return 0;
+
 	return mysql_errno(pMysql_);
 }
 
@@ -802,8 +808,10 @@ void DBInterfaceMysql::getFields(TABLE_FIELDS& outs, const char* tableName)
 //-------------------------------------------------------------------------------------
 bool DBInterfaceMysql::lock()
 {
-	lock_.start();
-	return true;
+	if (!pMysql_ && !reattach())
+		return false;
+
+	return lock_.start();
 }
 
 //-------------------------------------------------------------------------------------

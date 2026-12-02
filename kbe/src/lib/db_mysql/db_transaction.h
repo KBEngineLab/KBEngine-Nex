@@ -35,7 +35,7 @@ public:
 	DBTransaction(DBInterface* pdbi, bool autostart = true);
 	~DBTransaction();
 	
-	void start();
+	bool start();
 	void end();
 
 	DBTransactionResult commit();

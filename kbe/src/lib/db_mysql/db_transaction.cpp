@@ -52,23 +52,16 @@ DBTransaction::~DBTransaction()
 }
 
 //-------------------------------------------------------------------------------------
-void DBTransaction::start()
+bool DBTransaction::start()
 {
 	committed_ = false;
 
-	try
-	{
-		pdbi_->query(SQL_START_TRANSACTION, false);
-	}
-	catch (DBException & e)
-	{
-		bool ret = static_cast<DBInterfaceMysql*>(pdbi_)->processException(e);
-		KBE_ASSERT(ret);
-
-		pdbi_->query(SQL_START_TRANSACTION, false);
-	}
+	// 事务启动失败交由 DB 工作线程分类、重试或报告；不能因不可重试错误终止整个进程。
+	if (!pdbi_->query(SQL_START_TRANSACTION, false))
+		return false;
 
 	static_cast<DBInterfaceMysql*>(pdbi_)->inTransaction(true);
+	return true;
 }
 
 //-------------------------------------------------------------------------------------

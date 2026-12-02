@@ -26,6 +26,9 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 
 namespace KBEngine { 
 
+// MySQL 服务端错误码在部分 Connector/C 头文件中未定义，但 mysql_errno() 仍会返回该协议编号。
+static const unsigned int MYSQL_ER_CLIENT_INTERACTION_TIMEOUT = 4031;
+
 //-------------------------------------------------------------------------------------
 DBException::DBException(DBInterface* pdbi) :
 	errStr_(pdbi ? mysql_error(static_cast<DBInterfaceMysql*>(pdbi)->mysql()) : ""),
@@ -60,6 +63,7 @@ bool DBException::isLostConnection() const
 	case CR_SERVER_LOST:
 	case CR_SSL_CONNECTION_ERROR:
 	case CR_SERVER_LOST_EXTENDED:
+	case MYSQL_ER_CLIENT_INTERACTION_TIMEOUT:
 		return true;
 	default:
 		return false;
