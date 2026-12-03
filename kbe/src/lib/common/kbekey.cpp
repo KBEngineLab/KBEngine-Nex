@@ -39,18 +39,9 @@ KBE_RSA()
 		{
 			KBE_ASSERT(prikeyname.size() > 0);
 
-			bool key1 = loadPrivate(prikeyname);
-			bool key2 = loadPublic(pubkeyname);
-			KBE_ASSERT(key1 == key2);
-
-			if(!key1 && !key2)
-			{
-				bool ret = generateKey(pubkeyname, prikeyname);
-				KBE_ASSERT(ret);
-				key1 = loadPrivate(prikeyname);
-				key2 = loadPublic(pubkeyname);
-				KBE_ASSERT(key1 && key2);
-			}
+			const bool privateKeyLoaded = loadPrivate(prikeyname);
+			const bool publicKeyLoaded = loadPublic(pubkeyname);
+			KBE_ASSERT(privateKeyLoaded && publicKeyLoaded);
 		}
 		else
 		{

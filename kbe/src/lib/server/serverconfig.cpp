@@ -161,6 +161,18 @@ bool ServerConfig::loadConfig(std::string fileName)
 		email_service_config = xml->getValStr(rootNode);
 	}
 
+	rootNode = xml->getRootNode("credentialEncryption");
+	if (rootNode != NULL)
+	{
+		node = xml->enterNode(rootNode, "publicKeyPath");
+		if (node != NULL)
+			credentialEncryptionPublicKeyPath_ = strutil::kbe_trim(xml->getValStr(node));
+
+		node = xml->enterNode(rootNode, "privateKeyPath");
+		if (node != NULL)
+			credentialEncryptionPrivateKeyPath_ = strutil::kbe_trim(xml->getValStr(node));
+	}
+
 	rootNode = xml->getRootNode("packetAlwaysContainLength");
 	if(rootNode != NULL){
 		Network::g_packetAlwaysContainLength = xml->getValInt(rootNode) != 0;

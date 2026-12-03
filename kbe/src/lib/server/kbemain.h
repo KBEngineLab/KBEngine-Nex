@@ -219,6 +219,47 @@ inline bool checkComponentID(COMPONENT_TYPE componentType)
 	return true;
 }
 
+inline bool isAbsoluteCredentialKeyPath(const std::string& path)
+{
+	if (path.empty())
+		return false;
+
+#if KBE_PLATFORM == PLATFORM_WIN32
+	const char drive = path[0];
+	const bool hasDrive = (drive >= 'A' && drive <= 'Z') || (drive >= 'a' && drive <= 'z');
+	return path[0] == '/' || path[0] == '\\' ||
+		(hasDrive && path.size() >= 3 && path[1] == ':' && (path[2] == '/' || path[2] == '\\'));
+#else
+	return path[0] == '/';
+#endif
+}
+
+inline std::string resolveCredentialKeyPath(const std::string& path)
+{
+	if (isAbsoluteCredentialKeyPath(path))
+		return path;
+
+	std::string projectPath = Resmgr::getSingleton().getPyUserResPath() + path;
+	strutil::kbe_replace(projectPath, "\\", "/");
+	if (access(projectPath.c_str(), 0) == 0)
+		return projectPath;
+
+	return Resmgr::getSingleton().matchRes(path);
+}
+
+inline bool validateCredentialKeyPair(const std::string& publicKeyPath, const std::string& privateKeyPath)
+{
+	KBE_RSA keyPair;
+	if (!keyPair.loadPublic(publicKeyPath) || !keyPair.loadPrivate(privateKeyPath))
+		return false;
+
+	const std::string challenge = "KBEngine credential key validation";
+	std::string encrypted;
+	std::string decrypted;
+	return keyPair.encrypt(challenge, encrypted) > 0 &&
+		keyPair.decrypt(encrypted, decrypted) > 0 && decrypted == challenge;
+}
+
 template <class SERVER_APP>
 int kbeMainT(int argc, char * argv[], COMPONENT_TYPE componentType, 
 			int32 extlisteningPort_min = -1, int32 extlisteningPort_max = -1, const char * extlisteningInterface = "",
@@ -246,14 +287,28 @@ int kbeMainT(int argc, char * argv[], COMPONENT_TYPE componentType,
 
 	INFO_MSG( "-----------------------------------------------------------------------------------------\n\n\n");
 
-	std::string publicKeyPath = Resmgr::getSingleton().getPyUserResPath() + "key/" + "kbengine_public.key";
-	std::string privateKeyPath = Resmgr::getSingleton().getPyUserResPath() + "key/" + "kbengine_private.key";
+	const auto& configuredPublicKeyPath = g_kbeSrvConfig.credentialEncryptionPublicKeyPath();
+	const auto& configuredPrivateKeyPath = g_kbeSrvConfig.credentialEncryptionPrivateKeyPath();
+	const bool hasConfiguredPublicKey = !configuredPublicKeyPath.empty();
+	const bool hasConfiguredPrivateKey = !configuredPrivateKeyPath.empty();
+	std::string publicKeyPath;
+	std::string privateKeyPath;
 
-	bool isExsit = access(publicKeyPath.c_str(), 0) == 0 && access(privateKeyPath.c_str(), 0) == 0;
-	if (!isExsit)
+	if (!hasConfiguredPublicKey || !hasConfiguredPrivateKey)
 	{
-		publicKeyPath = Resmgr::getSingleton().matchPath("key/") + "kbengine_public.key";
-		privateKeyPath = Resmgr::getSingleton().matchPath("key/") + "kbengine_private.key";
+		ERROR_MSG("credentialEncryption requires non-empty publicKeyPath and privateKeyPath.\n");
+		DebugHelper::getSingleton().finalise();
+		return -1;
+	}
+
+	publicKeyPath = resolveCredentialKeyPath(configuredPublicKeyPath);
+	privateKeyPath = resolveCredentialKeyPath(configuredPrivateKeyPath);
+	if (!validateCredentialKeyPair(publicKeyPath, privateKeyPath))
+	{
+		ERROR_MSG(fmt::format("credentialEncryption key files are unreadable or do not match: publicKeyPath={}, privateKeyPath={}.\n",
+			publicKeyPath, privateKeyPath));
+		DebugHelper::getSingleton().finalise();
+		return -1;
 	}
 
 	KBEKey kbekey(publicKeyPath, privateKeyPath);

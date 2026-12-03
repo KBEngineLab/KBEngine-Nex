@@ -376,6 +376,8 @@ public:
 	bool matchesManagementAdminToken(const std::string& token) const;
 	const std::string& cellRecoveryKey() const { return cellRecoveryKey_; }
 	bool cellRecoveryTerminate() const { return cellRecoveryTerminate_; }
+	const std::string& credentialEncryptionPublicKeyPath() const { return credentialEncryptionPublicKeyPath_; }
+	const std::string& credentialEncryptionPrivateKeyPath() const { return credentialEncryptionPrivateKeyPath_; }
 	
 	INLINE ENGINE_COMPONENT_INFO& getCellApp(void);
 	INLINE ENGINE_COMPONENT_INFO& getBaseApp(void);
@@ -442,6 +444,8 @@ private:
 	ENGINE_COMPONENT_INFO _interfacesInfo;
 	std::string cellRecoveryKey_;
 	bool cellRecoveryTerminate_ = false;
+	std::string credentialEncryptionPublicKeyPath_;
+	std::string credentialEncryptionPrivateKeyPath_;
 
 public:
 	int16 gameUpdateHertz_;

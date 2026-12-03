@@ -339,6 +339,19 @@
 		(Email services, providing the account verification, password recovery, etc.)
 	-->
 	<email_service_config>server/email_service_defaults.xml</email_service_config>
+
+	<!-- 数据库和 SMTP 配置密码使用的 RSA 密钥路径。
+		项目配置可以覆盖这两个默认路径；路径为空、文件不可读或密钥不匹配时，服务端启动失败。
+		相对路径先从项目资源目录查找，再按 KBE_RES_PATH 查找，绝对路径直接使用。
+		RSA key paths for database and SMTP configuration passwords.
+		Project configuration may override these defaults. Startup fails if a path is empty,
+		a key file cannot be read, or the public and private keys do not match.
+		Relative paths are resolved from project resources first, then KBE_RES_PATH; absolute paths are used directly.
+	-->
+	<credentialEncryption>
+		<publicKeyPath>key/kbengine_public.key</publicKeyPath>
+		<privateKeyPath>key/kbengine_private.key</privateKeyPath>
+	</credentialEncryption>
 		
 	<interfaces>
 		<!-- Python 入口模块，默认加载 kbemain。
