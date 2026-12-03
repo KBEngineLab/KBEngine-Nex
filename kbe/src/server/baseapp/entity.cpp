@@ -2318,7 +2318,7 @@ bool Entity::retryCellHandoff()
 	}
 }
 
-void Entity::onPartitionCellExit(const CellRecovery::LostReal& loss)
+void Entity::onPartitionCellLost(const CellRecovery::LostReal& loss)
 {
 	using namespace CellHandoff;
 	const auto& route = cellHandoffRoute_;
@@ -2328,7 +2328,6 @@ void Entity::onPartitionCellExit(const CellRecovery::LostReal& loss)
 	if (migrationCompletionAction_ != NONE && cid == migrationAttemptTarget_ &&
 		migrationTargetProcess_ == loss.cellProcess && cellEntityCall()->componentID() == cid)
 	{
-		migrationTargetExited_ = true;
 		migrationTargetLoss_ = std::make_unique<CellRecovery::LostReal>(loss);
 		retryTeleport();
 		return;
@@ -2359,7 +2358,7 @@ void Entity::onPartitionCellExit(const CellRecovery::LostReal& loss)
 			restoreCellHandoffSource();
 			return;
 		}
-		// 目标已确认并接到路由时，不再等已退出的源回包。未切换时仍要等目标确认。
+		// 路由已切到目标时，不再等源 CellApp 回包；尚未切换时仍要确认目标状态。
 		if (current == route.target && cellHandoffAction_ == RELEASE_SOURCE)
 			cellHandoffAction_ = FINISH_TARGET;
 	}
@@ -2372,7 +2371,7 @@ void Entity::onPartitionCellExit(const CellRecovery::LostReal& loss)
 	}
 	else if (current == route.target && cellHandoffAction_ == RELEASE_SOURCE)
 	{
-		// 保留退出确认，继续清理源 Ghost。路由已经切换，源快照不能再恢复为 Real。
+		// 继续清理源 Ghost。路由已经切换，源快照不能再恢复为 Real。
 		if (!cellHandoffTargetLoss_)
 			cellHandoffTargetLoss_ = std::make_unique<CellRecovery::LostReal>(loss);
 		cellHandoffClientMessages_.reset();
@@ -2387,7 +2386,7 @@ void Entity::onPartitionCellExit(const CellRecovery::LostReal& loss)
 		return;
 
 	INFO_MSG(fmt::format("Baseapp::cellRecovery: reconciling handoff, entity={}, space={}, version={}, "
-		"epoch={}, exited={}, action={}.\n", id(), loss.space, loss.layoutVersion, route.epoch, cid,
+		"epoch={}, lost={}, action={}.\n", id(), loss.space, loss.layoutVersion, route.epoch, cid,
 		static_cast<uint8>(cellHandoffAction_)));
 	if (cellHandoffAction_ == FINISH_TARGET)
 		finishCellHandoffSourceRelease();

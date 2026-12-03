@@ -226,6 +226,7 @@
 				1: Blowfish
 				2: RSA (res\key\kbengine_private.key)
 		 -->
+		 <!-- 经查RSA并没有用到，考虑后续完善或删除 -->
 		<encrypt_type> 1 </encrypt_type>
 
 		<!-- 可靠 UDP/KCP 队列和重传参数。队列值以数据段计数，设置过大会增加单连接内存和
@@ -1036,6 +1037,8 @@
 				1: Blowfish
 				2: RSA (res\key\kbengine_private.key)
 		 -->
+
+		 <!-- 经查RSA并没有用到，考虑后续完善或删除 -->
 		<encrypt_login> 2 </encrypt_login>
 		
 		<!-- listen监听队列最大值
@@ -1072,6 +1075,13 @@
 	</loginapp>		
 	
 	<machine>
+		<!-- 远端 CellApp 退出确认使用的共享密钥。为空时只保留本机确认。
+			启用时，在 CellAppMgr 与负责 CellApp 的 Machine 私有配置中填写相同的 64 个十六进制字符。
+		-->
+		<cellRecoveryKey></cellRecoveryKey>
+		<!-- 开启后，CellAppMgr 在远端连接注销至少 10 秒后才请求 Machine 终止仍存活的原进程。 -->
+		<cellRecoveryTerminate> false </cellRecoveryTerminate>
+
 		<!-- 工具和管理连接使用的 TCP 端口范围；max=0 时从 min 开始选择可用端口。
 			TCP port range used by tools and management clients; max=0 selects an available port from min.
 		-->

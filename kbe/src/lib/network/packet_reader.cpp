@@ -20,7 +20,10 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 
 #include "packet_reader.h"
 #include "network/channel.h"
+#include "network/event_dispatcher.h"
+#include "network/event_poller.h"
 #include "network/message_handler.h"
+#include "network/network_interface.h"
 #include "network/network_stats.h"
 #include "common/timestamp.h"
 
@@ -134,8 +137,14 @@ void PacketReader::reset()
 //-------------------------------------------------------------------------------------
 void PacketReader::processMessages(KBEngine::Network::MessageHandlers* pMsgHandlers, Packet* pPacket)
 {
+	auto& network = pChannel_->networkInterface();
+	const auto* poller = network.dispatcher().pPoller();
 	while(pPacket->length() > 0 || pFragmentStream_ != NULL)
 	{
+		if (pChannel_->condemn() && !pChannel_->isGracefulClosing())
+			break;
+		if (poller)
+			poller->checkTraffic();
 		if(fragmentDatasFlag_ == FRAGMENT_DATA_UNKNOW)
 		{
 			// 如果没有ID信息，先获取ID
@@ -275,6 +284,7 @@ void PacketReader::processMessages(KBEngine::Network::MessageHandlers* pMsgHandl
 			if(pFragmentStream_ != NULL)
 			{
 				TRACE_MESSAGE_PACKET(true, pFragmentStream_, pMsgHandler, currMsgLen_, pChannel_->c_str(), false);
+				if (network.acceptsMessage(*pChannel_, currMsgID_))
 				{
 					ScopedMessageProcessingSample processingSample(*pMsgHandler);
 					pMsgHandler->handle(pChannel_, *pFragmentStream_);
@@ -297,10 +307,13 @@ void PacketReader::processMessages(KBEngine::Network::MessageHandlers* pMsgHandl
 				pPacket->wpos(frpos);
 
 				TRACE_MESSAGE_PACKET(true, pPacket, pMsgHandler, currMsgLen_, pChannel_->c_str(), true);
+				if (network.acceptsMessage(*pChannel_, currMsgID_))
 				{
 					ScopedMessageProcessingSample processingSample(*pMsgHandler);
 					pMsgHandler->handle(pChannel_, *pPacket);
 				}
+				else
+					pPacket->rpos(frpos);
 
 				// 如果handler没有处理完数据则输出一个警告
 				if(currMsgLen_ > 0)

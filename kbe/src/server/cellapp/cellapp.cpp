@@ -54,6 +54,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "navigation/navigation.h"
 #include "client_lib/client_interface.h"
 #include "common/sha1.h"
+#include <cstdio>
 
 #include "../../server/baseappmgr/baseappmgr_interface.h"
 #include "../../server/cellappmgr/cellappmgr_interface.h"
@@ -615,6 +616,16 @@ void Cellapp::handleGameTick()
 {
 	AUTO_SCOPED_PROFILE_LATENCY("gameTick");
 
+	if (spacePartitioningEnabled())
+	{
+		updateRunLease();
+		if (!runLease_.granted())
+		{
+			EntityApp<Entity>::handleGameTick();
+			return;
+		}
+	}
+
 	// 一定要在最前面
 	updateLoad();
 
@@ -652,6 +663,7 @@ void Cellapp::onRemoveComponent(const Components::ComponentInfos* component)
 	// 未激活的布局由 COMPLETE 检查连接。活动布局断线后，只让编号较小的一端重连。
 	if (!isShuttingdown() && spacePartitioningConfirmed_ && spacePartitioningEnabled() &&
 		component->componentType == CELLAPP_TYPE && component->cid > componentID_ &&
+		!revokedCellApps_.count(component->cid) &&
 		component->pChannel && component->pIntAddr && component->pExtAddr &&
 		(Spaces::hasActiveCellPeer(component->cid) || hasPendingPeerCellHandoff(component->cid)))
 		queueCellPeerReconnect(*component);
@@ -795,6 +807,14 @@ bool Cellapp::initializeBegin()
 	}
 	INFO_MSG(fmt::format("Cellapp::initializeBegin: spacePartitioning.enabled={}.\n",
 		spacePartitioningEnabled()));
+	if (spacePartitioningEnabled())
+	{
+		dispatcher().pPoller()->trafficCheck([this] { checkRunLease(); });
+		networkInterface().messageFilter([this](const Network::Channel&, Network::MessageID message)
+		{
+			return runLease_.granted() || acceptsBeforeRunLease(message);
+		});
+	}
 	return true;
 }
 
@@ -827,7 +847,7 @@ void Cellapp::onBoundaryGhost(Network::Channel* pChannel, MemoryStream& stream)
 bool Cellapp::confirmSpacePartitioningMode(Network::Channel* pChannel)
 {
 	if (spacePartitioningConfirmed_)
-		return true;
+		return spacePartitioningConfirmed();
 	if (spacePartitioningRejected_)
 		return false;
 
@@ -883,9 +903,86 @@ void Cellapp::onSpacePartitioningMode(Network::Channel* pChannel, COMPONENT_ID m
 
 	autoCellHandoffEnabled_ = automatic;
 	cellHandoffMargin_ = handoffMargin;
+	if (spacePartitioningEnabled() && !runLease_.session())
+		runLease_.start(pChannel->sessionEpoch(), CellRecovery::leaseTime());
 	spacePartitioningConfirmed_ = true;
 	INFO_MSG(fmt::format("Cellapp::onSpacePartitioningMode: confirmed manager({}), enabled={}, autoHandoff={}, handoffMargin={}.\n",
 		managerID, spacePartitioningEnabled(), autoCellHandoffEnabled_, cellHandoffMargin_));
+}
+
+bool Cellapp::acceptsBeforeRunLease(Network::MessageID message) const
+{
+	namespace Wire = CellappInterface;
+	return message == Wire::onRegisterNewApp.msgID || message == Wire::onGetEntityAppFromDbmgr.msgID ||
+		message == Wire::onDbmgrInitCompleted.msgID || message == Wire::onReqAllocEntityID.msgID ||
+		message == Wire::onSpacePartitioningMode.msgID || message == Wire::onAppActiveTick.msgID ||
+		message == Wire::onCellRunLease.msgID || message == Wire::onCellRunRevoked.msgID ||
+		message == Wire::onBroadcastGlobalDataChanged.msgID || message == Wire::onBroadcastCellAppDataChanged.msgID ||
+		message == Wire::onTeleportPeerProcess.msgID || message == Wire::lookApp.msgID || message == Wire::queryLoad.msgID ||
+		message == Wire::reqCloseServer.msgID || message == Wire::reqKillServer.msgID;
+}
+
+void Cellapp::updateRunLease()
+{
+	if (!runLease_.session())
+		return;
+	const auto now = CellRecovery::leaseTime();
+	if (runLease_.expired(now))
+		stopForLostRunLease("lease expired");
+	auto* manager = Components::getSingleton().getCellappmgrChannel();
+	if (!manager || manager->isDestroyed() || manager->condemn() ||
+		manager->sessionEpoch() != runLease_.session())
+		stopForLostRunLease("manager connection lost");
+	const auto request = runLease_.request(now);
+	if (!request)
+		return;
+	auto* bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
+	bundle->newMessage(CellappmgrInterface::reqCellRunLease);
+	(*bundle) << CellRecovery::recoveryProcessID() << request;
+	manager->send(bundle);
+}
+
+void Cellapp::onCellRunLease(Network::Channel* channel, uint64 process, uint64 request)
+{
+	if (!spacePartitioningEnabled() || !channel || channel->isExternal() || channel->condemn() ||
+		channel != Components::getSingleton().getCellappmgrChannel() ||
+		process != CellRecovery::recoveryProcessID())
+		return;
+	const bool first = !runLease_.granted();
+	if (runLease_.acknowledge(channel->sessionEpoch(), request, CellRecovery::leaseTime()) && first)
+		INFO_MSG(fmt::format("Cellapp::cellRecovery: run lease acquired, cellapp={}, process={}.\n",
+			componentID_, process));
+}
+
+void Cellapp::checkRunLease() const
+{
+	if (runLease_.session() && runLease_.expired(CellRecovery::leaseTime()))
+		stopForLostRunLease("lease expired");
+}
+
+[[noreturn]] void Cellapp::stopForLostRunLease(const char* reason) const
+{
+	// 不跑关服回调，也不再发送备份或实体通知；此时已经没有权利修改共享状态。
+	std::fputs("Cellapp::cellRecovery: stopped: ", stderr);
+	std::fputs(reason, stderr);
+	std::fputs(".\n", stderr);
+	std::_Exit(EXIT_FAILURE);
+}
+
+void Cellapp::onCellRunRevoked(Network::Channel* channel, COMPONENT_ID cid, uint64 process)
+{
+	auto& components = Components::getSingleton();
+	if (!spacePartitioningEnabled() || !cid || !process || !channel || channel->isExternal() ||
+		channel->condemn() || channel != components.getCellappmgrChannel())
+		return;
+	if (cid == componentID_ && process == CellRecovery::recoveryProcessID())
+		stopForLostRunLease("lease revoked by manager");
+	revokedCellApps_.insert(cid);
+	disconnectedCellPeers_.erase(cid);
+	if (reconnectingPeer_ == cid)
+		reconnectingEndpoint_.reset();
+	if (auto* peer = components.findComponentChannel(CELLAPP_TYPE, cid))
+		peer->condemn("CellApp run authorization revoked");
 }
 
 //-------------------------------------------------------------------------------------
@@ -943,6 +1040,8 @@ void Cellapp::finalise()
 
 	destroyObjPool();
 	EntityApp<Entity>::finalise();
+	networkInterface().messageFilter({});
+	dispatcher().pPoller()->trafficCheck({});
 }
 
 //-------------------------------------------------------------------------------------
@@ -957,6 +1056,11 @@ void Cellapp::onRegisterNewApp(Network::Channel* channel, int32 uid, std::string
 	COMPONENT_TYPE type, COMPONENT_ID cid, COMPONENT_ORDER globalOrder, COMPONENT_ORDER groupOrder,
 	uint32 intIP, uint16 intPort, uint32 extIP, uint16 extPort, std::string& extAddress)
 {
+	if (type == CELLAPP_TYPE && revokedCellApps_.count(cid))
+	{
+		channel->condemn("CellApp run authorization revoked");
+		return;
+	}
 	if (registerNewApp(channel, uid, username, type, cid, globalOrder, groupOrder,
 		intIP, intPort, extIP, extPort, extAddress) && type == BASEAPP_TYPE && spacePartitioningEnabled())
 		sendRecoveryPeerProcess(*channel);
@@ -980,6 +1084,8 @@ void Cellapp::onGetEntityAppFromDbmgr(Network::Channel* pChannel, int32 uid, std
 			componentType, componentID, pChannel->c_str()));
 		return;
 	}
+	if (componentType == CELLAPP_TYPE && revokedCellApps_.count(componentID))
+		return;
 
 	Components::ComponentInfos* cinfos = Components::getSingleton().findComponent((
 		KBEngine::COMPONENT_TYPE)componentType, uid, componentID);
@@ -4075,18 +4181,18 @@ void Cellapp::onCellProcessExit(Network::Channel* channel, COMPONENT_ID cid, uin
 		!canSendCellHandoff(channel) || channel->isExternal() ||
 		channel != Components::getSingleton().getCellappmgrChannel())
 		return;
-	resolvePeerCellHandoffsAfterExit(cid, process);
+	reconcileLostPeerCellHandoffs(cid, process);
 }
 
 //-------------------------------------------------------------------------------------
-void Cellapp::resolvePeerCellHandoffsAfterExit(COMPONENT_ID lost, uint64 process, SPACE_ID space, uint64 version)
+void Cellapp::reconcileLostPeerCellHandoffs(COMPONENT_ID lost, uint64 process, SPACE_ID space, uint64 version)
 {
 	const auto matches = [&](const CellHandoff::Route& route, uint64 peerProcess)
 	{
-		// 进程退出通知按进程编号处理；漏收通知时，接管检查可清理旧布局的记录。
+		// 退出通知按实例匹配；接管检查只处理对应 Space 及旧 Layout 的记录。
 		return process ? peerProcess == process : route.space == space && route.layoutVersion <= version;
 	};
-	// 管理器已确认进程退出。没有可用备份时，源不能恢复可能已在目标执行过的快照。
+	// 旧进程已退出或失去运行授权。源不能恢复可能已在目标执行过的快照。
 	Entity::bufferCallback(true);
 	for (auto it = outgoingCellHandoffs_.begin(); it != outgoingCellHandoffs_.end();)
 	{

@@ -391,6 +391,21 @@ set_tests_properties(cellapp.space_layout PROPERTIES
 	PASS_REGULAR_EXPRESSION "SPACE_LAYOUT_TEST_PASS"
 )
 
+add_executable(kbe_test_cell_process
+	debug_helper_stubs.cpp
+	cell_process.cpp
+	"${CMAKE_SOURCE_DIR}/lib/server/cell_process_message.cpp"
+	"${CMAKE_SOURCE_DIR}/lib/server/cell_process_watch.cpp"
+)
+target_include_directories(kbe_test_cell_process PRIVATE "${CMAKE_SOURCE_DIR}/lib")
+target_link_libraries(kbe_test_cell_process PRIVATE common)
+set_target_properties(kbe_test_cell_process PROPERTIES FOLDER "Tests/Common")
+add_test(NAME cellappmgr.cell_process COMMAND kbe_test_cell_process)
+set_tests_properties(cellappmgr.cell_process PROPERTIES
+	LABELS "cellappmgr;machine;cxx;unit;protocol"
+	PASS_REGULAR_EXPRESSION "CELL_PROCESS_TEST_PASS"
+)
+
 add_executable(kbe_test_cell_archive debug_helper_stubs.cpp cell_archive.cpp)
 target_link_libraries(kbe_test_cell_archive PRIVATE common)
 set_target_properties(kbe_test_cell_archive PROPERTIES FOLDER "Tests/Common")

@@ -1751,6 +1751,11 @@ bool ServerConfig::loadConfig(std::string fileName)
 	rootNode = xml->getRootNode("machine");
 	if(rootNode != NULL)
 	{
+		if (auto* key = xml->enterNode(rootNode, "cellRecoveryKey"))
+			cellRecoveryKey_ = xml->getValStr(key);
+		if (auto* terminate = xml->enterNode(rootNode, "cellRecoveryTerminate"))
+			cellRecoveryTerminate_ = strutil::toLower(xml->getValStr(terminate)) == "true";
+
 		node = xml->enterNode(rootNode, "internalInterface");	
 		if(node != NULL)
 			strncpy((char*)&_kbMachineInfo.internalInterface, xml->getValStr(node).c_str(), MAX_NAME - 1);

@@ -264,6 +264,70 @@ void Machine::onBroadcastInterface(Network::Channel* pChannel, int32 uid, std::s
 }
 
 //-------------------------------------------------------------------------------------
+void Machine::checkCellProcess(Network::Channel* channel, MemoryStream& stream)
+{
+	using namespace CellRecovery;
+	const auto& key = g_serverConfig.cellRecoveryKey();
+	ProcessMessage request;
+	if (!request.read(stream, key) || !channel || channel->protocoltype() != Network::PROTOCOL_UDP)
+		return;
+
+	const bool bind = request.command == ProcessCommand::Watch;
+	const bool terminate = request.command == ProcessCommand::Terminate;
+	if ((bind && request.ticket) || (terminate && (!request.ticket || !g_serverConfig.cellRecoveryTerminate())) ||
+		(!bind && !terminate && request.command != ProcessCommand::Check))
+		return;
+
+	auto it = cellProcesses_.find(request.request);
+	if (it == cellProcesses_.end())
+	{
+		// 查询只使用之前拿到的句柄，不以查无此进程或 Machine 重启作为退出依据。
+		if (!bind)
+			return;
+		const auto* cell = Components::getSingleton().findComponent(CELLAPP_TYPE, request.uid, request.cell);
+		if (!cell || !cell->pIntAddr || cell->pIntAddr->ip != request.ip || cell->pIntAddr->port != request.port ||
+			cell->pid != request.identity.pid ||
+			(!isLoopbackAddress(request.ip) && !isMachineLocalAddress(networkInterface(), broadcastAddr_, request.ip)))
+			return;
+		auto watch = ProcessWatch::open(request.identity, g_serverConfig.cellRecoveryTerminate());
+		if (!watch)
+			return;
+		request.ticket = newProcessTicket();
+		if (!request.ticket)
+			return;
+		it = cellProcesses_.emplace(request.request,
+			CellProcess{request, channel->addr(), std::move(watch), 0}).first;
+		INFO_MSG(fmt::format("Machine::cellRecovery: monitoring CellApp process, cellapp={}, process={}, pid={}.\n",
+			request.cell, request.process, request.identity.pid));
+	}
+
+	auto& cell = it->second;
+	if (cell.requester != channel->addr() || !cell.binding.sameBinding(request) ||
+		(request.ticket && cell.binding.ticket != request.ticket))
+		return;
+
+	cell.expires = timestamp() + 120 * stampsPerSecond();
+	if (terminate && !cell.terminationRequested && !cell.watch->exited())
+	{
+		cell.terminationRequested = cell.watch->terminate();
+		if (cell.terminationRequested)
+			INFO_MSG(fmt::format("Machine::cellRecovery: termination requested, cellapp={}, process={}.\n",
+				request.cell, request.process));
+		else if (!cell.terminationAttempted)
+			WARNING_MSG(fmt::format("Machine::cellRecovery: unable to terminate CellApp, cellapp={}, process={}.\n",
+				request.cell, request.process));
+		cell.terminationAttempted = true;
+	}
+
+	auto reply = cell.binding;
+	reply.probe = request.probe;
+	reply.command = cell.watch->exited() ? ProcessCommand::Exited : ProcessCommand::Watching;
+	MemoryStream body;
+	if (reply.write(body, key))
+		ep_.sendto(body.data(), body.length(), cell.requester.port, cell.requester.ip);
+}
+
+//-------------------------------------------------------------------------------------
 void Machine::onFindInterfaceAddr(Network::Channel* pChannel, int32 uid, std::string& username, COMPONENT_TYPE componentType, COMPONENT_ID componentID,
 								  COMPONENT_TYPE findComponentType, uint32 finderAddr, uint16 finderRecvPort)
 {
@@ -1001,12 +1065,30 @@ bool Machine::run()
 //-------------------------------------------------------------------------------------
 void Machine::handleTimeout(TimerHandle handle, void * arg)
 {
+	if (handle == cellProcessTimer_)
+	{
+		const auto now = timestamp();
+		for (auto it = cellProcesses_.begin(); it != cellProcesses_.end();)
+		{
+			if (it->second.expires <= now)
+				it = cellProcesses_.erase(it);
+			else
+				++it;
+		}
+		return;
+	}
 	ServerApp::handleTimeout(handle, arg);
 }
 
 //-------------------------------------------------------------------------------------
 bool Machine::initializeBegin()
 {
+	const auto& key = g_serverConfig.cellRecoveryKey();
+	if (!key.empty() && !CellRecovery::validProcessKey(key))
+	{
+		ERROR_MSG("Machine::initializeBegin: machine/cellRecoveryKey must be 64 hexadecimal characters.\n");
+		return false;
+	}
 	if(!initNetwork())
 		return false;
 
@@ -1023,6 +1105,8 @@ bool Machine::inInitialize()
 bool Machine::initializeEnd()
 {
 	pActiveTimerHandle_->cancel(); // machine不需要与其他组件保持活动状态关系
+	if (!g_serverConfig.cellRecoveryKey().empty())
+		cellProcessTimer_ = dispatcher().addTimer(5000000, this);
 	return true;
 }
 
@@ -1041,6 +1125,8 @@ bool Machine::initializeWatcher()
 //-------------------------------------------------------------------------------------
 void Machine::finalise()
 {
+	cellProcessTimer_.cancel();
+	cellProcesses_.clear();
 	ServerApp::finalise();
 }
 

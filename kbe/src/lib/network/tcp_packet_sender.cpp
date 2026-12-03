@@ -130,6 +130,7 @@ bool TCPPacketSender::processSend(Channel* pChannel, int userarg)
 	{
 		return false;
 	}
+	const auto* poller = dispatcher().pPoller();
 	
 	Channel::Bundles& bundles = pChannel->bundles();
 	Reason reason = REASON_SUCCESS;
@@ -141,6 +142,8 @@ bool TCPPacketSender::processSend(Channel* pChannel, int userarg)
 		Bundle::Packets::iterator iter1 = pakcets.begin();
 		for (; iter1 != pakcets.end(); ++iter1)
 		{
+			if (poller)
+				poller->checkTraffic();
 			reason = processPacket(pChannel, (*iter1), userarg);
 			if(reason != REASON_SUCCESS)
 				break; 

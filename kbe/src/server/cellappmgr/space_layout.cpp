@@ -1011,12 +1011,16 @@ void Cellappmgr::onSpaceLayoutRequest(Network::Channel* channel, MemoryStream& s
 
 void Cellappmgr::updateSpaceLayouts()
 {
-	if (spaceLayouts_.empty() && lostPartitionCells_.empty() && disconnectedCellProcesses_.empty())
+	if (spaceLayouts_.empty() && lostPartitionCells_.empty() && disconnectedCellProcesses_.empty() &&
+		(!cellProcessReceiver_ || partitionCellProcesses_.empty()))
 		return;
 	const uint64 now = timestamp();
 	if (now < nextSpaceLayoutCheck_)
 		return;
 	nextSpaceLayoutCheck_ = now + stampsPerSecond();
+	if (cellProcessReceiver_)
+		for (auto& [cid, cell] : partitionCellProcesses_)
+			probeCellProcess(cell, true, now);
 	checkLostPartitionCells();
 	for (auto& entry : spaceLayouts_)
 	{
@@ -1106,7 +1110,7 @@ bool Cellappmgr::updateCellReplacement(SPACE_ID spaceID, SpaceLayout::Transactio
 		if (componentReady(id))
 			continue;
 		const auto lost = lostPartitionCells_.find(id);
-		if (failed || lost == lostPartitionCells_.end() || !lost->second.exited || cellapps_.count(id))
+		if (failed || lost == lostPartitionCells_.end() || !lost->second.process || cellapps_.count(id))
 		{
 			cancelCellReplacement(spaceID, transaction, "another layout participant is unavailable");
 			return !transaction.replacement;
@@ -1114,7 +1118,7 @@ bool Cellappmgr::updateCellReplacement(SPACE_ID spaceID, SpaceLayout::Transactio
 		const auto affected = lost->second.layouts.find(spaceID);
 		if (affected == lost->second.layouts.end() || affected->second != transaction.version)
 		{
-			cancelCellReplacement(spaceID, transaction, "confirmed exit does not match the layout version");
+			cancelCellReplacement(spaceID, transaction, "failed CellApp does not match the Layout version");
 			return !transaction.replacement;
 		}
 		failed = id;
@@ -1182,6 +1186,18 @@ void Cellappmgr::checkCellReplacement(SPACE_ID spaceID, SpaceLayout::Transaction
 {
 	using namespace SpaceLayout;
 	auto& replacement = *transaction.replacement;
+	const auto lost = lostPartitionCells_.find(replacement.lost);
+	if (lost == lostPartitionCells_.end() || !lost->second.process)
+	{
+		cancelCellReplacement(spaceID, transaction, "recovery source is unknown");
+		return;
+	}
+	// 候选可以提前加载资源；检查在途交接前，必须先让旧进程不能再修改它们。
+	if (!lost->second.revoked)
+	{
+		replacement.started = now;
+		return;
+	}
 	if (replacement.stage == Replacement::Ready)
 	{
 		replacement.stage = Replacement::Checking;
@@ -1239,12 +1255,6 @@ void Cellappmgr::checkCellReplacement(SPACE_ID spaceID, SpaceLayout::Transaction
 		return;
 	}
 
-	const auto lost = lostPartitionCells_.find(replacement.lost);
-	if (lost == lostPartitionCells_.end() || !lost->second.exited || !lost->second.process)
-	{
-		cancelCellReplacement(spaceID, transaction, "recovery source process exit is not confirmed");
-		return;
-	}
 	auto layout = transaction.layout;
 	if (!(shrink ? layout.removeFailedCell(replacement.lost) :
 		layout.replaceCellApp(replacement.lost, replacement.target)))
@@ -1326,27 +1336,6 @@ uint64 Cellappmgr::preparedCellReplacements() const
 	});
 }
 
-void Cellappmgr::watchPartitionCell(Network::Channel& channel, const Components::ComponentInfos& source,
-	const CellRecovery::ProcessIdentity& identity, uint64 process)
-{
-	if (source.pChannel != &channel || channel.protocoltype() != Network::PROTOCOL_TCP ||
-		partitionCellProcesses_.count(source.cid) || !channel.pEndPoint() || !source.pIntAddr ||
-		!process || !identity.pid || (source.pid && source.pid != identity.pid))
-		return;
-	u_int32_t localIP = 0;
-	if (channel.pEndPoint()->getlocaladdress(nullptr, &localIP) != 0 || !localIP ||
-		localIP != channel.addr().ip || localIP != source.pIntAddr->ip)
-		return;
-	auto watch = CellRecovery::ProcessWatch::open(identity);
-	if (!watch)
-		return;
-	disconnectedCellProcesses_.erase({source.cid, process});
-	partitionCellProcesses_.emplace(source.cid,
-		PartitionCellProcess{channel.sessionEpoch(), process, *source.pIntAddr, std::move(watch)});
-	INFO_MSG(fmt::format("Cellappmgr::cellRecovery: monitoring CellApp process, cellapp={}, session={}, pid={}.\n",
-		source.cid, channel.sessionEpoch(), identity.pid));
-}
-
 void Cellappmgr::onSpaceLayoutCellLost(COMPONENT_ID cid, uint64 session)
 {
 	LostPartitionCell lost;
@@ -1381,14 +1370,18 @@ void Cellappmgr::onSpaceLayoutCellLost(COMPONENT_ID cid, uint64 session)
 	{
 		static_cast<PartitionCellProcess&>(lost) = std::move(process->second);
 		partitionCellProcesses_.erase(process);
+		lost.nextProbe = 0;
+		lost.warnAt = timestamp() + 10 * stampsPerSecond();
 	}
 	if (!lost.layouts.empty())
 	{
-		INFO_MSG(fmt::format("Cellappmgr::cellRecovery: waiting for process exit, cellapp={}, session={}, spaces={}, monitored={}.\n",
-			cid, session, lost.layouts.size(), bool(lost.watch)));
+		if (lost.remote.request && ServerConfig::getSingleton().cellRecoveryTerminate())
+			lost.terminateAt = lost.warnAt;
+		INFO_MSG(fmt::format("Cellappmgr::cellRecovery: CellApp disconnected, cellapp={}, session={}, spaces={}, monitored={}.\n",
+			cid, session, lost.layouts.size(), lost.monitored()));
 		lostPartitionCells_.try_emplace(cid, std::move(lost));
 	}
-	else if (lost.watch)
+	else if (lost.lease.granted() || lost.monitored())
 		disconnectedCellProcesses_.try_emplace({cid, lost.process}, std::move(static_cast<PartitionCellProcess&>(lost)));
 }
 
@@ -1415,18 +1408,28 @@ void Cellappmgr::notifyCellProcessExit(COMPONENT_ID cid, uint64 process, const N
 
 void Cellappmgr::checkLostPartitionCells()
 {
+	const auto now = timestamp();
+	const auto leaseNow = CellRecovery::leaseTime();
 	// 传送目标可以只承载旧式 Space，仍要确认该 Cell 进程是否已退出。
 	for (auto it = disconnectedCellProcesses_.begin(); it != disconnectedCellProcesses_.end();)
 	{
-		if (!it->second.watch->exited())
+		auto& cell = it->second;
+		const bool exited = cellProcessExited(cell, now);
+		if (!cell.revoked && cell.lease.granted() && (exited || cell.lease.replaceable(leaseNow)))
 		{
-			++it;
-			continue;
+			revokeCellRunLease(it->first.first, cell.process);
+			cell.revoked = true;
 		}
-		notifyCellProcessExit(it->first.first, it->first.second, it->second.address);
-		INFO_MSG(fmt::format("Cellappmgr::cellRecovery: process exit confirmed, cellapp={}, process={}.\n",
-			it->first.first, it->first.second));
-		it = disconnectedCellProcesses_.erase(it);
+		if (exited)
+		{
+			notifyCellProcessExit(it->first.first, cell.process, cell.address);
+			INFO_MSG(fmt::format("Cellappmgr::cellRecovery: process exit confirmed, cellapp={}, process={}.\n",
+				it->first.first, cell.process));
+		}
+		if (exited || (!cell.monitored() && (cell.revoked || !cell.lease.granted())))
+			it = disconnectedCellProcesses_.erase(it);
+		else
+			++it;
 	}
 	for (auto it = lostPartitionCells_.begin(); it != lostPartitionCells_.end();)
 	{
@@ -1443,13 +1446,20 @@ void Cellappmgr::checkLostPartitionCells()
 		}
 		if (lost.layouts.empty())
 		{
-			if (lost.watch)
+			if (!lost.exited && (lost.monitored() || (lost.lease.granted() && !lost.revoked)))
 				disconnectedCellProcesses_.try_emplace({it->first, lost.process},
 					std::move(static_cast<PartitionCellProcess&>(lost)));
 			it = lostPartitionCells_.erase(it);
 			continue;
 		}
-		if (lost.watch && lost.watch->exited())
+		const bool terminate = lost.terminateAt && now >= lost.terminateAt && !isShuttingdown();
+		const bool exited = !lost.exited && cellProcessExited(lost, now, terminate);
+		if (!lost.revoked && lost.lease.granted() && (exited || lost.lease.replaceable(leaseNow)))
+		{
+			revokeCellRunLease(it->first, lost.process);
+			lost.revoked = true;
+		}
+		if (exited)
 		{
 			lost.exited = true;
 			lost.watch.reset();
@@ -1529,8 +1539,9 @@ void Cellappmgr::reqCellRecoveryScope(Network::Channel* channel, MemoryStream& s
 	(*bundle) << query.lost << query.session << static_cast<uint16>(query.spaces.size());
 	const auto lost = lostPartitionCells_.find(query.lost);
 	const auto disconnected = disconnectedCellProcesses_.lower_bound({query.lost, 0});
-	const bool awaitingExit = (lost != lostPartitionCells_.end() && lost->second.watch) ||
-		(disconnected != disconnectedCellProcesses_.end() && disconnected->first.first == query.lost);
+	const bool awaitingLoss = !revokedCellApps_.count(query.lost) &&
+		((lost != lostPartitionCells_.end() && !lost->second.exited && lost->second.process) ||
+		 (disconnected != disconnectedCellProcesses_.end() && disconnected->first.first == query.lost));
 	CellRecovery::Reply::TargetRoutes targetRoutes;
 	const auto addTargetRoute = [&](COMPONENT_ID cid, uint64 session)
 	{
@@ -1553,7 +1564,7 @@ void Cellappmgr::reqCellRecoveryScope(Network::Channel* channel, MemoryStream& s
 			if (closedSpacesWithCellLoss_.count(space))
 				result.scope = CellRecovery::Scope::REMOVED;
 			else
-				result.scope = stillRegistered || awaitingExit ? CellRecovery::Scope::UNKNOWN : CellRecovery::Scope::LEGACY;
+				result.scope = stillRegistered || awaitingLoss ? CellRecovery::Scope::UNKNOWN : CellRecovery::Scope::LEGACY;
 		}
 		else
 		{
@@ -1568,10 +1579,10 @@ void Cellappmgr::reqCellRecoveryScope(Network::Channel* channel, MemoryStream& s
 			}
 			else if (origin.version && !stillRegistered)
 			{
-				result.scope = CellRecovery::Scope::CONFIRMED_EXIT;
+				result.scope = CellRecovery::Scope::RUN_REVOKED;
 				result.layoutVersion = origin.version;
 				result.sourceProcess = origin.process;
-				// 退出证明属于原来的 Cell，安装授权始终来自最新发布的布局。
+				// 原进程不能再运行；安装授权始终来自最新发布的 Layout。
 				if (query.restoring && !isShuttingdown() && transaction.state == SpaceLayout::ACTIVE)
 				{
 					const auto& committed = *transaction.committedReplacement;
@@ -1606,12 +1617,12 @@ void Cellappmgr::reqCellRecoveryScope(Network::Channel* channel, MemoryStream& s
 			else if (!transaction.layout.cellForApp(query.lost))
 				result.scope = CellRecovery::Scope::RETIRED;
 			else if (transaction.state == SpaceLayout::FAILED && transaction.suspended &&
-				lost != lostPartitionCells_.end() && lost->second.exited && !stillRegistered)
+				lost != lostPartitionCells_.end() && lost->second.revoked && !stillRegistered)
 			{
 				const auto affected = lost->second.layouts.find(space);
 				if (affected != lost->second.layouts.end() && affected->second == transaction.version)
 				{
-					result.scope = CellRecovery::Scope::CONFIRMED_EXIT;
+					result.scope = lost->second.exited ? CellRecovery::Scope::CONFIRMED_EXIT : CellRecovery::Scope::RUN_REVOKED;
 					result.layoutVersion = affected->second;
 					result.sourceProcess = lost->second.process;
 					const auto& replacement = transaction.replacement;

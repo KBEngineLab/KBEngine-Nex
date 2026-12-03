@@ -28,6 +28,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "helper/debug_helper.h"
 #include "network/endpoint.h"
 #include "network/kcp_update_scheduler.h"
+#include <functional>
 
 namespace KBEngine { 
 namespace Network
@@ -140,6 +141,11 @@ public:
 		{ pChannelDeregisterHandler_ = pHandler; }
 
 	EventDispatcher & dispatcher()		{ return *pDispatcher_; }
+	void messageFilter(std::function<bool(const Channel&, MessageID)> filter) { messageFilter_ = std::move(filter); }
+	bool acceptsMessage(const Channel& channel, MessageID message) const
+	{
+		return !messageFilter_ || messageFilter_(channel, message);
+	}
 
 	/* 外部网点和内部网点 */
 	EndPoint & extEndpoint()				{ return extEndpoint_; }
@@ -453,6 +459,7 @@ private:
 	
 	ChannelTimeOutHandler *					pChannelTimeOutHandler_;	// 超时的通道可被这个句柄捕捉， 例如告知上层client断开
 	ChannelDeregisterHandler *				pChannelDeregisterHandler_;
+	std::function<bool(const Channel&, MessageID)> messageFilter_;
 
 	int32									numExtChannels_;
 };

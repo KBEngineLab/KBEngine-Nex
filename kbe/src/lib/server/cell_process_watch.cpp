@@ -1,6 +1,9 @@
 #include "cell_process_watch.h"
 
+#include <string_view>
+
 #if defined(__linux__)
+#include <csignal>
 #include <fstream>
 #include <poll.h>
 #include <sstream>
@@ -20,6 +23,17 @@ uint64 processStart(HANDLE handle)
 	if (!GetProcessTimes(handle, &created, &exited, &kernel, &user))
 		return 0;
 	return (static_cast<uint64>(created.dwHighDateTime) << 32) | created.dwLowDateTime;
+}
+
+bool isCellApp(HANDLE handle)
+{
+	wchar_t path[32768];
+	DWORD length = static_cast<DWORD>(sizeof(path) / sizeof(path[0]));
+	if (!QueryFullProcessImageNameW(handle, 0, path, &length))
+		return false;
+	const std::wstring_view image(path, length);
+	const auto separator = image.find_last_of(L"\\/");
+	return separator != std::wstring_view::npos && _wcsicmp(path + separator + 1, L"cellapp.exe") == 0;
 }
 #elif defined(__linux__) && defined(SYS_pidfd_open)
 ProcessIdentity readLinuxIdentity(const std::string& path)
@@ -49,6 +63,17 @@ ProcessIdentity readLinuxIdentity(const std::string& path)
 	identity.pidNamespace = static_cast<uint64>(ns.st_ino);
 	return identity;
 }
+
+bool isCellApp(const std::string& procPath)
+{
+	char path[4096];
+	const auto length = ::readlink((procPath + "/exe").c_str(), path, sizeof(path));
+	if (length <= 0 || static_cast<size_t>(length) == sizeof(path))
+		return false;
+	const std::string_view image(path, static_cast<size_t>(length));
+	const auto separator = image.find_last_of('/');
+	return separator != std::string_view::npos && image.substr(separator + 1) == "cellapp";
+}
 #endif
 }
 
@@ -65,7 +90,7 @@ ProcessIdentity ProcessIdentity::current()
 #endif
 }
 
-std::unique_ptr<ProcessWatch> ProcessWatch::open(const ProcessIdentity& identity)
+std::unique_ptr<ProcessWatch> ProcessWatch::open(const ProcessIdentity& identity, bool canTerminate)
 {
 	if (!identity.pid || !identity.started)
 		return {};
@@ -73,10 +98,17 @@ std::unique_ptr<ProcessWatch> ProcessWatch::open(const ProcessIdentity& identity
 #if KBE_PLATFORM == PLATFORM_WIN32
 	if (identity.pidNamespace != 0)
 		return {};
-	const auto handle = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, identity.pid);
+	const DWORD access = SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION;
+	auto handle = OpenProcess(access | (canTerminate ? PROCESS_TERMINATE : 0), FALSE, identity.pid);
+	if (!handle && canTerminate)
+	{
+		handle = OpenProcess(access, FALSE, identity.pid);
+		canTerminate = false;
+	}
 	if (!handle)
 		return {};
 	std::unique_ptr<ProcessWatch> watch(new ProcessWatch(handle));
+	watch->canTerminate_ = canTerminate && isCellApp(handle);
 	if (processStart(handle) != identity.started || WaitForSingleObject(handle, 0) != WAIT_TIMEOUT)
 		return {};
 	return watch;
@@ -88,7 +120,9 @@ std::unique_ptr<ProcessWatch> ProcessWatch::open(const ProcessIdentity& identity
 	if (handle < 0)
 		return {};
 	std::unique_ptr<ProcessWatch> watch(new ProcessWatch(static_cast<int>(handle)));
-	const auto actual = readLinuxIdentity("/proc/" + std::to_string(identity.pid));
+	const auto procPath = "/proc/" + std::to_string(identity.pid);
+	const auto actual = readLinuxIdentity(procPath);
+	watch->canTerminate_ = canTerminate && isCellApp(procPath);
 	struct pollfd state{static_cast<int>(handle), POLLIN, 0};
 	// 读 /proc 期间如果旧进程退出，就不能把新 PID 对应的资料与旧 pidfd 混用。
 	if (actual.pid != identity.pid || actual.started != identity.started ||
@@ -96,6 +130,7 @@ std::unique_ptr<ProcessWatch> ProcessWatch::open(const ProcessIdentity& identity
 		return {};
 	return watch;
 #else
+	(void)canTerminate;
 	return {};
 #endif
 }
@@ -116,6 +151,19 @@ bool ProcessWatch::exited() const
 #elif defined(__linux__) && defined(SYS_pidfd_open)
 	struct pollfd state{handle_, POLLIN, 0};
 	return ::poll(&state, 1, 0) == 1 && (state.revents & POLLIN) != 0;
+#else
+	return false;
+#endif
+}
+
+bool ProcessWatch::terminate() const
+{
+	if (!canTerminate_)
+		return false;
+#if KBE_PLATFORM == PLATFORM_WIN32
+	return TerminateProcess(handle_, 1) != FALSE;
+#elif defined(__linux__) && defined(SYS_pidfd_send_signal)
+	return ::syscall(SYS_pidfd_send_signal, handle_, SIGKILL, nullptr, 0) == 0;
 #else
 	return false;
 #endif

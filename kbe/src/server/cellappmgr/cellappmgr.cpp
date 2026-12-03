@@ -166,17 +166,20 @@ void Cellappmgr::onRegisterNewApp(Network::Channel* pChannel,
 	uint32 intaddr, uint16 intport, uint32 extaddr, uint16 extport,
 	std::string& extaddrEx)
 {
-	if (componentType == CELLAPP_TYPE && (lostPartitionCells_.count(componentID) ||
+	const auto disconnected = disconnectedCellProcesses_.lower_bound({componentID, 0});
+	if (componentType == CELLAPP_TYPE && (revokedCellApps_.count(componentID) ||
+		(disconnected != disconnectedCellProcesses_.end() && disconnected->first.first == componentID &&
+		 disconnected->second.lease.granted()) || lostPartitionCells_.count(componentID) ||
 		std::any_of(spaceLayouts_.begin(), spaceLayouts_.end(), [componentID](const auto& entry)
 		{
 			return entry.second.hasRecoverySource(componentID);
 		})))
 	{
 		// 暂停的布局仍引用旧进程，不能让重用编号的新进程收到发给旧 Cell 的消息。
-		WARNING_MSG(fmt::format("Cellappmgr::onRegisterNewApp: CellApp({}) is still referenced by a suspended layout.\n",
+		WARNING_MSG(fmt::format("Cellappmgr::onRegisterNewApp: CellApp({}) must start with a new component ID.\n",
 			componentID));
 		if (pChannel)
-			pChannel->condemn("registration reuses a suspended CellApp ID");
+			pChannel->condemn("registration reuses a lost CellApp ID");
 		return;
 	}
 
@@ -194,6 +197,9 @@ void Cellappmgr::onRegisterNewApp(Network::Channel* pChannel,
 		INFO_MSG(fmt::format("Cellappmgr::onRegisterNewApp: added registered CellApp({}).\n",
 			componentID));
 	}
+	if (componentType == CELLAPP_TYPE || componentType == BASEAPP_TYPE)
+		for (const auto& [cid, process] : revokedCellApps_)
+			sendCellRunRevoked(*pChannel, componentType, cid, process);
 }
 
 //-------------------------------------------------------------------------------------
@@ -366,6 +372,7 @@ void Cellappmgr::handleGameTick()
 	// DEBUG_MSG(fmt::format("Cellappmgr::handleGameTick[{}]:{}\n", t, g_kbetime));
 	
 	++g_kbetime;
+	checkCellRunLeases();
 	threadPool_.onMainThreadTick();
 	networkInterface().processChannels(&CellappmgrInterface::messageHandlers);
 	updateSpaceLayouts();
@@ -395,7 +402,20 @@ bool Cellappmgr::initializeBegin()
 	}
 	INFO_MSG(fmt::format("Cellappmgr::initializeBegin: spacePartitioning.enabled={}.\n",
 		spacePartitioningEnabled()));
-	return true;
+	if (spacePartitioningEnabled())
+	{
+		// 新管理器不继承旧授权。至少等到上一进程可能发出的最后一份授权自然到期。
+		firstCellGrantAt_ = CellRecovery::leaseTime() + CellRecovery::MANAGER_LEASE_MS;
+		networkInterface().messageFilter([this](const Network::Channel& channel, Network::MessageID message)
+		{
+			namespace Wire = CellappmgrInterface;
+			const auto cid = channel.componentID();
+			return !cellapps_.count(cid) || message == Wire::reportSpacePartitioningMode.msgID ||
+				message == Wire::reqCellRunLease.msgID || message == Wire::onAppActiveTick.msgID ||
+				message == Wire::onRegisterNewApp.msgID || hasCellRunLease(cid, &channel);
+		});
+	}
+	return startCellProcessChecks();
 }
 
 //-------------------------------------------------------------------------------------
@@ -415,6 +435,8 @@ bool Cellappmgr::initializeEnd()
 //-------------------------------------------------------------------------------------
 void Cellappmgr::finalise()
 {
+	networkInterface().messageFilter({});
+	stopCellProcessChecks();
 	spaceViewers_.finalise();
 	gameTimer_.cancel();
 	forward_anywhere_cellapp_messagebuffer_.clear();
@@ -477,7 +499,9 @@ COMPONENT_ID Cellappmgr::findFreeCellapp(SPACE_ID spaceID, const SpaceLayout::Tr
 			return false;
 		if (loadLimited && (app.assignedSpaces() || !app.balanceLoadFresh(now, second) || app.load() > maximumLoad))
 			return false;
-		if (spaceID && (app.hasAssignedSpace(spaceID) || !componentReady(id)))
+		if ((spacePartitioningEnabled() || spaceID) && !componentReady(id))
+			return false;
+		if (spaceID && app.hasAssignedSpace(spaceID))
 			return false;
 		if (!replacement)
 			return true;
@@ -562,7 +586,7 @@ bool Cellappmgr::componentReady(COMPONENT_ID cid)
 	Components::ComponentInfos* cinfos = Components::getSingleton().findComponent(CELLAPP_TYPE, cid);
 	std::map<COMPONENT_ID, Cellapp>::const_iterator iter = cellapps_.find(cid);
 	return isAvailableCellappTarget(cinfos, true) && iter != cellapps_.end() &&
-		iter->second.spacePartitioningConfirmed();
+		iter->second.spacePartitioningConfirmed() && hasCellRunLease(cid, cinfos->pChannel);
 }
 
 //-------------------------------------------------------------------------------------
@@ -610,7 +634,8 @@ void Cellappmgr::reportSpacePartitioningMode(Network::Channel* pChannel,
 		return;
 	}
 
-	const bool accepted = SpacePartitioning::compatible(spacePartitioningMode_, mode);
+	const bool accepted = SpacePartitioning::compatible(spacePartitioningMode_, mode) &&
+		(!spacePartitioningEnabled() || watchPartitionCell(*pChannel, *source, {pid, processStart, pidNamespace}, process));
 	iter->second.spacePartitioningConfirmed(accepted);
 	if (!accepted)
 	{
@@ -621,8 +646,6 @@ void Cellappmgr::reportSpacePartitioningMode(Network::Channel* pChannel,
 	}
 	else
 	{
-		if (spacePartitioningEnabled())
-			watchPartitionCell(*pChannel, *source, {pid, processStart, pidNamespace}, process);
 		INFO_MSG(fmt::format("Cellappmgr::reportSpacePartitioningMode: confirmed CellApp({}), enabled={}.\n",
 			cid, spacePartitioningEnabled()));
 	}

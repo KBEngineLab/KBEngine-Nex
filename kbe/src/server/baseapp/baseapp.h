@@ -469,6 +469,7 @@ public:
 	void onRequestRestoreCB(Network::Channel* pChannel, KBEngine::MemoryStream& s);
 	void onCellRecoveryScope(Network::Channel* channel, MemoryStream& stream);
 	void onCellProcessExit(Network::Channel* channel, COMPONENT_ID cid, uint64 process, uint32 ip, uint16 port);
+	void onCellRunRevoked(Network::Channel* channel, COMPONENT_ID cid, uint64 process);
 	void onCellRecoveryPeerProcess(Network::Channel* channel, uint64 process);
 	bool hasConfirmedCellProcessExit(COMPONENT_ID cid, uint64 process) const;
 	void onRecoveryCellBackup(Network::Channel* channel, MemoryStream& stream);
@@ -652,16 +653,16 @@ protected:
 		struct Target
 		{
 			uint64 process = 0;
-			bool exited = false;
+			bool unavailable = false;
 			std::deque<ENTITY_ID> queued;
 			std::map<ENTITY_ID, Pending> awaiting;
 		};
 		std::map<COMPONENT_ID, Target> targets;
 
 		bool hasTarget(COMPONENT_ID cid) const { return shrink ? shrink->processes.count(cid) != 0 : target == cid; }
-		void confirmTargetExit(Target& queue)
+		void confirmTargetUnavailable(Target& queue)
 		{
-			queue.exited = true;
+			queue.unavailable = true;
 			if (committed && retirement == Retirement::None)
 			{
 				replanning = true;
@@ -709,6 +710,7 @@ protected:
 		uint64 instance;
 	};
 	std::map<COMPONENT_ID, CellProcess> cellProcesses_;
+	std::map<COMPONENT_ID, uint64> revokedCellApps_;
 	std::map<COMPONENT_ID, RecoveryPeer> recoveryPeers_;
 	std::map<uint64, std::set<ENTITY_ID>> pendingCellArchives_;
 	std::map<std::pair<uint64, CellArchive::RequestID>, std::pair<uint64, ENTITY_ID>> cellArchiveDeadlines_;

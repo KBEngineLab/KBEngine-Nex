@@ -582,6 +582,7 @@ int KqueuePoller::flushPendingSends(KBESOCKET fd, SocketState& state)
 	int count = 0;
 	while (!state.pendingTcpSends.empty())
 	{
+		checkTraffic();
 		int ret = static_cast<int>(::send(state.socket, state.pendingTcpSends.frontData(),
 			state.pendingTcpSends.frontSize(), 0));
 		if (ret > 0)

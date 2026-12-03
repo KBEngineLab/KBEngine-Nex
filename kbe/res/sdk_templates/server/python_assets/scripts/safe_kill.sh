@@ -32,4 +32,4 @@ echo KBE_BIN_PATH = \"${KBE_BIN_PATH}\"
 echo KBE_VENV_PATH = \"${KBE_VENV_PATH}\"
 
 
-python "$KBE_ROOT/kbe/tools/server/pycluster/cluster_controller.py" stop $XUID
+python3 "$KBE_ROOT/kbe/tools/server/pycluster/cluster_controller.py" stop $XUID

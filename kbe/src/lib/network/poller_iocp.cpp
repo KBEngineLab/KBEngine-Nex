@@ -429,6 +429,7 @@ bool IocpPoller::armTcpSend(KBESOCKET fd, SocketState& state)
 	{
 		return true;
 	}
+	checkTraffic();
 
 	if (!ensureAssociated(state, fd))
 	{

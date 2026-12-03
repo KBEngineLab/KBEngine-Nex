@@ -27,7 +27,8 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 
 #include <set>
 #include "server/kbemain.h"
-#include "server/cell_process_watch.h"
+#include "server/cell_process_message.h"
+#include "server/cell_run_lease.h"
 #include "server/serverapp.h"
 #include "server/idallocate.h"
 #include "server/serverconfig.h"
@@ -115,6 +116,7 @@ public:
 	uint32 spacePartitioningConfirmedApps() const;
 	void reportSpacePartitioningMode(Network::Channel* pChannel, COMPONENT_ID cid, uint8 mode,
 		uint32 pid, uint64 processStart, uint64 pidNamespace, uint64 process);
+	void reqCellRunLease(Network::Channel* channel, uint64 process, uint64 request);
 	void onSpaceLayoutRequest(Network::Channel* pChannel, MemoryStream& stream);
 	void manageSpaceLayout(Network::Channel* channel, MemoryStream& stream);
 	void reqCellRecoveryScope(Network::Channel* channel, MemoryStream& stream);
@@ -200,8 +202,12 @@ protected:
 	uint64 preparedCellReplacements() const;
 	void removeCellapp(COMPONENT_ID cid, uint64 session);
 	void onSpaceLayoutCellLost(COMPONENT_ID cid, uint64 session);
-	void watchPartitionCell(Network::Channel& channel, const Components::ComponentInfos& source,
+	bool watchPartitionCell(Network::Channel& channel, const Components::ComponentInfos& source,
 		const CellRecovery::ProcessIdentity& identity, uint64 process);
+	bool hasCellRunLease(COMPONENT_ID cid, const Network::Channel* channel) const;
+	void checkCellRunLeases();
+	void revokeCellRunLease(COMPONENT_ID cid, uint64 process);
+	void sendCellRunRevoked(Network::Channel& channel, COMPONENT_TYPE type, COMPONENT_ID cid, uint64 process);
 	void notifyCellProcessExit(COMPONENT_ID cid, uint64 process, const Network::Address& address);
 	void checkLostPartitionCells();
 	uint64 lostPartitionCellsWaiting() const;
@@ -211,13 +217,30 @@ protected:
 	{
 		uint64 session = 0;
 		uint64 process = 0;
+		CellRecovery::ManagerRunLease lease;
 		Network::Address address;
 		std::unique_ptr<CellRecovery::ProcessWatch> watch;
+		CellRecovery::ProcessMessage remote;
+		uint32 machine = 0;
+		uint64 nextProbe = 0;
+		uint64 warnAt = 0;
+		uint8 retries = 0;
+		bool remoteExited = false;
+		bool revoked = false;
+
+		bool monitored() const { return watch || remote.request != 0; }
 	};
+
+	bool startCellProcessChecks();
+	void stopCellProcessChecks();
+	void onMachineCellProcess(const Network::Address& source, MemoryStream& stream);
+	void probeCellProcess(PartitionCellProcess& cell, bool connected, uint64 now, bool terminate = false);
+	bool cellProcessExited(PartitionCellProcess& cell, uint64 now, bool terminate = false);
 
 	struct LostPartitionCell : PartitionCellProcess
 	{
 		std::map<SPACE_ID, uint64> layouts;
+		uint64 terminateAt = 0;
 		bool exited = false;
 	};
 
@@ -243,6 +266,12 @@ protected:
 	std::map<COMPONENT_ID, PartitionCellProcess> partitionCellProcesses_;
 	std::map<COMPONENT_ID, LostPartitionCell> lostPartitionCells_;
 	std::map<std::pair<COMPONENT_ID, uint64>, PartitionCellProcess> disconnectedCellProcesses_;
+	std::map<COMPONENT_ID, uint64> revokedCellApps_;
+	uint64 firstCellGrantAt_ = 0;
+	Network::EndPoint cellProcessSocket_;
+	class CellProcessReceiver;
+	std::unique_ptr<Network::InputNotificationHandler> cellProcessReceiver_;
+	std::vector<uint32> recoveryMachines_;
 	uint64 nextSpaceLayoutCheck_ = 0;
 	SPACE_ID lastReplacementSpaceChecked_ = 0;
 	struct BalanceProbe

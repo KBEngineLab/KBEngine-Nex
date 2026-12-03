@@ -538,6 +538,7 @@ bool IoUringPoller::submitSqes()
 		return true;
 	}
 
+	checkTraffic();
 	++submitCallCount_;
 	int ret = ioUringEnter(ringFd_, toSubmit, 0, 0);
 	if (ret < 0)
@@ -1044,6 +1045,7 @@ bool IoUringPoller::armTcpSend(KBESOCKET fd, SocketState& state)
 	{
 		return true;
 	}
+	checkTraffic();
 
 	io_uring_sqe* sqe = getSqe();
 	if (sqe == NULL)

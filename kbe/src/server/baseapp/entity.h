@@ -294,7 +294,7 @@ public:
 	}
 	bool deferCellHandoffClientMessage(Network::Channel* sender, Network::Channel* client,
 		const MemoryStream& stream);
-	void onPartitionCellExit(const CellRecovery::LostReal& loss);
+	void onPartitionCellLost(const CellRecovery::LostReal& loss);
 	void onCellTransferSpaceRemoved(COMPONENT_ID cid, SPACE_ID space);
 	bool markPartitionRealLost(const CellRecovery::LostReal& loss);
 	bool isLostPartitionReal(const CellRecovery::LostReal& expected) const;

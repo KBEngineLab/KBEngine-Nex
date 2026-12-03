@@ -27,6 +27,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "thread/concurrency.h"
 #include "network/common.h"
 #include "network/address.h"
+#include <functional>
 #include <map>
 #include <vector>
 
@@ -76,6 +77,8 @@ public:
 
 	virtual int processPendingEvents(double maxWait) = 0;
 	virtual int getFileDescriptor() const;
+	void trafficCheck(std::function<void()> check) { trafficCheck_ = std::move(check); }
+	void checkTraffic() const { if (trafficCheck_) trafficCheck_(); }
 
 	// 返回当前事件后端的稳定名称，供启动日志、诊断和测试识别实际 IO 模型。
 	// Return a stable name for the active event backend so startup logs, diagnostics, and tests can identify the actual IO model.
@@ -189,6 +192,8 @@ public:
 	OutputNotificationHandler* findForWrite(KBESOCKET fd);
 
 protected:
+	std::function<void()> trafficCheck_;
+
 	virtual bool doRegisterForRead(KBESOCKET fd) = 0;
 	virtual bool doRegisterForWrite(KBESOCKET fd) = 0;
 

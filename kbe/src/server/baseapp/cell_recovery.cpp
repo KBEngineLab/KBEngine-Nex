@@ -25,6 +25,21 @@ void sendRecoveryAction(Network::Channel& target, const CellRecovery::StageKey& 
 }
 }
 
+void Baseapp::onCellRunRevoked(Network::Channel* channel, COMPONENT_ID cid, uint64 process)
+{
+	auto& components = Components::getSingleton();
+	if (!channel || channel->isExternal() || channel->isDestroyed() || channel->condemn() || !cid || !process ||
+		isShuttingdown() || channel != components.getCellappmgrChannel() ||
+		!ServerConfig::getSingleton().getCellAppMgr().cellappmgr_space_partitioning_enabled ||
+		!revokedCellApps_.emplace(cid, process).second)
+		return;
+
+	forgetRecoveryPeer(cid);
+	// 管理连接先断时，业务连接可能还活着。主动关闭，由原有断线处理保留恢复所需的路由与备份。
+	if (auto* peer = components.findComponentChannel(CELLAPP_TYPE, cid))
+		peer->condemn("CellApp run authorization revoked");
+}
+
 void Baseapp::onCellProcessExit(Network::Channel* channel, COMPONENT_ID cid, uint64 process, uint32 ip, uint16 port)
 {
 	if (!channel || channel->isExternal() || channel->isDestroyed() || channel->condemn() != 0 ||
@@ -59,7 +74,7 @@ void Baseapp::onCellProcessExit(Network::Channel* channel, COMPONENT_ID cid, uin
 		const auto target = staging.targets.find(cid);
 		if (staging.loss.managerSession == channel->sessionEpoch() && target != staging.targets.end() &&
 			target->second.process == process)
-			staging.confirmTargetExit(target->second);
+			staging.confirmTargetUnavailable(target->second);
 	}
 	for (auto& [id, activation] : recoveryActivations_)
 	{
@@ -148,7 +163,7 @@ void Baseapp::deferCellLoss(Network::Channel& channel)
 
 	loss.process = process ? process : (conflictingBackups ? 0 : backupProcess);
 	// 本地换图的首个请求可能尚未到达；只要被中断的连接仍有实体路由，就尝试原 TCP 地址。
-	if (loss.process && !hasConfirmedCellProcessExit(cid, loss.process) &&
+	if (loss.process && !revokedCellApps_.count(cid) && !hasConfirmedCellProcessExit(cid, loss.process) &&
 		(!loss.pending.empty() || cellHandoffsByPeer_.count(cid) ||
 		std::any_of(cellRecoveryStaging_.begin(), cellRecoveryStaging_.end(),
 			[cid](const auto& entry) { return entry.second.committed && entry.second.hasTarget(cid); }) ||
@@ -244,7 +259,7 @@ void Baseapp::onCellRecoveryScope(Network::Channel* channel, MemoryStream& strea
 		if (staging.retirement == Retirement::Gone)
 			continue;
 		staging.mayInstall = false;
-		if (result.scope != Scope::CONFIRMED_EXIT || staging.loss.layoutVersion != result.layoutVersion ||
+		if (!CellRecovery::canRecoverManagedSpace(result.scope) || staging.loss.layoutVersion != result.layoutVersion ||
 			staging.loss.cellProcess != result.sourceProcess)
 		{
 			staging.retire(Retirement::Discard);
@@ -307,9 +322,10 @@ void Baseapp::onCellRecoveryScope(Network::Channel* channel, MemoryStream& strea
 	{
 		const auto space = result.space;
 		const auto scope = result.scope;
+		const bool recoverable = CellRecovery::canRecoverManagedSpace(scope);
 		const auto group = loss.pending.find(space);
 		if (group == loss.pending.end() || scope == Scope::UNKNOWN ||
-			(scope == Scope::CONFIRMED_EXIT && loss.process && loss.process != result.sourceProcess))
+			(recoverable && loss.process && loss.process != result.sourceProcess))
 			continue;
 		auto& candidates = group->second;
 		const auto hasPendingActivation = [&]()
@@ -321,7 +337,7 @@ void Baseapp::onCellRecoveryScope(Network::Channel* channel, MemoryStream& strea
 					pending->second.key.space == space && pending->second.managerSession == loss.managerSession;
 			});
 		};
-		if (scope == Scope::MANAGED || scope == Scope::RETIRED || scope == Scope::CONFIRMED_EXIT ||
+		if (scope == Scope::MANAGED || scope == Scope::RETIRED || recoverable ||
 			scope == Scope::CLOSING)
 		{
 			if (!candidates.managed)
@@ -331,7 +347,7 @@ void Baseapp::onCellRecoveryScope(Network::Channel* channel, MemoryStream& strea
 				INFO_MSG(fmt::format("Baseapp::cellRecovery: managed Space held, space={}, cellapp={}, entities={}.\n",
 					space, reply.lost, candidates.routed.size()));
 			}
-			if (scope == Scope::CONFIRMED_EXIT)
+			if (recoverable)
 			{
 				if (!candidates.handoffs.empty() || !candidates.routed.empty())
 					confirmedCellLosses_.push_back({reply.lost, loss.session, result.sourceProcess, loss.managerSession,
@@ -404,7 +420,7 @@ void Baseapp::processConfirmedCellLosses()
 	for (size_t i = 0; i < maxPerTick && !confirmedCellLosses_.empty(); ++i)
 	{
 		auto& batch = confirmedCellLosses_.front();
-		// 本批已得到进程退出确认，复用组件编号的新进程不能取消旧实例的恢复。
+		// 本批只接受原管理器的结果。换连接后不能沿用旧的恢复范围。
 		if (batch.managerSession != manager->sessionEpoch())
 		{
 			confirmedCellLosses_.pop_front();
@@ -442,7 +458,7 @@ void Baseapp::processConfirmedCellLosses()
 		}
 		if (entity && batch.version)
 		{
-			entity->onPartitionCellExit(loss);
+			entity->onPartitionCellLost(loss);
 			if (recoverPartitionReal(*entity, loss))
 				++batch.lostReals;
 		}
@@ -589,15 +605,17 @@ void Baseapp::processCellRecoveryStaging()
 				peer = staging.targets.begin();
 			auto& [cid, queue] = *peer++;
 			staging.lastTarget = cid;
-			if (!queue.exited && queue.process && hasConfirmedCellProcessExit(cid, queue.process))
-				staging.confirmTargetExit(queue);
+			const auto revoked = revokedCellApps_.find(cid);
+			if (!queue.unavailable && queue.process && (hasConfirmedCellProcessExit(cid, queue.process) ||
+				(revoked != revokedCellApps_.end() && revoked->second == queue.process)))
+				staging.confirmTargetUnavailable(queue);
 			auto* channel = components.findComponentChannel(CELLAPP_TYPE, cid);
 			const bool connected = channel && !channel->isDestroyed() && channel->condemn() == 0;
 			for (auto pending = queue.awaiting.begin(); pending != queue.awaiting.end() && remaining &&
 				bytes < maxBytesPerTick;)
 			{
 				const auto id = pending->first;
-				if (queue.exited)
+				if (queue.unavailable)
 				{
 					pending = queue.awaiting.erase(pending);
 					--remaining;
@@ -640,7 +658,7 @@ void Baseapp::processCellRecoveryStaging()
 				request.retryAt = retryAt;
 				++pending;
 			}
-			while (!retired && !staging.replanning && !queue.exited && maySend && connected &&
+			while (!retired && !staging.replanning && !queue.unavailable && maySend && connected &&
 				remaining && bytes < maxBytesPerTick && !queue.queued.empty() && queue.awaiting.size() < maxPerTick)
 			{
 				--remaining;
@@ -802,7 +820,7 @@ void Baseapp::onStageRecoveryCellBackup(Network::Channel* channel, MemoryStream&
 	{
 		const auto* manager = components.getCellappmgrChannel();
 		if (isShuttingdown() || staging.retirement != Retirement::None || staging.replanning ||
-			queue.exited || hasConfirmedCellProcessExit(target, targetProcess) || !manager ||
+			queue.unavailable || hasConfirmedCellProcessExit(target, targetProcess) || !manager ||
 			manager->isDestroyed() || manager->condemn() != 0 || manager->sessionEpoch() != staging.loss.managerSession ||
 			!entity || !entity->routeRecoveredCell(staging.loss, *channel, targetProcess))
 		{
@@ -815,7 +833,7 @@ void Baseapp::onStageRecoveryCellBackup(Network::Channel* channel, MemoryStream&
 		const bool hasClient = entity->pScriptModule()->hasClient() && static_cast<Proxy*>(entity)->hasClient();
 		if (hasClient)
 		{
-			// 旧 Cell 已退出，客户端需要先清掉旧的视野和场景数据。
+			// 切到恢复后的 Cell 前，客户端需要先清掉原视野和场景数据。
 			auto* bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
 			bundle->newMessage(ClientInterface::onEntityLeaveSpace);
 			(*bundle) << key.entity;
@@ -829,7 +847,7 @@ void Baseapp::onStageRecoveryCellBackup(Network::Channel* channel, MemoryStream&
 	}
 	// 暂停或重规划期间的拒绝不能判定备份无效。原方案恢复后可重发，换版则按旧安装清理。
 	if (operation == RestoreAction::Install && staging.retirement == Retirement::None &&
-		(staging.replanning || !staging.mayInstall || queue.exited))
+		(staging.replanning || !staging.mayInstall || queue.unavailable))
 		return;
 	queue.awaiting.erase(pending);
 	if (!entity || !entity->isLostPartitionReal(staging.loss))
@@ -919,7 +937,7 @@ void Baseapp::processRecoveryActivations()
 
 void Baseapp::queueRecoveryPeer(COMPONENT_ID cid, const SpaceLayout::CellPeerRoute& address, uint64 process)
 {
-	if (!process || hasConfirmedCellProcessExit(cid, process))
+	if (!process || revokedCellApps_.count(cid) || hasConfirmedCellProcessExit(cid, process))
 		return;
 	auto* channel = Components::getSingleton().findComponentChannel(CELLAPP_TYPE, cid);
 	if (channel && !channel->isDestroyed() && channel->condemn() == 0)
@@ -1061,6 +1079,11 @@ void Baseapp::onCellRecoveryPeerProcess(Network::Channel* channel, uint64 proces
 		!process || !ServerConfig::getSingleton().getCellAppMgr().cellappmgr_space_partitioning_enabled || isShuttingdown())
 		return;
 	const auto cid = channel->componentID();
+	if (revokedCellApps_.count(cid))
+	{
+		channel->condemn("CellApp run authorization revoked");
+		return;
+	}
 	auto& components = Components::getSingleton();
 	if (channel != recoveryChannel_)
 	{

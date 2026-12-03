@@ -20,8 +20,14 @@ enum class Scope : uint8
 	RETIRED,
 	CONFIRMED_EXIT,
 	REMOVED,
-	CLOSING
+	CLOSING,
+	RUN_REVOKED
 };
+
+inline bool canRecoverManagedSpace(Scope scope)
+{
+	return scope == Scope::CONFIRMED_EXIT || scope == Scope::RUN_REVOKED;
+}
 
 struct LostReal
 {
@@ -136,7 +142,7 @@ struct ScopeResult
 		uint8 value = 0;
 		uint8 active = 0, exited = 0;
 		if (!reader.read(space) || !space || !reader.read(value) ||
-			value > static_cast<uint8>(Scope::CLOSING) || !reader.read(layoutVersion) ||
+			value > static_cast<uint8>(Scope::RUN_REVOKED) || !reader.read(layoutVersion) ||
 			!reader.read(sourceProcess) || !reader.read(replacement) || !reader.read(replacementVersion) || !reader.read(active) ||
 			!reader.read(replacementProcess) || !reader.read(exited) || active > 2 || exited > 1 ||
 			(active == 1 && (!replacement || !replacementProcess || exited)) || (exited && replacement))
@@ -145,12 +151,12 @@ struct ScopeResult
 		replacementExited = exited != 0;
 		scope = static_cast<Scope>(value);
 		shrink.reset();
-		if ((scope == Scope::CONFIRMED_EXIT) != (sourceProcess != 0))
+		if (canRecoverManagedSpace(scope) != (sourceProcess != 0))
 			return false;
 		if (active == 2)
-			return scope == Scope::CONFIRMED_EXIT && layoutVersion && replacementVersion > layoutVersion &&
+			return canRecoverManagedSpace(scope) && layoutVersion && replacementVersion > layoutVersion &&
 				!replacement && !replacementProcess && !exited && shrink.emplace().read(reader);
-		return (scope == Scope::CONFIRMED_EXIT) == (layoutVersion != 0) &&
+		return canRecoverManagedSpace(scope) == (layoutVersion != 0) &&
 			(!replacementExited || layoutVersion) && (!replacementProcess || replacement) &&
 			(replacement ? layoutVersion && replacementVersion > layoutVersion : !replacementVersion);
 	}

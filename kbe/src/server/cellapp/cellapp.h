@@ -32,6 +32,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "server/entity_app.h"
 #include "server/forward_messagebuffer.h"
 #include "server/cell_handoff.h"
+#include "server/cell_run_lease.h"
 #include "cell_handoff_snapshot.h"
 #include "server/teleport_status.h"
 
@@ -94,8 +95,13 @@ public:
 	float _getLoad() const { return getLoad(); }
 	virtual void onUpdateLoad();
 	bool spacePartitioningEnabled() const;
-	bool spacePartitioningConfirmed() const { return spacePartitioningConfirmed_; }
+	bool spacePartitioningConfirmed() const
+	{
+		return spacePartitioningConfirmed_ && (!spacePartitioningEnabled() || runLease_.granted());
+	}
 	bool confirmSpacePartitioningMode(Network::Channel* pChannel);
+	void onCellRunLease(Network::Channel* channel, uint64 process, uint64 request);
+	void onCellRunRevoked(Network::Channel* channel, COMPONENT_ID cid, uint64 process);
 	void onSpacePartitioningMode(Network::Channel* pChannel, COMPONENT_ID managerID,
 		uint8 mode, bool accepted, bool autoHandoff, float handoffMargin);
 	bool autoCellHandoffEnabled() const { return autoCellHandoffEnabled_ && spacePartitioningConfirmed_; }
@@ -125,7 +131,7 @@ public:
 	void checkCellHandoffSnapshot(Network::Channel* channel, MemoryStream& stream);
 	void onCellHandoffCopies(Network::Channel* channel, MemoryStream& stream);
 	void onCellProcessExit(Network::Channel* channel, COMPONENT_ID cid, uint64 process);
-	void resolvePeerCellHandoffsAfterExit(COMPONENT_ID lost, uint64 process, SPACE_ID space = 0, uint64 version = 0);
+	void reconcileLostPeerCellHandoffs(COMPONENT_ID lost, uint64 process, SPACE_ID space = 0, uint64 version = 0);
 	uint64 staleClientInputEntityDrops() const { return staleClientInputEntityDrops_; }
 	uint64 staleControlledClientInputEntityDrops() const { return staleControlledClientInputEntityDrops_; }
 
@@ -543,6 +549,12 @@ protected:
 	bool								spacePartitioningConfirmed_;
 	bool								spacePartitioningRejected_;
 	uint64								spacePartitioningRequestTime_;
+	CellRecovery::CellRunLease			runLease_;
+	std::set<COMPONENT_ID>				revokedCellApps_;
+	void updateRunLease();
+	void checkRunLease() const;
+	[[noreturn]] void stopForLostRunLease(const char* reason) const;
+	bool acceptsBeforeRunLease(Network::MessageID message) const;
 	CellRecovery::StagedBackups			stagedRecoveryBackups_;
 	size_t recoveryInstallsThisTick_ = 0;
 	size_t recoveryBytesThisTick_ = 0;

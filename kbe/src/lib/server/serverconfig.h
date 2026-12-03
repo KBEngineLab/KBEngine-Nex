@@ -374,6 +374,8 @@ public:
 	bool loadConfig(std::string fileName);
 	void warnAboutManagementAdminToken() const;
 	bool matchesManagementAdminToken(const std::string& token) const;
+	const std::string& cellRecoveryKey() const { return cellRecoveryKey_; }
+	bool cellRecoveryTerminate() const { return cellRecoveryTerminate_; }
 	
 	INLINE ENGINE_COMPONENT_INFO& getCellApp(void);
 	INLINE ENGINE_COMPONENT_INFO& getBaseApp(void);
@@ -438,6 +440,8 @@ private:
 	ENGINE_COMPONENT_INFO _botsInfo;
 	ENGINE_COMPONENT_INFO _loggerInfo;
 	ENGINE_COMPONENT_INFO _interfacesInfo;
+	std::string cellRecoveryKey_;
+	bool cellRecoveryTerminate_ = false;
 
 public:
 	int16 gameUpdateHertz_;

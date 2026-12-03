@@ -1258,6 +1258,11 @@ void Baseapp::onRegisterNewApp(Network::Channel* channel, int32 uid, std::string
 	COMPONENT_TYPE type, COMPONENT_ID cid, COMPONENT_ORDER globalOrder, COMPONENT_ORDER groupOrder,
 	uint32 intIP, uint16 intPort, uint32 extIP, uint16 extPort, std::string& extAddress)
 {
+	if (type == CELLAPP_TYPE && revokedCellApps_.count(cid))
+	{
+		channel->condemn("CellApp run authorization revoked");
+		return;
+	}
 	if (registerNewApp(channel, uid, username, type, cid, globalOrder, groupOrder,
 		intIP, intPort, extIP, extPort, extAddress) && type == CELLAPP_TYPE &&
 		g_serverConfig.getCellAppMgr().cellappmgr_space_partitioning_enabled)
@@ -1287,6 +1292,8 @@ void Baseapp::onGetEntityAppFromDbmgr(Network::Channel* pChannel, int32 uid, std
 			componentType, componentID, pChannel->c_str()));
 		return;
 	}
+	if (componentType == CELLAPP_TYPE && revokedCellApps_.count(componentID))
+		return;
 
 	Components::ComponentInfos* cinfos = Components::getSingleton().findComponent((
 		KBEngine::COMPONENT_TYPE)componentType, uid, componentID);

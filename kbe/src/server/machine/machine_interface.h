@@ -128,6 +128,8 @@ NETWORK_INTERFACE_DECLARE_BEGIN(MachineInterface)
 	// Query Watcher data through the same internal control-plane protocol as other ServerApp components.
 	MACHINE_MESSAGE_DECLARE_STREAM(queryWatcher,					NETWORK_VARIABLE_MESSAGE)
 
+	MACHINE_MESSAGE_DECLARE_STREAM(checkCellProcess, NETWORK_VARIABLE_MESSAGE)
+
 NETWORK_INTERFACE_DECLARE_END()
 
 #ifdef DEFINE_IN_INTERFACE

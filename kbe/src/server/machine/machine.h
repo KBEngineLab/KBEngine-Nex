@@ -31,6 +31,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "network/endpoint.h"
 #include "network/udp_packet_receiver.h"
 #include "network/common.h"
+#include "server/cell_process_message.h"
 
 //#define NDEBUG
 #include <map>	
@@ -149,6 +150,7 @@ public:
 		Set runtime flags for a BaseApp or CellApp.
 	*/
 	void setflags(Network::Channel* pChannel, KBEngine::MemoryStream& s);
+	void checkCellProcess(Network::Channel* channel, MemoryStream& stream);
 
 	/**
 		对本机运行的组件进行检查是否可用
@@ -156,6 +158,19 @@ public:
 	bool checkComponentUsable(const Components::ComponentInfos* info, bool getdatas, bool autoerase);
 
 protected:
+	struct CellProcess
+	{
+		CellRecovery::ProcessMessage binding;
+		Network::Address requester;
+		std::unique_ptr<CellRecovery::ProcessWatch> watch;
+		uint64 expires = 0;
+		bool terminationAttempted = false;
+		bool terminationRequested = false;
+	};
+
+	std::map<uint64, CellProcess> cellProcesses_;
+	TimerHandle cellProcessTimer_;
+
 	// udp广播地址
 	u_int32_t					broadcastAddr_;
 	Network::EndPoint			ep_;
