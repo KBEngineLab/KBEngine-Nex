@@ -34,8 +34,6 @@ class PyFileDescriptor : public Network::InputNotificationHandler, public Networ
 {
 public:
 	PyFileDescriptor(KBESOCKET fd, PyObject* pyCallback, bool write);
-	// 完成式读路径使用独立构造函数，避免改变旧就绪通知对象的行为。
-	// Completion-based read paths use a separate constructor so legacy readiness objects retain their behavior.
 	PyFileDescriptor(KBESOCKET fd, PyObject* pyCallback, bool accept, int reserved);
 	virtual ~PyFileDescriptor();
 	
@@ -56,11 +54,13 @@ protected:
 
 	virtual int handleInputNotification(KBESOCKET fd);
 	virtual int handleOutputNotification(KBESOCKET fd);
+	void handleOutputError(KBESOCKET fd, int errorCode) override;
+	void recordOutputProgress(size_t bytes) override { completedWriteBytes_ += bytes; }
 
-	void callback();
 	void callbackAccept();
+	void callback();
 	void callbackReadData();
-	void callbackWriteComplete(int bytesWritten, int errorCode);
+	void callbackWriteComplete(const PyObjectPtr& callback, int bytesWritten, int errorCode);
 	bool enqueueWrite(PyObject* pyData, PyObject* pyCallback);
 	static int lastErrorCode();
 
@@ -71,6 +71,18 @@ protected:
 		MODE_ACCEPT,
 		MODE_READ_DATA,
 		MODE_WRITE_COMPLETION
+	};
+
+	void detach();
+	void retire();
+
+	class CallbackScope
+	{
+	public:
+		explicit CallbackScope(PyFileDescriptor& owner) : owner_(owner) { ++owner_.callbackDepth_; }
+		~CallbackScope();
+	private:
+		PyFileDescriptor& owner_;
 	};
 
 	struct WriteRequest
@@ -88,6 +100,10 @@ protected:
 
 	bool write_;
 	Mode mode_;
+	bool attached_ = false;
+	bool retired_ = false;
+	unsigned int callbackDepth_ = 0;
+	size_t completedWriteBytes_ = 0;
 	std::deque<WriteRequest> writeRequests_;
 
 	// 不同完成语义分别维护所有权，允许同一连接同时注册读数据并提交写请求。

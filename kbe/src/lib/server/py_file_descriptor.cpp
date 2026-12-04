@@ -75,9 +75,9 @@ PyFileDescriptor::PyFileDescriptor(KBESOCKET fd, PyObject* pyCallback, bool writ
 	writeRequests_()
 {
 	if(write)
-		Components::getSingleton().pNetworkInterface()->dispatcher().registerWriteFileDescriptor(fd_, this);
+		attached_ = Components::getSingleton().pNetworkInterface()->dispatcher().registerWriteFileDescriptor(fd_, this);
 	else
-		Components::getSingleton().pNetworkInterface()->dispatcher().registerReadFileDescriptor(fd_, this);
+		attached_ = Components::getSingleton().pNetworkInterface()->dispatcher().registerReadFileDescriptor(fd_, this);
 }
 
 //-------------------------------------------------------------------------------------
@@ -92,17 +92,27 @@ PyFileDescriptor::PyFileDescriptor(KBESOCKET fd, PyObject* pyCallback, bool acce
 
 	// 完成后端先把 accept 或 recv 结果放入队列，再通过读处理器唤醒脚本桥接层。
 	// The completion backend queues accept or recv results before waking this script bridge through its read handler.
+	attached_ = Components::getSingleton().pNetworkInterface()->dispatcher().registerReadFileDescriptor(fd_, this);
+	if (!attached_)
+		return;
 	if(accept)
 		acceptDescriptors_[fd_] = this;
 	else
 		readDataDescriptors_[fd_] = this;
 
-	Components::getSingleton().pNetworkInterface()->dispatcher().registerReadFileDescriptor(fd_, this);
 }
 
 //-------------------------------------------------------------------------------------
 PyFileDescriptor::~PyFileDescriptor()
 {
+	detach();
+}
+
+void PyFileDescriptor::detach()
+{
+	if (!attached_)
+		return;
+	attached_ = false;
 	// 先删除脚本层索引再注销 poller，避免迟到事件查到即将释放的包装对象。
 	// Remove the script-side index before deregistering the poller so late events cannot find an object being destroyed.
 	if(mode_ == MODE_WRITE_COMPLETION)
@@ -119,7 +129,7 @@ PyFileDescriptor::~PyFileDescriptor()
 		if(iter != readDataDescriptors_.end() && iter->second == this)
 			readDataDescriptors_.erase(iter);
 
-		Components::getSingleton().pNetworkInterface()->dispatcher().deregisterReadFileDescriptor(fd_);
+		Components::getSingleton().pNetworkInterface()->dispatcher().pPoller()->deregisterForRead(fd_, true);
 	}
 	else if(mode_ == MODE_ACCEPT)
 	{
@@ -127,12 +137,26 @@ PyFileDescriptor::~PyFileDescriptor()
 		if(iter != acceptDescriptors_.end() && iter->second == this)
 			acceptDescriptors_.erase(iter);
 
-		Components::getSingleton().pNetworkInterface()->dispatcher().deregisterReadFileDescriptor(fd_);
+		Components::getSingleton().pNetworkInterface()->dispatcher().pPoller()->deregisterForRead(fd_, true);
 	}
 	else if(write_)
 		Components::getSingleton().pNetworkInterface()->dispatcher().deregisterWriteFileDescriptor(fd_);
 	else
 		Components::getSingleton().pNetworkInterface()->dispatcher().deregisterReadFileDescriptor(fd_);
+}
+
+void PyFileDescriptor::retire()
+{
+	retired_ = true;
+	detach();
+	if (callbackDepth_ == 0)
+		delete this;
+}
+
+PyFileDescriptor::CallbackScope::~CallbackScope()
+{
+	if (--owner_.callbackDepth_ == 0 && owner_.retired_)
+		delete &owner_;
 }
 
 //-------------------------------------------------------------------------------------
@@ -210,7 +234,13 @@ PyObject* PyFileDescriptor::__py_registerReadDataFileDescriptor(PyObject* self, 
 		return NULL;
 	}
 
-	new PyFileDescriptor(fd, pycallback, false, 0);
+	auto* descriptor = new PyFileDescriptor(fd, pycallback, false, 0);
+	if (!descriptor->attached_)
+	{
+		delete descriptor;
+		PyErr_SetString(PyExc_OSError, "KBEngine::registerReadDataFileDescriptor: poller registration failed");
+		return NULL;
+	}
 	S_Return;
 }
 
@@ -242,7 +272,7 @@ PyObject* PyFileDescriptor::__py_deregisterReadDataFileDescriptor(PyObject* self
 	}
 	std::map<KBESOCKET, PyFileDescriptor*>::iterator iter = readDataDescriptors_.find(fd);
 	if(iter != readDataDescriptors_.end())
-		delete iter->second;
+		iter->second->retire();
 
 	S_Return;
 }
@@ -298,7 +328,13 @@ PyObject* PyFileDescriptor::__py_registerAcceptFileDescriptor(PyObject* self, Py
 		return NULL;
 	}
 
-	new PyFileDescriptor(fd, pycallback, true, 0);
+	auto* descriptor = new PyFileDescriptor(fd, pycallback, true, 0);
+	if (!descriptor->attached_)
+	{
+		delete descriptor;
+		PyErr_SetString(PyExc_OSError, "KBEngine::registerAcceptFileDescriptor: poller registration failed");
+		return NULL;
+	}
 	S_Return;
 }
 
@@ -330,7 +366,7 @@ PyObject* PyFileDescriptor::__py_deregisterAcceptFileDescriptor(PyObject* self, 
 	}
 	std::map<KBESOCKET, PyFileDescriptor*>::iterator iter = acceptDescriptors_.find(fd);
 	if(iter != acceptDescriptors_.end())
-		delete iter->second;
+		iter->second->retire();
 
 	S_Return;
 }
@@ -425,24 +461,22 @@ PyObject* PyFileDescriptor::__py_writeFileDescriptor(PyObject* self, PyObject* a
 		// 写包装对象按 fd 延迟创建，并在全部排队请求完成后自动释放。
 		// The write wrapper is created lazily per fd and releases itself after all queued requests complete.
 		pPyFileDescriptor = new PyFileDescriptor(fd, NULL, true);
+		if (!pPyFileDescriptor->attached_)
+		{
+			delete pPyFileDescriptor;
+			PyErr_SetString(PyExc_OSError, "KBEngine::writeFileDescriptor: poller registration failed");
+			return NULL;
+		}
 		pPyFileDescriptor->mode_ = MODE_WRITE_COMPLETION;
 		writeCompletionDescriptors_[fd] = pPyFileDescriptor;
 	}
 
-	if(!pPyFileDescriptor->enqueueWrite(pydata, pycallback))
-	{
-		if(pPyFileDescriptor->writeRequests_.empty())
-			delete pPyFileDescriptor;
-
+	CallbackScope scope(*pPyFileDescriptor);
+	const bool queued = pPyFileDescriptor->enqueueWrite(pydata, pycallback);
+	if (pPyFileDescriptor->callbackDepth_ == 1 && pPyFileDescriptor->writeRequests_.empty())
+		pPyFileDescriptor->retire();
+	if (!queued)
 		return NULL;
-	}
-
-	if(pPyFileDescriptor->writeRequests_.empty())
-	{
-		// 零长度或同步失败的请求已经完成回调，无需留下空闲写处理器。
-		// Zero-length or synchronously failed requests have already called back, so no idle write handler is retained.
-		delete pPyFileDescriptor;
-	}
 
 	S_Return;
 }
@@ -450,6 +484,7 @@ PyObject* PyFileDescriptor::__py_writeFileDescriptor(PyObject* self, PyObject* a
 //-------------------------------------------------------------------------------------
 int PyFileDescriptor::handleInputNotification(KBESOCKET fd)
 {
+	CallbackScope scope(*this);
 	//INFO_MSG(fmt::format("PyFileDescriptor:handleInputNotification: fd = {}\n",
 	//			fd));
 
@@ -466,6 +501,7 @@ int PyFileDescriptor::handleInputNotification(KBESOCKET fd)
 //-------------------------------------------------------------------------------------
 int PyFileDescriptor::handleOutputNotification(KBESOCKET fd)
 {
+	CallbackScope scope(*this);
 	//INFO_MSG(fmt::format("PyFileDescriptor:handleOutputNotification: fd = {}\n",
 	//			fd));
 
@@ -474,23 +510,37 @@ int PyFileDescriptor::handleOutputNotification(KBESOCKET fd)
 		// 处理固定快照允许完成回调重入 writeFileDescriptor，新请求留到下一次底层完成再通知。
 		// Processing a fixed snapshot allows callbacks to re-enter writeFileDescriptor while new requests wait for the next completion.
 		size_t completedRequests = writeRequests_.size();
+		completedWriteBytes_ = 0;
 		while(completedRequests-- > 0 && !writeRequests_.empty())
 		{
 			WriteRequest request = writeRequests_.front();
 			writeRequests_.pop_front();
-			pyCallback_ = request.pyCallback;
-			callbackWriteComplete(request.bytes, 0);
-			pyCallback_ = NULL;
+			callbackWriteComplete(request.pyCallback, request.bytes, 0);
 		}
 
 		if(writeRequests_.empty())
-			delete this;
+			retire();
 
 		return 0;
 	}
 
 	callback();
 	return 0;
+}
+
+void PyFileDescriptor::handleOutputError(KBESOCKET, int errorCode)
+{
+	CallbackScope scope(*this);
+	retire();
+	std::deque<WriteRequest> failed;
+	failed.swap(writeRequests_);
+	for (const auto& request : failed)
+	{
+		const size_t written = std::min(completedWriteBytes_, static_cast<size_t>(request.bytes));
+		completedWriteBytes_ -= written;
+		callbackWriteComplete(request.pyCallback, static_cast<int>(written),
+			written == static_cast<size_t>(request.bytes) ? 0 : errorCode);
+	}
 }
 
 //-------------------------------------------------------------------------------------
@@ -523,7 +573,7 @@ void PyFileDescriptor::callbackAccept()
 	// 一次唤醒可能覆盖多个已完成连接，必须排空队列以免连接滞留到下一次事件。
 	// One wakeup may cover several completed connections, so drain the queue to avoid deferring sockets until another event.
 	KBESOCKET acceptedSocket = 0;
-	while(pPoller->takeAcceptedSocket(fd_, acceptedSocket))
+	while(!retired_ && pPoller->takeAcceptedSocket(fd_, acceptedSocket))
 	{
 		if(pyCallback_ != NULL)
 		{
@@ -557,7 +607,7 @@ void PyFileDescriptor::callbackReadData()
 	std::vector<char> data;
 	bool disconnected = false;
 	int errorCode = 0;
-	while(pPoller->takeTcpReceivedData(fd_, data, disconnected, errorCode))
+	while(!retired_ && pPoller->takeTcpReceivedData(fd_, data, disconnected, errorCode))
 	{
 		if(pyCallback_ != NULL)
 		{
@@ -587,11 +637,11 @@ void PyFileDescriptor::callbackReadData()
 }
 
 //-------------------------------------------------------------------------------------
-void PyFileDescriptor::callbackWriteComplete(int bytesWritten, int errorCode)
+void PyFileDescriptor::callbackWriteComplete(const PyObjectPtr& callback, int bytesWritten, int errorCode)
 {
-	if(pyCallback_ != NULL)
+	if(callback != NULL)
 	{
-		PyObject* pyResult = PyObject_CallFunction(pyCallback_.get(),
+		PyObject* pyResult = PyObject_CallFunction(callback.get(),
 										const_cast<char*>("Kii"),
 										static_cast<unsigned long long>(fd_),
 										bytesWritten,
@@ -624,9 +674,7 @@ bool PyFileDescriptor::enqueueWrite(PyObject* pyData, PyObject* pyCallback)
 	{
 		// 空写没有底层操作，仍以成功完成回调保持 API 的每次提交一次通知约定。
 		// An empty write has no backend operation but still reports success to preserve one completion per submission.
-		pyCallback_ = pyCallback;
-		callbackWriteComplete(0, 0);
-		pyCallback_ = NULL;
+		callbackWriteComplete(PyObjectPtr(pyCallback), 0, 0);
 		return true;
 	}
 
@@ -636,9 +684,7 @@ bool PyFileDescriptor::enqueueWrite(PyObject* pyData, PyObject* pyCallback)
 		// 入队失败通过完成回调返回，业务脚本可以用统一的异步错误路径清理连接。
 		// Queue failures are returned through the completion callback so scripts can use one asynchronous cleanup path.
 		int errorCode = lastErrorCode();
-		pyCallback_ = pyCallback;
-		callbackWriteComplete(0, errorCode);
-		pyCallback_ = NULL;
+		callbackWriteComplete(PyObjectPtr(pyCallback), 0, errorCode);
 		return true;
 	}
 

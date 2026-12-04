@@ -121,14 +121,8 @@ bool TCPPacketReceiver::processRecv(bool expectingPacket)
 			errno = errorCode;
 #endif
 			TCPPacket::reclaimPoolObject(pReceiveWindow);
-			PacketReceiver::RecvState rstate = this->checkSocketErrors(-1, expectingPacket);
-			if (rstate == PacketReceiver::RECV_STATE_INTERRUPT)
-			{
-				onGetError(pChannel, fmt::format("TCPPacketReceiver::processRecv(): error={}\n", kbe_lasterror()));
-				return false;
-			}
-
-			return rstate == PacketReceiver::RECV_STATE_CONTINUE;
+			onGetError(pChannel, fmt::format("TCPPacketReceiver::processRecv(): error={}\n", kbe_lasterror()));
+			return false;
 		}
 
 		if (disconnected)
@@ -259,6 +253,11 @@ PacketReceiver::RecvState TCPPacketReceiver::checkSocketErrors(int len, bool exp
 	}
 
 #if KBE_PLATFORM != PLATFORM_WIN32
+	if (errno == ECONNRESET || errno == ECONNABORTED)
+	{
+		return RECV_STATE_INTERRUPT;
+	}
+
 	if (errno == EAGAIN ||							// 已经无数据可读了
 		errno == ECONNREFUSED ||					// 连接被服务器拒绝
 		errno == EHOSTUNREACH)						// 目的地址不可到达

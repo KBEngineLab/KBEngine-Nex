@@ -45,7 +45,7 @@ protected:
 	bool doRegisterForWrite(KBESOCKET fd) override;
 
 	// 注销读侧时删除 kqueue 事件并清理 completion 队列。
-	bool doDeregisterForRead(KBESOCKET fd) override;
+	bool doDeregisterForRead(KBESOCKET fd, bool preserveWrites) override;
 
 	// 注销写侧时删除 kqueue 写事件并清空发送队列。
 	bool doDeregisterForWrite(KBESOCKET fd) override;
@@ -63,6 +63,7 @@ protected:
 	// 检查 kevent 是否仍属于当前读生命周期，并刷新 socket 类型。
 	bool refreshSocketKind(KBESOCKET fd, SocketState& state);
 	bool isReadEventCurrent(KBESOCKET fd, SocketState& state);
+	bool matchesRegistration(KBESOCKET fd, bool read, uintptr_t registration) const;
 
 	// 根据 fd 类型挂起或执行一次读侧 adapter 操作。
 	bool ensureReadArmed(KBESOCKET fd, SocketState& state);
@@ -71,7 +72,7 @@ protected:
 	int drainAccept(KBESOCKET fd, SocketState& state);
 
 	// 从 TCP socket 读取一次，并把结果转成 TCP completion。
-	int drainTcpRead(KBESOCKET fd, SocketState& state);
+	int drainTcpRead(KBESOCKET fd, SocketState& state, int terminalError);
 
 	// 从 UDP socket 读取一个 datagram，并把结果转成 UDP completion。
 	int drainUdpRead(KBESOCKET fd, SocketState& state);
@@ -81,6 +82,7 @@ protected:
 
 private:
 	int kqfd_;
+	uintptr_t nextRegistration_ = 0;
 };
 #endif // HAS_KQUEUE
 

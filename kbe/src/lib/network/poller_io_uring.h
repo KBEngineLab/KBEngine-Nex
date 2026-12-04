@@ -30,6 +30,7 @@ public:
 
 	// 返回 io_uring fd，便于诊断工具识别当前 poller。
 	int getFileDescriptor() const override { return ringFd_; }
+	int initializationError() const { return initializationError_; }
 
 	// 等待并处理一批 io_uring CQE。
 	int processPendingEvents(double maxWait) override;
@@ -73,7 +74,7 @@ protected:
 	bool doRegisterForWrite(KBESOCKET fd) override;
 
 	// 注销读侧时让迟到 completion 通过 generation 自动丢弃。
-	bool doDeregisterForRead(KBESOCKET fd) override;
+	bool doDeregisterForRead(KBESOCKET fd, bool preserveWrites) override;
 
 	// 注销写侧时清空发送队列并让迟到 send completion 自动丢弃。
 	bool doDeregisterForWrite(KBESOCKET fd) override;
@@ -234,6 +235,7 @@ private:
 	uint64 nextSocketGeneration();
 
 	int ringFd_;
+	int initializationError_ = 0;
 	Ring ring_;
 	std::map<uint64, IoUringContext*> outstandingContexts_;
 	std::set<uint64> pendingCancelRequestIds_;

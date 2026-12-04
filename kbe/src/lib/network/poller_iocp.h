@@ -56,7 +56,7 @@ protected:
 	bool doRegisterForWrite(KBESOCKET fd) override;
 
 	// 注销读侧并取消 outstanding read/accept 操作。
-	bool doDeregisterForRead(KBESOCKET fd) override;
+	bool doDeregisterForRead(KBESOCKET fd, bool preserveWrites) override;
 
 	// 注销写侧并取消 outstanding send 操作。
 	bool doDeregisterForWrite(KBESOCKET fd) override;
@@ -93,6 +93,7 @@ private:
 		uint64 generation;
 		WSABUF buffer;
 		DWORD flags;
+		int submissionError = 0;
 		std::vector<char> data;
 		CompletionTcpSendBuffer tcpSendData;
 		KBESOCKET acceptSocket;

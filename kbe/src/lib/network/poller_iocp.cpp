@@ -97,6 +97,7 @@ void IocpPoller::IocpContext::reset(KBESOCKET fdArg, KBESOCKET socketArg, Socket
 	generation = generationArg;
 	memset(&buffer, 0, sizeof(buffer));
 	flags = 0;
+	submissionError = 0;
 	data.clear();
 	if (data.capacity() > COMPLETION_CONTEXT_RETAINED_BUFFER_BYTES)
 	{
@@ -465,11 +466,21 @@ bool IocpPoller::armTcpSend(KBESOCKET fd, SocketState& state)
 		return true;
 	}
 
-	// WSASend did not take ownership of the buffer; restore the batch before retrying later.
-	// WSASend 未接管缓冲区所有权，失败时先恢复 batch，等待后续轮次重试。
-	pushTcpSendFront(state, pContext->tcpSendData, 0);
-	recycleContext(pContext);
-	return false;
+	if (wsaErr == WSAEWOULDBLOCK || wsaErr == WSAENOBUFS || wsaErr == WSAEINTR)
+	{
+		pushTcpSendFront(state, pContext->tcpSendData, 0);
+		recycleContext(pContext);
+		return false;
+	}
+
+	// 等调用方记下写请求后，再从主循环报告同步投递错误。
+	pContext->submissionError = wsaErr;
+	trackContext(*pContext);
+	state.pPendingWriteContext = pContext;
+	state.pendingTcpWriteBytes = pContext->tcpSendData.size();
+	pendingTcpSendCompletions_.push_back(
+		{static_cast<ULONG_PTR>(fd), &pContext->overlapped, 0, false, static_cast<DWORD>(wsaErr)});
+	return true;
 }
 
 //-------------------------------------------------------------------------------------
@@ -808,7 +819,7 @@ bool IocpPoller::doRegisterForWrite(KBESOCKET fd)
 }
 
 //-------------------------------------------------------------------------------------
-bool IocpPoller::doDeregisterForRead(KBESOCKET fd)
+bool IocpPoller::doDeregisterForRead(KBESOCKET fd, bool preserveWrites)
 {
 	auto iter = socketStates_.find(fd);
 	if (iter == socketStates_.end())
@@ -838,15 +849,17 @@ bool IocpPoller::doDeregisterForRead(KBESOCKET fd)
 	}
 	state.pendingReadContexts.clear();
 
-	if (state.pPendingWriteContext != NULL)
+	if (!preserveWrites)
 	{
-		IocpContext* pContext = reinterpret_cast<IocpContext*>(state.pPendingWriteContext);
-		CancelIoEx(reinterpret_cast<HANDLE>(state.socket), &pContext->overlapped);
-		state.pPendingWriteContext = NULL;
+		if (state.pPendingWriteContext != NULL)
+		{
+			IocpContext* pContext = reinterpret_cast<IocpContext*>(state.pPendingWriteContext);
+			CancelIoEx(reinterpret_cast<HANDLE>(state.socket), &pContext->overlapped);
+			state.pPendingWriteContext = NULL;
+		}
+		clearPendingSends(state);
+		++state.generation;
 	}
-
-	clearPendingSends(state);
-	++state.generation;
 
 	cleanupStateIfUnused(fd);
 
@@ -1073,7 +1086,7 @@ void IocpPoller::handleCompletion(ULONG_PTR completionKey, LPOVERLAPPED overlapp
 	// before classifying cancellation, disconnect, or UDP port-unreachable paths.
 	// GQCS/GQCSEx 都可能给出非 Winsock 状态；必须先规范化，再判断取消、断线和 UDP 端口不可达。
 	int socketErrorCode = static_cast<int>(errorCode);
-	if (!success)
+	if (!success && pContext->submissionError == 0)
 	{
 		DWORD transferred = bytesTransferred;
 		DWORD flags = pContext->flags;
@@ -1107,7 +1120,8 @@ void IocpPoller::handleCompletion(ULONG_PTR completionKey, LPOVERLAPPED overlapp
 	// 取消 IO 是正常注销路径，不算网络错误。
 	// 这里仍然必须释放 context，因为 Windows 会为被取消的 OVERLAPPED
 	// 投递一个完成包回来。
-	if (!success && socketErrorCode == ERROR_OPERATION_ABORTED)
+	if (!success && socketErrorCode == ERROR_OPERATION_ABORTED &&
+		(!isCurrentContext || pContext->operation != OP_TCP_SEND))
 	{
 		releaseContext(*pContext);
 
@@ -1200,7 +1214,9 @@ void IocpPoller::handleCompletion(ULONG_PTR completionKey, LPOVERLAPPED overlapp
 			{
 				// Never discard TCP bytes silently; turn a full handoff queue into a deterministic channel error.
 				// TCP 字节不能静默丢弃；交接队列满时转成确定性的 channel 错误。
-				if (pushTcpReceivedData(fd, pContext->data, false, WSAENOBUFS))
+				pState->registeredRead = false;
+				std::vector<char> empty;
+				if (pushTcpReceivedData(fd, empty, false, WSAENOBUFS))
 				{
 					this->triggerRead(fd);
 				}
@@ -1251,15 +1267,17 @@ void IocpPoller::handleCompletion(ULONG_PTR completionKey, LPOVERLAPPED overlapp
 			WARNING_MSG(fmt::format("IocpPoller::handleCompletion: send completion failed on fd {}, completionError={}, socketError={}: {}\n",
 				fd, errorCode, socketErrorCode, kbe_strerror(socketErrorCode)));
 
-			// 发送失败仍然转成读侧错误 completion，让 Channel 销毁路径和旧同步 send
-			// 保持一致，避免写侧直接销毁打断 buffered receive 遍历。
-			std::vector<char> data;
-			if (pushTcpReceivedData(fd, data, false, socketErrorCode))
+			pState->registeredRead = false;
+			cancelRearm(fd, REARM_READ | REARM_WRITE);
+			if (pState->pPendingReadContext != NULL)
 			{
-				this->triggerRead(fd);
+				auto* read = static_cast<IocpContext*>(pState->pPendingReadContext);
+				pState->pPendingReadContext = NULL;
+				CancelIoEx(reinterpret_cast<HANDLE>(pState->socket), &read->overlapped);
 			}
-
+			clearPendingSends(*pState);
 			releaseContext(*pContext);
+			reportTcpSendError(fd, socketErrorCode);
 			return;
 		}
 
@@ -1268,6 +1286,7 @@ void IocpPoller::handleCompletion(ULONG_PTR completionKey, LPOVERLAPPED overlapp
 			// IOCP 只有正字节 WSASend completion 才能作为对端仍可达的传输进度；排队成功不属于存活证据。
 			// Only a positive-byte WSASend completion is transport progress proving the peer remains reachable; queue acceptance is not liveness evidence.
 			pState->lastTcpSendProgressTime = timestamp();
+			recordWriteProgress(fd, static_cast<size_t>(bytesTransferred));
 		}
 
 		if (success && bytesTransferred < pContext->tcpSendData.size())

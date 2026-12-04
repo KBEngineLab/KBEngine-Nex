@@ -71,7 +71,7 @@ public:
 	bool registerForRead(KBESOCKET fd, InputNotificationHandler * handler);
 	bool registerForWrite(KBESOCKET fd, OutputNotificationHandler * handler);
 
-	bool deregisterForRead(KBESOCKET fd);
+	bool deregisterForRead(KBESOCKET fd, bool preserveWrites = false);
 	bool deregisterForWrite(KBESOCKET fd);
 
 
@@ -197,11 +197,13 @@ protected:
 	virtual bool doRegisterForRead(KBESOCKET fd) = 0;
 	virtual bool doRegisterForWrite(KBESOCKET fd) = 0;
 
-	virtual bool doDeregisterForRead(KBESOCKET fd) = 0;
+	virtual bool doDeregisterForRead(KBESOCKET fd, bool preserveWrites) = 0;
 	virtual bool doDeregisterForWrite(KBESOCKET fd) = 0;
 
 	bool triggerRead(KBESOCKET fd);
 	bool triggerWrite(KBESOCKET fd);
+	void triggerWriteError(KBESOCKET fd, int errorCode);
+	void recordWriteProgress(KBESOCKET fd, size_t bytes);
 	bool triggerError(KBESOCKET fd);
 	
 	bool isRegistered(KBESOCKET fd, bool isForRead) const;

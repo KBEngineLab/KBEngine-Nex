@@ -25,6 +25,8 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "poller_kqueue.h"
 #include "poller_io_uring.h"
 #include "helper/profile.h"
+#include <cstdlib>
+#include <memory>
 
 namespace KBEngine { 
 namespace Network
@@ -72,11 +74,11 @@ bool EventPoller::registerForWrite(KBESOCKET fd,
 }
 
 //-------------------------------------------------------------------------------------
-bool EventPoller::deregisterForRead(KBESOCKET fd)
+bool EventPoller::deregisterForRead(KBESOCKET fd, bool preserveWrites)
 {
 	fdReadHandlers_.erase(fd);
 
-	return this->doDeregisterForRead(fd);
+	return this->doDeregisterForRead(fd, preserveWrites);
 }
 
 //-------------------------------------------------------------------------------------
@@ -126,6 +128,18 @@ bool EventPoller::triggerError(KBESOCKET fd)
 	}
 
 	return true;
+}
+
+void EventPoller::triggerWriteError(KBESOCKET fd, int errorCode)
+{
+	if (auto* handler = findForWrite(fd))
+		handler->handleOutputError(fd, errorCode);
+}
+
+void EventPoller::recordWriteProgress(KBESOCKET fd, size_t bytes)
+{
+	if (auto* handler = findForWrite(fd))
+		handler->recordOutputProgress(bytes);
 }
 
 //-------------------------------------------------------------------------------------
@@ -358,11 +372,29 @@ EventPoller * EventPoller::create()
 #if KBE_PLATFORM == PLATFORM_WIN32
 	return new IocpPoller();
 #elif defined(__linux__)
-	return new IoUringPoller();
+	auto uring = std::make_unique<IoUringPoller>();
+	if (uring->getFileDescriptor() >= 0)
+		return uring.release();
+
+	const int error = uring->initializationError();
+	if (error == ENOSYS || error == EPERM || error == EACCES || error == ENOTSUP)
+	{
+		uring.reset();
+		WARNING_MSG(fmt::format("EventPoller: io_uring unavailable ({}, {}), using epoll.\n",
+			error, std::strerror(error)));
+		auto epoll = std::make_unique<EpollPoller>();
+		if (epoll->getFileDescriptor() >= 0)
+			return epoll.release();
+		const int epollError = errno;
+		ERROR_MSG(fmt::format("EventPoller: epoll initialization failed ({}, {}).\n",
+			epollError, std::strerror(epollError)));
+	}
+	else
+		ERROR_MSG(fmt::format("EventPoller: io_uring initialization failed ({}, {}).\n",
+			error, std::strerror(error)));
+	std::exit(EXIT_FAILURE);
 #elif defined(HAS_KQUEUE)
 	return new KqueuePoller();
-#elif defined(HAS_EPOLL)
-	return new EpollPoller();
 #else
 	// 没有完成模型后端时明确失败，避免悄悄回退到已移除的 select。
 	// Fail explicitly when no completion backend exists instead of silently falling back to the removed select path.

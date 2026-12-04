@@ -113,6 +113,7 @@ protected:
 		// 后端不能再继续投递 recv，否则断开的 socket 会不断返回 0 字节/错误 completion。
 		bool tcpReadTerminated;
 		uint64 generation;
+		uintptr_t writeRegistration = 0;
 		// 平台私有 pending context，IOCP 用它保存 OVERLAPPED context 指针。
 		void* pPendingReadContext;
 		// Native completion backends keep several UDP receives in flight. The set is
@@ -170,6 +171,7 @@ protected:
 
 	// completion 到达后将 TCP 数据或错误放入共享队列。
 	bool pushTcpReceivedData(KBESOCKET fd, std::vector<char>& data, bool disconnected, int errorCode);
+	void reportTcpSendError(KBESOCKET fd, int errorCode);
 
 	// 判断一次 TCP completion 是否表示读侧生命周期结束。
 	// EOF、ECONNRESET、发送失败转读侧错误都应该只交给上层一次；

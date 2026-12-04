@@ -586,6 +586,16 @@ bool CompletionPoller::pushTcpReceivedData(KBESOCKET fd, std::vector<char>& data
 	return true;
 }
 
+void CompletionPoller::reportTcpSendError(KBESOCKET fd, int errorCode)
+{
+	auto* writer = findForWrite(fd);
+	std::vector<char> empty;
+	if (findForRead(fd) != NULL && pushTcpReceivedData(fd, empty, false, errorCode))
+		triggerRead(fd);
+	if (writer != NULL && findForWrite(fd) == writer)
+		triggerWriteError(fd, errorCode);
+}
+
 //-------------------------------------------------------------------------------------
 bool CompletionPoller::isTcpTerminalCompletion(const std::vector<char>& data, bool disconnected, int errorCode) const
 {

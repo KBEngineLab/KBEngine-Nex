@@ -45,6 +45,8 @@ class OutputNotificationHandler
 public:
 	virtual ~OutputNotificationHandler() {};
 	virtual int handleOutputNotification(KBESOCKET fd) = 0;
+	virtual void handleOutputError(KBESOCKET, int) {}
+	virtual void recordOutputProgress(size_t) {}
 };
 
 /** 此类接口用于接收一个网络通道超时消息

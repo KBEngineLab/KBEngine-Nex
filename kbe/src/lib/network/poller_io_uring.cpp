@@ -212,8 +212,7 @@ IoUringPoller::IoUringPoller(uint32 entries) :
 {
 	if (!setupRing(entries))
 	{
-		ERROR_MSG(fmt::format("IoUringPoller::IoUringPoller: io_uring setup failed: {}\n",
-			kbe_strerror()));
+		initializationError_ = errno;
 	}
 }
 
@@ -331,14 +330,16 @@ bool IoUringPoller::setupRing(uint32 entries)
 	// Without NODROP, a full CQ can permanently lose CQEs and strand their contexts, buffers, and descriptor lifetimes.
 	if ((params.features & IORING_FEAT_NODROP) == 0)
 	{
-		errno = ENOTSUP;
 		destroyRing();
+		errno = ENOTSUP;
 		return false;
 	}
 
 	if (!probeOperations())
 	{
+		const int error = errno;
 		destroyRing();
+		errno = error;
 		return false;
 	}
 
@@ -361,15 +362,19 @@ bool IoUringPoller::setupRing(uint32 entries)
 	{
 		ring_.sqRingPtr = mmap(0, ring_.sqRingSize, PROT_READ | PROT_WRITE,
 			MAP_SHARED | MAP_POPULATE, ringFd_, IORING_OFF_SQ_RING);
-		ring_.cqRingPtr = mmap(0, ring_.cqRingSize, PROT_READ | PROT_WRITE,
-			MAP_SHARED | MAP_POPULATE, ringFd_, IORING_OFF_CQ_RING);
+		if (ring_.sqRingPtr != MAP_FAILED)
+			ring_.cqRingPtr = mmap(0, ring_.cqRingSize, PROT_READ | PROT_WRITE,
+				MAP_SHARED | MAP_POPULATE, ringFd_, IORING_OFF_CQ_RING);
 	}
 
-	ring_.sqesPtr = mmap(0, ring_.sqesSize, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, ringFd_, IORING_OFF_SQES);
+	if (ring_.sqRingPtr != MAP_FAILED && ring_.cqRingPtr != MAP_FAILED)
+		ring_.sqesPtr = mmap(0, ring_.sqesSize, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, ringFd_, IORING_OFF_SQES);
 
 	if (ring_.sqRingPtr == MAP_FAILED || ring_.cqRingPtr == MAP_FAILED || ring_.sqesPtr == MAP_FAILED)
 	{
+		const int error = errno;
 		destroyRing();
+		errno = error;
 		return false;
 	}
 
@@ -402,8 +407,9 @@ bool IoUringPoller::probeOperations()
 	io_uring_probe* probe = reinterpret_cast<io_uring_probe*>(storage.data());
 	if (ioUringRegister(ringFd_, IORING_REGISTER_PROBE, probe, operationCount) < 0)
 	{
-		ERROR_MSG(fmt::format("IoUringPoller::probeOperations: IORING_REGISTER_PROBE failed: {}\n",
-			kbe_strerror()));
+		const int error = errno;
+		WARNING_MSG(fmt::format("IoUringPoller: opcode probe failed, error={}.\n", error));
+		errno = error == EINVAL ? ENOTSUP : error;
 		return false;
 	}
 
@@ -428,9 +434,9 @@ bool IoUringPoller::probeOperations()
 	{
 		if (!operationSupported(operation))
 		{
-			errno = ENOTSUP;
-			ERROR_MSG(fmt::format("IoUringPoller::probeOperations: required opcode {} is unavailable.\n",
+			WARNING_MSG(fmt::format("IoUringPoller::probeOperations: required opcode {} is unavailable.\n",
 				static_cast<unsigned>(operation)));
+			errno = ENOTSUP;
 			return false;
 		}
 	}
@@ -689,7 +695,7 @@ bool IoUringPoller::doRegisterForWrite(KBESOCKET fd)
 }
 
 //-------------------------------------------------------------------------------------
-bool IoUringPoller::doDeregisterForRead(KBESOCKET fd)
+bool IoUringPoller::doDeregisterForRead(KBESOCKET fd, bool preserveWrites)
 {
 	auto iter = socketStates_.find(fd);
 	if (iter == socketStates_.end())
@@ -703,9 +709,12 @@ bool IoUringPoller::doDeregisterForRead(KBESOCKET fd)
 	discardPreparedUdpCompletions(fd, state.socket, state.generation);
 	// 读注销代表 channel/socket 生命周期结束；和 IOCP 一样同时取消读写 outstanding IO。
 	// Read deregistration ends the channel/socket lifecycle, so cancel both read and write operations like IOCP.
-	cancelStateContexts(state, true, true);
-	clearPendingSends(state);
-	state.generation = nextSocketGeneration();
+	cancelStateContexts(state, true, !preserveWrites);
+	if (!preserveWrites)
+	{
+		clearPendingSends(state);
+		state.generation = nextSocketGeneration();
+	}
 	clearReceivedData(fd);
 	cleanupStateIfUnused(fd);
 	return true;
@@ -1332,6 +1341,13 @@ void IoUringPoller::handleCompletion(IoUringContext& context, int result)
 				submitSqes();
 				this->triggerRead(fd);
 			}
+			else if (!terminal)
+			{
+				state->registeredRead = false;
+				std::vector<char> empty;
+				if (pushTcpReceivedData(fd, empty, false, ENOBUFS))
+					triggerRead(fd);
+			}
 		}
 	}
 	else if (context.operation == OP_UDP_RECV)
@@ -1358,25 +1374,23 @@ void IoUringPoller::handleCompletion(IoUringContext& context, int result)
 	}
 	else if (context.operation == OP_TCP_SEND)
 	{
-		if (result < 0)
+		if (result < 0 && (errorCode == EAGAIN || errorCode == EINTR))
 		{
-			// 发送失败沿用读侧错误通知，统一走 TCPPacketReceiver 的关闭/错误处理。
-			// triggerRead 可能同步销毁 Channel 并注销 fd；错误投递完成后不能再继续访问
-			// 当前 state 的发送队列，因此这里和 IOCP 一样直接结束本次 completion。
-			std::vector<char> data;
-			if (pushTcpReceivedData(fd, data, false, errorCode))
-			{
-				this->triggerRead(fd);
-			}
-
+			pushTcpSendFront(*state, context.tcpSendData, 0);
+			requestRearm(fd, REARM_WRITE);
 			untrackContext(&context);
 			recycleContext(&context);
-
-			auto currentIter = socketStates_.find(fd);
-			if (currentIter != socketStates_.end() && !currentIter->second->registeredRead)
-			{
-				cleanupStateIfUnused(fd);
-			}
+			return;
+		}
+		if (result < 0)
+		{
+			state->registeredRead = false;
+			cancelRearm(fd, REARM_READ | REARM_WRITE);
+			cancelStateContexts(*state, true, false);
+			clearPendingSends(*state);
+			untrackContext(&context);
+			recycleContext(&context);
+			reportTcpSendError(fd, errorCode);
 			return;
 		}
 		if (result > 0)
@@ -1384,6 +1398,7 @@ void IoUringPoller::handleCompletion(IoUringContext& context, int result)
 			// CQE 的正 result 才证明内核发送路径仍在前进；入队或零字节 completion 都不能刷新组件存活时间。
 			// Only a positive CQE result proves kernel send progress; enqueueing or a zero-byte completion must not refresh component liveness.
 			state->lastTcpSendProgressTime = timestamp();
+			recordWriteProgress(fd, static_cast<size_t>(result));
 		}
 		if (static_cast<size_t>(result) < context.tcpSendData.size())
 		{
