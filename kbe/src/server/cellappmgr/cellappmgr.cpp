@@ -72,7 +72,7 @@ bool validateRestoreSpaceRequest(const MemoryStream& stream)
 		reader.read(entityID) && entityID > 0 &&
 		reader.read(componentID) && componentID > 0 &&
 		reader.read(spaceID) && spaceID > 0 &&
-		reader.skip(sizeof(uint8));
+		reader.skip(sizeof(COMPONENT_ID) + sizeof(uint8));
 }
 
 bool validateForwardHeader(const MemoryStream& stream)
@@ -166,26 +166,27 @@ void Cellappmgr::onRegisterNewApp(Network::Channel* pChannel,
 	uint32 intaddr, uint16 intport, uint32 extaddr, uint16 extport,
 	std::string& extaddrEx)
 {
-	const auto disconnected = disconnectedCellProcesses_.lower_bound({componentID, 0});
-	if (componentType == CELLAPP_TYPE && (revokedCellApps_.count(componentID) ||
-		(disconnected != disconnectedCellProcesses_.end() && disconnected->first.first == componentID &&
-		 disconnected->second.lease.granted()) || lostPartitionCells_.count(componentID) ||
-		std::any_of(spaceLayouts_.begin(), spaceLayouts_.end(), [componentID](const auto& entry)
-		{
-			return entry.second.hasRecoverySource(componentID);
-		})))
+	if (componentType == CELLAPP_TYPE && spacePartitioningEnabled())
 	{
-		// 暂停的布局仍引用旧进程，不能让重用编号的新进程收到发给旧 Cell 的消息。
-		WARNING_MSG(fmt::format("Cellappmgr::onRegisterNewApp: CellApp({}) must start with a new component ID.\n",
-			componentID));
-		if (pChannel)
-			pChannel->condemn("registration reuses a lost CellApp ID");
-		return;
+		bool recovering = lostPartitionCells_.count(componentID) != 0;
+		for (auto it = disconnectedCellProcesses_.lower_bound({componentID, 0});
+			!recovering && it != disconnectedCellProcesses_.end() && it->first.first == componentID; ++it)
+			recovering = it->second.lease.granted() && !it->second.revoked;
+		if (recovering)
+		{
+			WARNING_MSG(fmt::format("Cellappmgr::onRegisterNewApp: CellApp({}) recovery is still in progress.\n",
+				componentID));
+			if (pChannel)
+				pChannel->condemn("CellApp recovery is still in progress");
+			return;
+		}
 	}
 
 	if (!registerNewApp(pChannel, uid, username, componentType, componentID,
 		globalorderID, grouporderID, intaddr, intport, extaddr, extport, extaddrEx))
 	{
+		if (pChannel && pChannel->isInternal() && componentType == CELLAPP_TYPE)
+			pChannel->condemn("CellApp registration rejected");
 		return;
 	}
 
@@ -406,15 +407,15 @@ bool Cellappmgr::initializeBegin()
 	{
 		// 新管理器不继承旧授权。至少等到上一进程可能发出的最后一份授权自然到期。
 		firstCellGrantAt_ = CellRecovery::leaseTime() + CellRecovery::MANAGER_LEASE_MS;
-		networkInterface().messageFilter([this](const Network::Channel& channel, Network::MessageID message)
-		{
-			namespace Wire = CellappmgrInterface;
-			const auto cid = channel.componentID();
-			return !cellapps_.count(cid) || message == Wire::reportSpacePartitioningMode.msgID ||
-				message == Wire::reqCellRunLease.msgID || message == Wire::onAppActiveTick.msgID ||
-				message == Wire::onRegisterNewApp.msgID || hasCellRunLease(cid, &channel);
-		});
 	}
+	networkInterface().messageFilter([this](const Network::Channel& channel, Network::MessageID message)
+	{
+		namespace Wire = CellappmgrInterface;
+		const auto cid = channel.componentID();
+		return !cellapps_.count(cid) || message == Wire::reportSpacePartitioningMode.msgID ||
+			message == Wire::reqCellRunLease.msgID || message == Wire::onAppActiveTick.msgID ||
+			message == Wire::onRegisterNewApp.msgID || hasCellRunLease(cid, &channel);
+	});
 	return startCellProcessChecks();
 }
 
@@ -635,7 +636,7 @@ void Cellappmgr::reportSpacePartitioningMode(Network::Channel* pChannel,
 	}
 
 	const bool accepted = SpacePartitioning::compatible(spacePartitioningMode_, mode) &&
-		(!spacePartitioningEnabled() || watchPartitionCell(*pChannel, *source, {pid, processStart, pidNamespace}, process));
+		watchPartitionCell(*pChannel, *source, {pid, processStart, pidNamespace}, process);
 	iter->second.spacePartitioningConfirmed(accepted);
 	if (!accepted)
 	{
@@ -907,12 +908,14 @@ void Cellappmgr::reqRestoreSpaceInCell(Network::Channel* pChannel, MemoryStream&
 	ENTITY_ID id;
 	COMPONENT_ID componentID;
 	SPACE_ID spaceID;
+	COMPONENT_ID lostCell;
 	bool hasClient;
 
 	s >> entityType;
 	s >> id;
 	s >> componentID;
 	s >> spaceID;
+	s >> lostCell;
 	s >> hasClient;
 
 	Components::ComponentInfos* sourceInfos = componentID == 0 ? NULL :
@@ -966,9 +969,11 @@ void Cellappmgr::reqRestoreSpaceInCell(Network::Channel* pChannel, MemoryStream&
 	DEBUG_MSG(fmt::format("Cellappmgr::reqRestoreSpaceInCell: entityType={0}, entityID={1}, componentID={2}, spaceID={3}.\n",
 		entityType, id, componentID, spaceID));
 
-	updateBestCellapp();
-	Components::ComponentInfos* cinfos = Components::getSingleton().findComponent(CELLAPP_TYPE, bestCellappID_);
-	if (!componentReady(bestCellappID_))
+	auto target = findFreeCellapp(spaceID, nullptr, std::numeric_limits<float>::infinity(), lostCell);
+	if (!target)
+		target = findFreeCellapp(spaceID);
+	Components::ComponentInfos* cinfos = Components::getSingleton().findComponent(CELLAPP_TYPE, target);
+	if (!componentReady(target))
 	{
 		WARNING_MSG("Cellappmgr::reqRestoreSpaceInCell: not found cellapp, message is buffered.\n");
 		queuedSpaceIDs_.insert(spaceID);
@@ -984,7 +989,7 @@ void Cellappmgr::reqRestoreSpaceInCell(Network::Channel* pChannel, MemoryStream&
 	}
 
 	// 预先将实体数量增加
-	std::map< COMPONENT_ID, Cellapp >::iterator cellapp_iter = cellapps_.find(bestCellappID_);
+	std::map< COMPONENT_ID, Cellapp >::iterator cellapp_iter = cellapps_.find(target);
 	if (cellapp_iter != cellapps_.end())
 	{
 		cellapp_iter->second.incNumEntities();

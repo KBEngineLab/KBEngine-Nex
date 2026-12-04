@@ -218,7 +218,7 @@ public:
 	/** 
 		为一个baseEntity在指定的cell上还原一个cellEntity 
 	*/
-	void restoreCell(EntityCallAbstract* cellEntityCall);
+	void restoreCell(EntityCallAbstract* cellEntityCall, COMPONENT_ID lostCell = 0);
 	INLINE bool inRestore();
 
 	/** 
@@ -278,9 +278,10 @@ public:
 		cellapp宕了
 	*/
 	void onCellAppDeath(bool preserveRoutingEpoch = false);
-	uint64 teleportSourceEpoch(COMPONENT_ID cid, SPACE_ID space) const;
+	uint64 teleportSourceEpoch(COMPONENT_ID cid, SPACE_ID space, uint64 process = 0) const;
+	uint64 teleportSourceProcess() const { return migrationSourceProcess_; }
 	void confirmTeleportPeerExit(COMPONENT_ID cid, uint64 process);
-	void onLegacyTeleportSourceScope(COMPONENT_ID cid, SPACE_ID space);
+	void onLegacyTeleportSourceScope(COMPONENT_ID cid, SPACE_ID space, uint64 process);
 	bool prepareLegacyTeleportRecovery(const CellRecovery::LostReal& loss);
 	void onLegacyRestoreSpaceMissing();
 	bool hasPendingCellTransfer() const

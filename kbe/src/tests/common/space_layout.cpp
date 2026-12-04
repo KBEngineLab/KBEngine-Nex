@@ -596,15 +596,28 @@ int main()
 		return 1;
 
 	MemoryStream recoveryScope;
-	recoveryScope << COMPONENT_ID(8002) << uint64(19) << uint16(2) << SPACE_ID(10) << SPACE_ID(20);
+	const CellRecovery::LegacyRestoreSource firstFailure{8002, 230};
+	const CellRecovery::LegacyRestoreSource secondFailure{8002, 231};
+	MemoryStream restoreSource;
+	secondFailure.write(restoreSource);
+	BoundedStreamReader restoreReader(restoreSource);
+	CellRecovery::LegacyRestoreSource decodedSource;
+	if (!check(firstFailure.isSameConnection(19, 19, 0) && firstFailure.isSameConnection(19, 20, 230) &&
+		!firstFailure.isSameConnection(19, 20, 231) && !firstFailure.isSameConnection(19, 0, 230),
+		"legacy_restore_ignores_replacement_connection") ||
+		!check(decodedSource.read(restoreReader) && restoreReader.empty() && decodedSource == secondFailure &&
+			!(decodedSource == firstFailure), "legacy_restore_separates_consecutive_failures"))
+		return 1;
+
+	recoveryScope << COMPONENT_ID(8002) << uint64(19) << uint16(2) << uint64(230) << SPACE_ID(10) << SPACE_ID(20);
 	BoundedStreamReader scopeRequest(recoveryScope);
 	CellRecovery::Query query;
-	if (!check(query.read(scopeRequest) && query.lost == 8002 && query.session == 19 &&
+	if (!check(query.read(scopeRequest) && query.lost == 8002 && query.session == 19 && query.process == 230 &&
 		query.spaces == std::vector<SPACE_ID>{10, 20}, "recovery_scope_query") ||
 		!check(!query.read(scopeRequest), "empty_recovery_scope_query"))
 		return 1;
 	MemoryStream repeatedSpace;
-	repeatedSpace << COMPONENT_ID(8002) << uint64(19) << uint16(2) << SPACE_ID(10) << SPACE_ID(10);
+	repeatedSpace << COMPONENT_ID(8002) << uint64(19) << uint16(2) << uint64(230) << SPACE_ID(10) << SPACE_ID(10);
 	BoundedStreamReader repeatedScope(repeatedSpace);
 	MemoryStream tooManySpaces;
 	tooManySpaces << COMPONENT_ID(8002) << uint64(19) << uint16(CellRecovery::MAX_SPACES_PER_QUERY + 1);
@@ -998,9 +1011,9 @@ int main()
 		"new_shrink_authorizes_previous_source_for_replanned_backups"))
 		return 1;
 	secondShrinkMessage.clear(false);
-	secondShrink.retiredRecoverySources.emplace(8003, 7);
+	secondShrink.retiredRecoverySources.emplace(8003, secondShrink.replacedLayoutVersion);
 	secondShrink.write(secondShrinkMessage);
-	if (!check(!decodedSecondShrink.read(secondShrinkMessage), "recovery_sources_exclude_live_cell"))
+	if (!check(!decodedSecondShrink.read(secondShrinkMessage), "recovery_sources_require_older_versions"))
 		return 1;
 
 	CellRecovery::ScopeResult shrinkScope{10, CellRecovery::Scope::CONFIRMED_EXIT, 7, 201, 0, 9, true};

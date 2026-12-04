@@ -616,14 +616,11 @@ void Cellapp::handleGameTick()
 {
 	AUTO_SCOPED_PROFILE_LATENCY("gameTick");
 
-	if (spacePartitioningEnabled())
+	updateRunLease();
+	if (!runLease_.granted())
 	{
-		updateRunLease();
-		if (!runLease_.granted())
-		{
-			EntityApp<Entity>::handleGameTick();
-			return;
-		}
+		EntityApp<Entity>::handleGameTick();
+		return;
 	}
 
 	// 一定要在最前面
@@ -657,24 +654,29 @@ void Cellapp::handleGameTick()
 void Cellapp::onRemoveComponent(const Components::ComponentInfos* component)
 {
 	EntityApp<Entity>::onRemoveComponent(component);
+	const auto peer = teleportPeers_.find(component->cid);
+	const auto process = peer != teleportPeers_.end() && component->pChannel &&
+		peer->second.session == component->pChannel->sessionEpoch() ? peer->second.process : 0;
 	if (component->componentType == CELLAPP_TYPE)
 		teleportPeers_.erase(component->cid);
 
 	// 未激活的布局由 COMPLETE 检查连接。活动布局断线后，只让编号较小的一端重连。
 	if (!isShuttingdown() && spacePartitioningConfirmed_ && spacePartitioningEnabled() &&
 		component->componentType == CELLAPP_TYPE && component->cid > componentID_ &&
-		!revokedCellApps_.count(component->cid) &&
+		!revokedCellApps_.count({component->cid, process}) &&
 		component->pChannel && component->pIntAddr && component->pExtAddr &&
 		(Spaces::hasActiveCellPeer(component->cid) || hasPendingPeerCellHandoff(component->cid)))
-		queueCellPeerReconnect(*component);
+		queueCellPeerReconnect(*component, process);
 }
 
 //-------------------------------------------------------------------------------------
-void Cellapp::queueCellPeerReconnect(const Components::ComponentInfos& component)
+void Cellapp::queueCellPeerReconnect(const Components::ComponentInfos& component, uint64 process)
 {
 	if (disconnectedCellPeers_.empty())
 		nextCellPeerAttempt_ = timestamp() + stampsPerSecond();
-	auto& peer = disconnectedCellPeers_[component.cid];
+	auto& saved = disconnectedCellPeers_[component.cid];
+	saved.process = process;
+	auto& peer = saved.component;
 	peer = component;
 	peer.pChannel = NULL;
 	peer.username[MAX_NAME] = '\0';
@@ -701,7 +703,7 @@ void Cellapp::updateCellPeerConnections()
 		const auto nextPeer = disconnectedCellPeers_.upper_bound(reconnectingPeer_);
 		const auto next = nextPeer != disconnectedCellPeers_.end() ? nextPeer : disconnectedCellPeers_.begin();
 		reconnectingPeer_ = next->first;
-		if (!canReconnectCellPeer(components.findComponent(reconnectingPeer_), next->second) ||
+		if (!canReconnectCellPeer(components.findComponent(reconnectingPeer_), next->second.component) ||
 			(!Spaces::hasActiveCellPeer(reconnectingPeer_) && !hasPendingPeerCellHandoff(reconnectingPeer_)))
 		{
 			disconnectedCellPeers_.erase(next);
@@ -718,7 +720,7 @@ void Cellapp::updateCellPeerConnections()
 			reconnectingEndpoint_.reset();
 			return;
 		}
-		endpoint.addr(*next->second.pIntAddr);
+		endpoint.addr(*next->second.component.pIntAddr);
 		endpoint.setnodelay(true);
 		if (endpoint.connect(false) != 0)
 		{
@@ -750,7 +752,7 @@ void Cellapp::updateCellPeerConnections()
 	}
 
 	const auto entry = disconnectedCellPeers_.find(reconnectingPeer_);
-	const auto& peer = entry->second;
+	const auto& peer = entry->second.component;
 	auto* route = components.findComponent(reconnectingPeer_);
 	if (!canReconnectCellPeer(route, peer) ||
 		(!Spaces::hasActiveCellPeer(reconnectingPeer_) && !hasPendingPeerCellHandoff(reconnectingPeer_)))
@@ -807,14 +809,11 @@ bool Cellapp::initializeBegin()
 	}
 	INFO_MSG(fmt::format("Cellapp::initializeBegin: spacePartitioning.enabled={}.\n",
 		spacePartitioningEnabled()));
-	if (spacePartitioningEnabled())
+	dispatcher().pPoller()->trafficCheck([this] { checkRunLease(); });
+	networkInterface().messageFilter([this](const Network::Channel&, Network::MessageID message)
 	{
-		dispatcher().pPoller()->trafficCheck([this] { checkRunLease(); });
-		networkInterface().messageFilter([this](const Network::Channel&, Network::MessageID message)
-		{
-			return runLease_.granted() || acceptsBeforeRunLease(message);
-		});
-	}
+		return runLease_.granted() || acceptsBeforeRunLease(message);
+	});
 	return true;
 }
 
@@ -860,7 +859,7 @@ bool Cellapp::confirmSpacePartitioningMode(Network::Channel* pChannel)
 			CellRecovery::ProcessIdentity{};
 		CellappmgrInterface::reportSpacePartitioningModeArgs6::staticAddToBundle(*bundle,
 			componentID_, spacePartitioningMode_, identity.pid, identity.started, identity.pidNamespace,
-			spacePartitioningEnabled() ? CellRecovery::recoveryProcessID() : 0);
+			CellRecovery::recoveryProcessID());
 		spacePartitioningRequestTime_ = timestamp();
 		pChannel->send(bundle);
 	}
@@ -872,6 +871,17 @@ bool Cellapp::confirmSpacePartitioningMode(Network::Channel* pChannel)
 	}
 
 	return false;
+}
+
+bool Cellapp::canRegisterWith(COMPONENT_TYPE type)
+{
+	if (type != DBMGR_TYPE)
+		return true;
+	// DBMgr 注册会对集群发布本进程的地址，必须先得到 CellAppMgr 的运行授权。
+	auto* manager = Components::getSingleton().getCellappmgrChannel();
+	if (!manager || manager->isDestroyed() || manager->condemn())
+		stopForLostRunLease("manager connection lost during startup");
+	return confirmSpacePartitioningMode(manager);
 }
 
 //-------------------------------------------------------------------------------------
@@ -903,7 +913,7 @@ void Cellapp::onSpacePartitioningMode(Network::Channel* pChannel, COMPONENT_ID m
 
 	autoCellHandoffEnabled_ = automatic;
 	cellHandoffMargin_ = handoffMargin;
-	if (spacePartitioningEnabled() && !runLease_.session())
+	if (!runLease_.session())
 		runLease_.start(pChannel->sessionEpoch(), CellRecovery::leaseTime());
 	spacePartitioningConfirmed_ = true;
 	INFO_MSG(fmt::format("Cellapp::onSpacePartitioningMode: confirmed manager({}), enabled={}, autoHandoff={}, handoffMargin={}.\n",
@@ -938,13 +948,13 @@ void Cellapp::updateRunLease()
 		return;
 	auto* bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
 	bundle->newMessage(CellappmgrInterface::reqCellRunLease);
-	(*bundle) << CellRecovery::recoveryProcessID() << request;
+	(*bundle) << CellRecovery::recoveryProcessID() << request << uint8(runLease_.granted());
 	manager->send(bundle);
 }
 
 void Cellapp::onCellRunLease(Network::Channel* channel, uint64 process, uint64 request)
 {
-	if (!spacePartitioningEnabled() || !channel || channel->isExternal() || channel->condemn() ||
+	if (!channel || channel->isExternal() || channel->condemn() ||
 		channel != Components::getSingleton().getCellappmgrChannel() ||
 		process != CellRecovery::recoveryProcessID())
 		return;
@@ -972,16 +982,23 @@ void Cellapp::checkRunLease() const
 void Cellapp::onCellRunRevoked(Network::Channel* channel, COMPONENT_ID cid, uint64 process)
 {
 	auto& components = Components::getSingleton();
-	if (!spacePartitioningEnabled() || !cid || !process || !channel || channel->isExternal() ||
+	if (!cid || !process || !channel || channel->isExternal() ||
 		channel->condemn() || channel != components.getCellappmgrChannel())
 		return;
 	if (cid == componentID_ && process == CellRecovery::recoveryProcessID())
 		stopForLostRunLease("lease revoked by manager");
-	revokedCellApps_.insert(cid);
-	disconnectedCellPeers_.erase(cid);
-	if (reconnectingPeer_ == cid)
-		reconnectingEndpoint_.reset();
-	if (auto* peer = components.findComponentChannel(CELLAPP_TYPE, cid))
+	revokedCellApps_.emplace(cid, process);
+	const auto saved = disconnectedCellPeers_.find(cid);
+	if (saved != disconnectedCellPeers_.end() && saved->second.process == process)
+	{
+		if (reconnectingPeer_ == cid)
+			reconnectingEndpoint_.reset();
+		disconnectedCellPeers_.erase(saved);
+	}
+	auto* peer = components.findComponentChannel(CELLAPP_TYPE, cid);
+	const auto identity = teleportPeers_.find(cid);
+	if (peer && identity != teleportPeers_.end() && identity->second.session == peer->sessionEpoch() &&
+		identity->second.process == process)
 		peer->condemn("CellApp run authorization revoked");
 }
 
@@ -1056,14 +1073,13 @@ void Cellapp::onRegisterNewApp(Network::Channel* channel, int32 uid, std::string
 	COMPONENT_TYPE type, COMPONENT_ID cid, COMPONENT_ORDER globalOrder, COMPONENT_ORDER groupOrder,
 	uint32 intIP, uint16 intPort, uint32 extIP, uint16 extPort, std::string& extAddress)
 {
-	if (type == CELLAPP_TYPE && revokedCellApps_.count(cid))
-	{
-		channel->condemn("CellApp run authorization revoked");
+	if (!registerNewApp(channel, uid, username, type, cid, globalOrder, groupOrder,
+		intIP, intPort, extIP, extPort, extAddress))
 		return;
-	}
-	if (registerNewApp(channel, uid, username, type, cid, globalOrder, groupOrder,
-		intIP, intPort, extIP, extPort, extAddress) && type == BASEAPP_TYPE && spacePartitioningEnabled())
+	if (type == BASEAPP_TYPE)
 		sendRecoveryPeerProcess(*channel);
+	else if (type == CELLAPP_TYPE)
+		queryCellPeerProcess(*channel);
 }
 
 //-------------------------------------------------------------------------------------
@@ -1084,8 +1100,6 @@ void Cellapp::onGetEntityAppFromDbmgr(Network::Channel* pChannel, int32 uid, std
 			componentType, componentID, pChannel->c_str()));
 		return;
 	}
-	if (componentType == CELLAPP_TYPE && revokedCellApps_.count(componentID))
-		return;
 
 	Components::ComponentInfos* cinfos = Components::getSingleton().findComponent((
 		KBEngine::COMPONENT_TYPE)componentType, uid, componentID);
@@ -2255,17 +2269,23 @@ void Cellapp::completeNewSpaceCellCreation(Entity& entity, SPACE_ID spaceID, PyO
 //-------------------------------------------------------------------------------------
 void Cellapp::requestRestore(Network::Channel* pChannel, KBEngine::MemoryStream& s)
 {
-	COMPONENT_ID cid;
-	s >> cid;
+	BoundedStreamReader reader(s);
+	CellRecovery::LegacyRestoreSource source;
+	const bool parsed = source.read(reader) && reader.empty();
+	s.done();
+	if (!parsed || !Components::getSingleton().isExpectedComponentChannel(BASEAPP_TYPE, pChannel))
+		return;
 
-	bool canRestore = idClient_.size() > 0;
+	const bool canRestore = readyForRestore_ && runLease_.granted() && !isShuttingdown() && idClient_.size() > 0;
 
 	DEBUG_MSG(fmt::format("Cellapp::requestRestore: cid={}, canRestore={}, channel={}.\n", 
-		cid, canRestore, pChannel->c_str()));
+		source.cid, canRestore, pChannel->c_str()));
 
 	Network::Bundle* pBundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
 	(*pBundle).newMessage(BaseappInterface::onRequestRestoreCB);
-	(*pBundle) << g_componentID << cid << canRestore;
+	(*pBundle) << g_componentID;
+	source.write(*pBundle);
+	(*pBundle) << canRestore;
 	pChannel->send(pBundle);
 }
 
@@ -4671,7 +4691,7 @@ void Cellapp::sendRecoveryPeerProcess(Network::Channel& channel)
 
 void Cellapp::onTeleportPeerProcess(Network::Channel* channel, uint64 process)
 {
-	if (!spacePartitioningEnabled() || !canSendCellHandoff(channel))
+	if (!canSendCellHandoff(channel))
 		return;
 	auto& components = Components::getSingleton();
 	if (!process && components.isExpectedComponentChannel(BASEAPP_TYPE, channel))
@@ -4689,10 +4709,14 @@ void Cellapp::onTeleportPeerProcess(Network::Channel* channel, uint64 process)
 		channel->send(bundle);
 		return;
 	}
-	const auto peer = teleportPeers_.find(channel->componentID());
-	if (peer != teleportPeers_.end() && peer->second.session == channel->sessionEpoch() &&
-		!peer->second.process)
-		peer->second.process = process;
+	auto& peer = teleportPeers_[channel->componentID()];
+	if (peer.session != channel->sessionEpoch())
+		peer = {channel->sessionEpoch()};
+	if (peer.process && peer.process != process)
+		return;
+	peer.process = process;
+	if (revokedCellApps_.count({channel->componentID(), process}))
+		channel->condemn("CellApp run authorization revoked");
 }
 
 void Cellapp::onTeleportDispatchPermission(Network::Channel* channel, MemoryStream& stream)

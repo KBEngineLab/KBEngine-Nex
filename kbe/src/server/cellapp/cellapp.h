@@ -97,8 +97,10 @@ public:
 	bool spacePartitioningEnabled() const;
 	bool spacePartitioningConfirmed() const
 	{
-		return spacePartitioningConfirmed_ && (!spacePartitioningEnabled() || runLease_.granted());
+		return spacePartitioningConfirmed_ && runLease_.granted();
 	}
+	void markReadyForRestore() { readyForRestore_ = true; }
+	bool canRegisterWith(COMPONENT_TYPE type) override;
 	bool confirmSpacePartitioningMode(Network::Channel* pChannel);
 	void onCellRunLease(Network::Channel* channel, uint64 process, uint64 request);
 	void onCellRunRevoked(Network::Channel* channel, COMPONENT_ID cid, uint64 process);
@@ -499,12 +501,17 @@ protected:
 	std::map<ENTITY_ID, AdmittedCellHandoff> admittedCellHandoffs_;
 	std::map<ENTITY_ID, IncomingPeerCellHandoff> incomingPeerCellHandoffs_;
 	uint64 nextCellHandoffStartRetry_ = 0;
-	void queueCellPeerReconnect(const Components::ComponentInfos& peer);
+	void queueCellPeerReconnect(const Components::ComponentInfos& peer, uint64 process = 0);
 	void queueLayoutPeerConnections(const SpaceLayout::Packet& packet, COMPONENT_ID only = 0);
 	void reportLayoutPresence(Space& space);
 	void updateCellPeerConnections();
 
-	std::map<COMPONENT_ID, Components::ComponentInfos> disconnectedCellPeers_;
+	struct DisconnectedCellPeer
+	{
+		Components::ComponentInfos component;
+		uint64 process = 0;
+	};
+	std::map<COMPONENT_ID, DisconnectedCellPeer> disconnectedCellPeers_;
 	std::unique_ptr<Network::EndPoint, decltype(&Network::EndPoint::reclaimPoolObject)>
 		reconnectingEndpoint_{nullptr, &Network::EndPoint::reclaimPoolObject};
 	COMPONENT_ID reconnectingPeer_ = 0;
@@ -550,7 +557,8 @@ protected:
 	bool								spacePartitioningRejected_;
 	uint64								spacePartitioningRequestTime_;
 	CellRecovery::CellRunLease			runLease_;
-	std::set<COMPONENT_ID>				revokedCellApps_;
+	bool						readyForRestore_ = false;
+	std::set<std::pair<COMPONENT_ID, uint64>>	revokedCellApps_;
 	void updateRunLease();
 	void checkRunLease() const;
 	[[noreturn]] void stopForLostRunLease(const char* reason) const;

@@ -44,8 +44,8 @@ SpaceLayout::Packet committedCellRecoveryPacket(COMPONENT_ID manager, SPACE_ID s
 	packet.replacedCellApp = committed.lost;
 	packet.replacedLayoutVersion = committed.originalVersion;
 	packet.replacementCellApp = committed.target;
-	for (const auto& [cid, source] : transaction.retiredRecoverySources)
-		packet.retiredRecoverySources.emplace(cid, source.version);
+	for (const auto& source : transaction.retiredRecoverySources)
+		packet.retiredRecoverySources.insert(source.first);
 	packet.operation = committed.shrinkLayout ? SpaceLayout::SHRINK_COMMIT : SpaceLayout::REPLACEMENT_COMMIT;
 	if (committed.shrinkLayout)
 		packet.layout = *committed.shrinkLayout;
@@ -1373,6 +1373,11 @@ void Cellappmgr::onSpaceLayoutCellLost(COMPONENT_ID cid, uint64 session)
 		lost.nextProbe = 0;
 		lost.warnAt = timestamp() + 10 * stampsPerSecond();
 	}
+	if (!spacePartitioningEnabled())
+	{
+		revokeCellRunLease(cid, lost.process);
+		return;
+	}
 	if (!lost.layouts.empty())
 	{
 		if (lost.remote.request && ServerConfig::getSingleton().cellRecoveryTerminate())
@@ -1437,8 +1442,9 @@ void Cellappmgr::checkLostPartitionCells()
 		for (auto space = lost.layouts.begin(); space != lost.layouts.end();)
 		{
 			const auto current = spaceLayouts_.find(space->first);
-			if (current == spaceLayouts_.end() || current->second.version != space->second ||
-				(!current->second.layout.cellForApp(it->first) &&
+			// 发布新版本后还要等存活 Cell 确认，否则新进程可能收到发给旧分区的消息。
+			if (current == spaceLayouts_.end() ||
+				(current->second.state == SpaceLayout::ACTIVE && !current->second.layout.cellForApp(it->first) &&
 				 (!current->second.merge || current->second.merge->source != it->first)))
 				space = lost.layouts.erase(space);
 			else
@@ -1532,16 +1538,22 @@ void Cellappmgr::reqCellRecoveryScope(Network::Channel* channel, MemoryStream& s
 
 	// 失败和暂停的布局仍归管理器所有，不能因为缺少活动 Cell 就按旧式 Space 重建。
 	const auto* registered = components.findComponent(CELLAPP_TYPE, query.lost);
+	const auto running = partitionCellProcesses_.find(query.lost);
 	const bool stillRegistered = cellapps_.count(query.lost) != 0 && registered && registered->pChannel &&
-		!registered->pChannel->isDestroyed() && registered->pChannel->condemn() == 0;
+		!registered->pChannel->isDestroyed() && registered->pChannel->condemn() == 0 &&
+		(!query.process || (running != partitionCellProcesses_.end() && running->second.process == query.process));
 	auto* bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
 	bundle->newMessage(BaseappInterface::onCellRecoveryScope);
 	(*bundle) << query.lost << query.session << static_cast<uint16>(query.spaces.size());
-	const auto lost = lostPartitionCells_.find(query.lost);
-	const auto disconnected = disconnectedCellProcesses_.lower_bound({query.lost, 0});
-	const bool awaitingLoss = !revokedCellApps_.count(query.lost) &&
-		((lost != lostPartitionCells_.end() && !lost->second.exited && lost->second.process) ||
-		 (disconnected != disconnectedCellProcesses_.end() && disconnected->first.first == query.lost));
+	auto lost = lostPartitionCells_.find(query.lost);
+	if (lost != lostPartitionCells_.end() && query.process && lost->second.process != query.process)
+		lost = lostPartitionCells_.end();
+	const auto disconnected = query.process ? disconnectedCellProcesses_.find({query.lost, query.process}) :
+		disconnectedCellProcesses_.lower_bound({query.lost, 0});
+	const bool awaitingLoss =
+		(lost != lostPartitionCells_.end() && !lost->second.exited && !lost->second.revoked && lost->second.process) ||
+		(disconnected != disconnectedCellProcesses_.end() && disconnected->first.first == query.lost &&
+		 !disconnected->second.revoked);
 	CellRecovery::Reply::TargetRoutes targetRoutes;
 	const auto addTargetRoute = [&](COMPONENT_ID cid, uint64 session)
 	{
@@ -1570,7 +1582,7 @@ void Cellappmgr::reqCellRecoveryScope(Network::Channel* channel, MemoryStream& s
 		{
 			auto& transaction = layout->second;
 			result.scope = CellRecovery::Scope::MANAGED;
-			const auto origin = transaction.recoverySource(query.lost);
+			const auto origin = transaction.recoverySource(query.lost, query.process);
 			if (transaction.shutdownRequested)
 			{
 				// 只断开 Base 连接时，管理器也要保留随后可查询的删除结果。
@@ -1583,7 +1595,8 @@ void Cellappmgr::reqCellRecoveryScope(Network::Channel* channel, MemoryStream& s
 				result.layoutVersion = origin.version;
 				result.sourceProcess = origin.process;
 				// 原进程不能再运行；安装授权始终来自最新发布的 Layout。
-				if (query.restoring && !isShuttingdown() && transaction.state == SpaceLayout::ACTIVE)
+				if (query.restoring && !isShuttingdown() && transaction.state == SpaceLayout::ACTIVE &&
+					transaction.committedReplacement)
 				{
 					const auto& committed = *transaction.committedReplacement;
 					if (committed.shrinkLayout && transaction.version == committed.shrinkVersion)

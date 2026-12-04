@@ -180,7 +180,7 @@ public:
 	/**
 		恢复一个space 
 	*/
-	void restoreSpaceInCell(Entity* pEntity);
+	void restoreSpaceInCell(Entity* pEntity, COMPONENT_ID lostCell);
 
 	/** 
 		在一个负载较低的baseapp上创建一个baseEntity 
@@ -603,6 +603,13 @@ protected:
 		std::vector<ENTITY_ID> handoffs;
 		bool managed = false;
 	};
+	struct LegacySpaceResult
+	{
+		COMPONENT_ID cellapp;
+		ENTITY_ID entity;
+		ENTITY_SCRIPT_UID type;
+		bool destroyed;
+	};
 	struct CellLoss
 	{
 		uint64 session = 0;
@@ -611,6 +618,7 @@ protected:
 		SPACE_ID lastQueried = 0;
 		std::map<SPACE_ID, CellLossSpace> pending;
 		std::vector<std::pair<SPACE_ID, ENTITY_ID>> legacy;
+		std::map<SPACE_ID, LegacySpaceResult> legacySpaces;
 	};
 	struct ConfirmedCellLoss
 	{
@@ -624,7 +632,7 @@ protected:
 		std::vector<ENTITY_ID> routed;
 		size_t lostReals = 0;
 	};
-	std::map<COMPONENT_ID, CellLoss> cellLosses_;
+	std::map<std::pair<COMPONENT_ID, uint64>, CellLoss> cellLosses_;
 	std::map<std::pair<COMPONENT_ID, uint64>, uint64> recentCellProcessExits_;
 	std::deque<ConfirmedCellLoss> confirmedCellLosses_;
 	struct CellRecoveryStaging
@@ -708,9 +716,10 @@ protected:
 	{
 		uint64 session;
 		uint64 instance;
+		std::map<SPACE_ID, LegacySpaceResult> legacySpaces;
 	};
 	std::map<COMPONENT_ID, CellProcess> cellProcesses_;
-	std::map<COMPONENT_ID, uint64> revokedCellApps_;
+	std::set<std::pair<COMPONENT_ID, uint64>> revokedCellApps_;
 	std::map<COMPONENT_ID, RecoveryPeer> recoveryPeers_;
 	std::map<uint64, std::set<ENTITY_ID>> pendingCellArchives_;
 	std::map<std::pair<uint64, CellArchive::RequestID>, std::pair<uint64, ENTITY_ID>> cellArchiveDeadlines_;
@@ -721,7 +730,7 @@ protected:
 	COMPONENT_ID recoveryPeer_ = 0;
 	uint64 nextRecoveryConnect_ = 0;
 	uint64 recoveryConnectDeadline_ = 0;
-	COMPONENT_ID lastQueriedCellLoss_ = 0;
+	std::pair<COMPONENT_ID, uint64> lastQueriedCellLoss_{};
 	uint64 nextCellLossQuery_ = 0;
 	uint64 heldCellRecoveryScopes_ = 0;
 	uint64 confirmedRealLosses_ = 0;
@@ -745,8 +754,9 @@ protected:
 	void forgetRecoveryPeer(COMPONENT_ID cid);
 	void deferCellLoss(Network::Channel& channel);
 	void notifyCellAppDeath(const Network::Address& address);
-	void restoreLegacyCellEntities(COMPONENT_ID cid, const std::vector<ENTITY_ID>& ids, bool excludeTransfers);
-	RestoreEntityHandler& legacyRestoreHandler(COMPONENT_ID cid);
+	void restoreLegacyCellEntities(CellRecovery::LegacyRestoreSource source, const std::vector<ENTITY_ID>& ids,
+		bool excludeTransfers, const std::map<SPACE_ID, LegacySpaceResult>& spaces = {});
+	RestoreEntityHandler& legacyRestoreHandler(CellRecovery::LegacyRestoreSource source);
 
 	TimerHandle												pResmgrTimerHandle_;
 

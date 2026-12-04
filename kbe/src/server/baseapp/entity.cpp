@@ -2022,7 +2022,7 @@ PyObject* Entity::createCellEntity(PyObject* pyobj)
 }
 
 //-------------------------------------------------------------------------------------
-void Entity::restoreCell(EntityCallAbstract* cellEntityCall)
+void Entity::restoreCell(EntityCallAbstract* cellEntityCall, COMPONENT_ID lostCell)
 {
 	if(creatingCell_ || inRestore_) return;
 
@@ -2031,7 +2031,7 @@ void Entity::restoreCell(EntityCallAbstract* cellEntityCall)
 
 	if(createdSpace_)
 	{
-		Baseapp::getSingleton().restoreSpaceInCell(this);
+		Baseapp::getSingleton().restoreSpaceInCell(this, lostCell);
 	}
 	else
 	{
@@ -2730,9 +2730,10 @@ void Entity::resolveRejectedTeleport()
 	migrationRollbackPending_ = true;
 }
 
-uint64 Entity::teleportSourceEpoch(COMPONENT_ID cid, SPACE_ID space) const
+uint64 Entity::teleportSourceEpoch(COMPONENT_ID cid, SPACE_ID space, uint64 process) const
 {
 	return !isDestroyed() && migrationSourceProcess_ && migrationAttemptSource_ == cid &&
+		(!process || migrationSourceProcess_ == process) &&
 		cellEntityCall() && cellEntityCall()->componentID() == cid && spaceID() == space ? migrationEpoch_ : 0;
 }
 
@@ -2744,11 +2745,12 @@ void Entity::confirmTeleportPeerExit(COMPONENT_ID cid, uint64 process)
 		migrationTargetExited_ = true;
 }
 
-void Entity::onLegacyTeleportSourceScope(COMPONENT_ID cid, SPACE_ID space)
+void Entity::onLegacyTeleportSourceScope(COMPONENT_ID cid, SPACE_ID space, uint64 process)
 {
-	if (teleportSourceEpoch(cid, space))
+	if (teleportSourceEpoch(cid, space, process))
 		migrationSourceExit_.legacySpace = true;
-	if (migrationCompletionAction_ != CellHandoff::NONE && migrationAttemptTarget_ == cid && spaceID() == space)
+	if (migrationCompletionAction_ != CellHandoff::NONE && migrationAttemptTarget_ == cid && spaceID() == space &&
+		(!process || migrationTargetProcess_ == process))
 		migrationTargetLegacy_ = true;
 }
 

@@ -29,6 +29,33 @@ inline bool canRecoverManagedSpace(Scope scope)
 	return scope == Scope::CONFIRMED_EXIT || scope == Scope::RUN_REVOKED;
 }
 
+struct LegacyRestoreSource
+{
+	COMPONENT_ID cid = 0;
+	uint64 process = 0;
+
+	bool operator==(const LegacyRestoreSource& other) const
+	{
+		return cid == other.cid && process == other.process;
+	}
+
+	bool isSameConnection(uint64 lostSession, uint64 currentSession, uint64 currentProcess) const
+	{
+		return currentSession && (lostSession == currentSession || (process && process == currentProcess));
+	}
+
+	bool read(BoundedStreamReader& reader)
+	{
+		return reader.read(cid) && cid && reader.read(process);
+	}
+
+	template<class Stream>
+	void write(Stream& stream) const
+	{
+		stream << cid << process;
+	}
+};
+
 struct LostReal
 {
 	COMPONENT_ID cellapp;
@@ -60,13 +87,14 @@ struct ScopeHeader
 
 struct Query : ScopeHeader
 {
+	uint64 process = 0;
 	std::vector<SPACE_ID> spaces;
 	bool restoring = false;
 
 	bool read(BoundedStreamReader& reader)
 	{
 		uint16 count = 0;
-		if (!readHeader(reader, count))
+		if (!readHeader(reader, count) || !reader.read(process))
 			return false;
 		spaces.resize(count);
 		SPACE_ID previous = 0;

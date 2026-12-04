@@ -135,7 +135,8 @@ bool Cellappmgr::watchPartitionCell(Network::Channel& channel, const Components:
 	const ProcessIdentity& identity, uint64 process)
 {
 	if (source.pChannel != &channel || channel.protocoltype() != Network::PROTOCOL_TCP ||
-		!source.pIntAddr || !process || (identity.pid && source.pid && source.pid != identity.pid))
+		!source.pIntAddr || !process || revokedCellApps_.count({source.cid, process}) ||
+		(identity.pid && source.pid && source.pid != identity.pid))
 		return false;
 	if (const auto current = partitionCellProcesses_.find(source.cid); current != partitionCellProcesses_.end())
 		return current->second.session == channel.sessionEpoch() && current->second.process == process;
@@ -143,6 +144,7 @@ bool Cellappmgr::watchPartitionCell(Network::Channel& channel, const Components:
 	PartitionCellProcess cell;
 	cell.session = channel.sessionEpoch();
 	cell.process = process;
+	cell.firstRequestUntil = leaseTime() + 30000;
 	cell.address = *source.pIntAddr;
 	if (identity.pid && identity.started && isLocalCell(channel, cell.address))
 		cell.watch = ProcessWatch::open(identity);
@@ -171,16 +173,14 @@ bool Cellappmgr::watchPartitionCell(Network::Channel& channel, const Components:
 
 bool Cellappmgr::hasCellRunLease(COMPONENT_ID cid, const Network::Channel* channel) const
 {
-	if (!spacePartitioningEnabled())
-		return true;
 	const auto cell = partitionCellProcesses_.find(cid);
 	return channel && cell != partitionCellProcesses_.end() &&
 		cell->second.session == channel->sessionEpoch() && cell->second.lease.active(leaseTime());
 }
 
-void Cellappmgr::reqCellRunLease(Network::Channel* channel, uint64 process, uint64 request)
+void Cellappmgr::reqCellRunLease(Network::Channel* channel, uint64 process, uint64 request, uint8 acknowledged)
 {
-	if (!spacePartitioningEnabled() || !channel || channel->isExternal() || channel->condemn())
+	if (!channel || channel->isExternal() || channel->condemn() || acknowledged > 1)
 		return;
 	const auto cid = channel->componentID();
 	const auto* source = Components::getSingleton().findComponent(CELLAPP_TYPE, cid);
@@ -188,7 +188,9 @@ void Cellappmgr::reqCellRunLease(Network::Channel* channel, uint64 process, uint
 	const auto now = leaseTime();
 	if (!source || source->pChannel != channel || cell == partitionCellProcesses_.end() ||
 		cell->second.session != channel->sessionEpoch() || cell->second.process != process ||
-		now < firstCellGrantAt_ || !cell->second.lease.renew(request, now))
+		now < firstCellGrantAt_ ||
+		(!cell->second.lease.granted() && now >= cell->second.firstRequestUntil) ||
+		!cell->second.lease.renew(request, now, acknowledged != 0))
 		return;
 
 	auto* bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
@@ -204,7 +206,7 @@ void Cellappmgr::checkCellRunLeases()
 	const auto now = leaseTime();
 	for (const auto& [cid, cell] : partitionCellProcesses_)
 	{
-		if (!cell.lease.granted() || cell.lease.active(now))
+		if (cell.lease.granted() ? cell.lease.active(now) : now < cell.firstRequestUntil)
 			continue;
 		auto* channel = Components::getSingleton().findComponentChannel(CELLAPP_TYPE, cid);
 		if (channel && channel->sessionEpoch() == cell.session && !channel->condemn())

@@ -116,7 +116,7 @@ public:
 	uint32 spacePartitioningConfirmedApps() const;
 	void reportSpacePartitioningMode(Network::Channel* pChannel, COMPONENT_ID cid, uint8 mode,
 		uint32 pid, uint64 processStart, uint64 pidNamespace, uint64 process);
-	void reqCellRunLease(Network::Channel* channel, uint64 process, uint64 request);
+	void reqCellRunLease(Network::Channel* channel, uint64 process, uint64 request, uint8 acknowledged);
 	void onSpaceLayoutRequest(Network::Channel* pChannel, MemoryStream& stream);
 	void manageSpaceLayout(Network::Channel* channel, MemoryStream& stream);
 	void reqCellRecoveryScope(Network::Channel* channel, MemoryStream& stream);
@@ -217,6 +217,7 @@ protected:
 	{
 		uint64 session = 0;
 		uint64 process = 0;
+		uint64 firstRequestUntil = 0;
 		CellRecovery::ManagerRunLease lease;
 		Network::Address address;
 		std::unique_ptr<CellRecovery::ProcessWatch> watch;
@@ -266,7 +267,7 @@ protected:
 	std::map<COMPONENT_ID, PartitionCellProcess> partitionCellProcesses_;
 	std::map<COMPONENT_ID, LostPartitionCell> lostPartitionCells_;
 	std::map<std::pair<COMPONENT_ID, uint64>, PartitionCellProcess> disconnectedCellProcesses_;
-	std::map<COMPONENT_ID, uint64> revokedCellApps_;
+	std::set<std::pair<COMPONENT_ID, uint64>> revokedCellApps_;
 	uint64 firstCellGrantAt_ = 0;
 	Network::EndPoint cellProcessSocket_;
 	class CellProcessReceiver;

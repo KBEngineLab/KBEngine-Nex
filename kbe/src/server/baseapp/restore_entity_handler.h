@@ -23,6 +23,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 
 #include "helper/debug_helper.h"
 #include "common/common.h"
+#include "server/cell_recovery.h"
 
 #include <map>
 
@@ -46,9 +47,14 @@ class RestoreEntityHandler : public Task
 		SPACE_ID space;
 		uint64 epoch;
 	};
+	struct RestoreProbe
+	{
+		uint64 session;
+		bool ready;
+	};
 
 public:
-	RestoreEntityHandler(COMPONENT_ID cellappID, Network::NetworkInterface & networkInterface);
+	RestoreEntityHandler(CellRecovery::LegacyRestoreSource source, Network::NetworkInterface& networkInterface);
 	~RestoreEntityHandler();
 	
 	bool process();
@@ -60,19 +66,20 @@ public:
 	/** 
 		某个baseapp上的space恢复了cell， 判断当前baseapp是否有相关entity需要恢复cell
 	*/
-	void onRestoreSpaceCellFromOtherBaseapp(COMPONENT_ID baseappID, COMPONENT_ID cellappID, 
+	void onRestoreSpaceCellFromOtherBaseapp(COMPONENT_ID cellappID,
 		SPACE_ID spaceID, ENTITY_ID spaceEntityID, ENTITY_SCRIPT_UID utype, bool destroyed);
 
 	/** 
 		是否允许进行恢复
 	*/
-	bool canRestore() const{ return canRestore_; }
-	void canRestore(bool v){ canRestore_ = v; }
+	void onRestoreProbeReply(COMPONENT_ID cid, uint64 session, bool ready);
 
-	COMPONENT_ID cellappID() const{ return cellappID_; }
+	const CellRecovery::LegacyRestoreSource& source() const { return source_; }
+	COMPONENT_ID cellappID() const { return source_.cid; }
 private:
 	void start();
 	void publishRestoredSpace(RestoreData& data, Entity* entity);
+	bool probeForRestore(uint64 now);
 
 	Network::NetworkInterface & networkInterface_;
 	std::vector<RestoreData> entities_;
@@ -89,9 +96,11 @@ private:
 
 	std::vector<SPACE_ID> spaceIDs_;
 
-	COMPONENT_ID cellappID_;
+	CellRecovery::LegacyRestoreSource source_;
 
-	bool canRestore_;
+	std::map<COMPONENT_ID, RestoreProbe> restoreProbes_;
+	uint64 nextProbeAt_ = 0;
+	std::pair<bool, COMPONENT_ID> lastProbeTarget_{};
 };
 
 

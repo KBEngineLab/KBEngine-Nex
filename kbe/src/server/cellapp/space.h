@@ -334,7 +334,7 @@ protected:
 	uint64						replacementManagerSession_ = 0;
 	COMPONENT_ID				replacedCellApp_ = 0;
 	uint64						replacedLayoutVersion_ = 0;
-	std::map<COMPONENT_ID, uint64> retiredRecoverySources_;
+	std::set<std::pair<COMPONENT_ID, uint64>> retiredRecoverySources_;
 	uint64						replacementCheckVersion_ = 0;
 	bool						replacementTemporary_ = false;
 	struct RecoveryInstallation

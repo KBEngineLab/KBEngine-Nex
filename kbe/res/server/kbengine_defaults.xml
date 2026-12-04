@@ -1088,11 +1088,28 @@
 	</loginapp>		
 	
 	<machine>
-		<!-- 远端 CellApp 退出确认使用的共享密钥。为空时只保留本机确认。
-			启用时，在 CellAppMgr 与负责 CellApp 的 Machine 私有配置中填写相同的 64 个十六进制字符。
+		<!-- 这两项参数是 Space 分割故障恢复用的。
+			未开启 Space 分割时，CellAppMgr 不会启动远端进程检查，也不会走 Space 接管流程
+		-->
+
+		<!-- 用于 CellAppMgr 通过 Machine 检查 CellApp 进程是否还在的密钥。
+			CellApp 和 CellAppMgr 不在同一台机器时，CellApp 就是远端 CellApp。
+			留空时，不能请远端机器检查 CellApp 进程是否已退出
+			CellAppMgr 会等待旧 CellApp 的运行许可到期，再撤销许可并尝试接管
+			本机上的 CellApp 仍可直接检查。
+
+			填写后，CellAppMgr 可以通过 Machine 检查进程状态。
+
+
+			可运行 openssl rand -hex 32 生成密钥
+			密钥只用于检查进程，是否允许 Machine 结束仍在运行的 CellApp，由 cellRecoveryTerminate 单独控制。
 		-->
 		<cellRecoveryKey></cellRecoveryKey>
-		<!-- 开启后，CellAppMgr 在远端连接注销至少 10 秒后才请求 Machine 终止仍存活的原进程。 -->
+		<!-- 是否允许 Machine 在 Space 分割故障恢复时结束仍在运行的远端 CellApp。
+			false：不请求 Machine 结束旧进程；自动接管仍可等待运行许可到期后进行。
+			true：远端 CellApp 断线至少 10 秒后，若进程仍在运行且 Machine 监控正常，CellAppMgr 会请求 Machine 结束它。
+			需要启用 Space 分割
+		-->
 		<cellRecoveryTerminate> false </cellRecoveryTerminate>
 
 		<!-- 工具和管理连接使用的 TCP 端口范围；max=0 时从 min 开始选择可用端口。

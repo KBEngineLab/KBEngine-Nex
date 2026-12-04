@@ -234,6 +234,7 @@ bool InitProgressHandler::process()
 
 	if(completed)
 	{
+		Cellapp::getSingleton().markReadyForRestore();
 		delete this;
 		return false;
 	}

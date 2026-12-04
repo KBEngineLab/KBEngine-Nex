@@ -902,11 +902,9 @@ bool Space::matchesRecovery(const CellRecovery::StageKey& key) const
 {
 	if (key.space != id_ || key.replacementVersion != layoutVersion_)
 		return false;
-	if (key.lost == replacedCellApp_)
-		return key.originalVersion == replacedLayoutVersion_;
-	const auto retired = retiredRecoverySources_.find(key.lost);
-	return !isPreparingReplacement() && retired != retiredRecoverySources_.end() &&
-		retired->second == key.originalVersion;
+	if (key.lost == replacedCellApp_ && key.originalVersion == replacedLayoutVersion_)
+		return true;
+	return !isPreparingReplacement() && retiredRecoverySources_.count({key.lost, key.originalVersion});
 }
 
 bool Space::checkReplacement(const SpaceLayout::Packet& packet)

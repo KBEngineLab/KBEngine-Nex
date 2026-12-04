@@ -30,7 +30,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 namespace KBEngine{	
 
 //-------------------------------------------------------------------------------------
-RestoreEntityHandler::RestoreEntityHandler(COMPONENT_ID cellappID, Network::NetworkInterface & networkInterface):
+RestoreEntityHandler::RestoreEntityHandler(CellRecovery::LegacyRestoreSource source, Network::NetworkInterface& networkInterface):
 Task(),
 networkInterface_(networkInterface),
 entities_(),
@@ -39,8 +39,7 @@ restoreSpaces_(),
 otherRestoredSpaces_(),
 tickReport_(0),
 spaceIDs_(),
-cellappID_(cellappID),
-canRestore_(false)
+source_(source)
 {
 	// networkInterface_.dispatcher().addTask(this);
 }
@@ -61,7 +60,7 @@ RestoreEntityHandler::~RestoreEntityHandler()
 		}
 	}
 
-	DEBUG_MSG(fmt::format("RestoreEntityHandler::~RestoreEntityHandler({})\n", cellappID_));
+	DEBUG_MSG(fmt::format("RestoreEntityHandler::~RestoreEntityHandler({})\n", cellappID()));
 }
 
 //-------------------------------------------------------------------------------------
@@ -104,6 +103,7 @@ void RestoreEntityHandler::start()
 	{
 		inProcess_ = true;
 		tickReport_ = timestamp();
+		nextProbeAt_ = tickReport_ + 3 * stampsPerSecond();
 		networkInterface_.dispatcher().addTask(this);
 	}
 }
@@ -134,10 +134,61 @@ void RestoreEntityHandler::publishRestoredSpace(RestoreData& data, Entity* entit
 		auto* bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
 		bundle->newMessage(BaseappInterface::onRestoreSpaceCellFromOtherBaseapp);
 		(*bundle) << g_componentID << target << data.spaceID << data.id << type << destroyed;
-		if (ServerConfig::getSingleton().getCellAppMgr().cellappmgr_space_partitioning_enabled)
-			(*bundle) << cellappID_;
+		source_.write(*bundle);
 		channel->send(bundle);
 	}
+}
+
+void RestoreEntityHandler::onRestoreProbeReply(COMPONENT_ID cid, uint64 session, bool ready)
+{
+	const auto probe = restoreProbes_.find(cid);
+	if (probe != restoreProbes_.end() && probe->second.session == session)
+		probe->second.ready = ready;
+}
+
+bool RestoreEntityHandler::probeForRestore(uint64 now)
+{
+	auto& components = Components::getSingleton();
+	for (auto it = restoreProbes_.begin(); it != restoreProbes_.end();)
+	{
+		const auto* channel = components.findComponentChannel(CELLAPP_TYPE, it->first);
+		if (!channel || channel->sessionEpoch() != it->second.session || channel->isDestroyed() || channel->condemn())
+			it = restoreProbes_.erase(it);
+		else if (it->second.ready)
+			return true;
+		else
+			++it;
+	}
+	if (now < nextProbeAt_)
+		return false;
+
+	const Components::ComponentInfos* first = nullptr;
+	const Components::ComponentInfos* next = nullptr;
+	// 先尝试其他 CellApp。没有回执或节点未就绪时，下次继续检查下一个节点。
+	const auto order = [this](COMPONENT_ID cid) { return std::make_pair(cid == cellappID(), cid); };
+	for (const auto& peer : components.getComponents(CELLAPP_TYPE))
+	{
+		if (!peer.pChannel || peer.pChannel->isDestroyed() || peer.pChannel->condemn())
+			continue;
+		const auto key = order(peer.cid);
+		if (!first || key < order(first->cid))
+			first = &peer;
+		if (key > lastProbeTarget_ && (!next || key < order(next->cid)))
+			next = &peer;
+	}
+	const auto* target = next ? next : first;
+	if (!target)
+		return false;
+
+	lastProbeTarget_ = order(target->cid);
+	// 轮换只决定下次发给谁，先前的回执在原连接上仍然有效。
+	restoreProbes_.insert_or_assign(target->cid, RestoreProbe{target->pChannel->sessionEpoch(), false});
+	nextProbeAt_ = now + 3 * stampsPerSecond();
+	auto* bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
+	bundle->newMessage(CellappInterface::requestRestore);
+	source_.write(*bundle);
+	target->pChannel->send(bundle);
+	return false;
 }
 
 //-------------------------------------------------------------------------------------
@@ -150,7 +201,7 @@ bool RestoreEntityHandler::process()
 		for (auto it = watchedTeleports_.begin(); it != watchedTeleports_.end();)
 		{
 			const auto* entity = base.findEntity(it->first);
-			if (!entity || entity->teleportSourceEpoch(cellappID_, it->second.space) != it->second.epoch)
+			if (!entity || entity->teleportSourceEpoch(cellappID(), it->second.space, source_.process) != it->second.epoch)
 				it = watchedTeleports_.erase(it);
 			else
 				++it;
@@ -167,41 +218,8 @@ bool RestoreEntityHandler::process()
 		return false;
 	}
 
-	Components::COMPONENTS& cts = Components::getSingleton().getComponents(CELLAPP_TYPE);
-	Network::Channel* pChannel = NULL;
-
-	for (const auto& peer : cts)
-	{
-		if (peer.cid != cellappID_ && peer.pChannel &&
-			!peer.pChannel->isDestroyed() && peer.pChannel->condemn() == 0)
-		{
-			pChannel = peer.pChannel;
-			break;
-		}
-	}
-
-	if(pChannel == NULL)
-	{
-		canRestore(false);
+	if (!probeForRestore(timestamp()))
 		return true;
-	}
-
-	if(!canRestore())
-	{
-		if(timestamp() - tickReport_ > uint64( 3 * stampsPerSecond() ))
-		{
-			// 探测发出后立即重置窗口，避免在响应到达前每个 Tick 都重复占用网络队列。
-			// Reset the window as soon as a probe is sent so every tick cannot flood the network queue before the response arrives.
-			tickReport_ = timestamp();
-
-			Network::Bundle* pBundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
-			(*pBundle).newMessage(CellappInterface::requestRestore);
-			(*pBundle) << cellappID();
-			pChannel->send(pBundle);
-		}
-
-		return true;
-	}
 
 	int count = 0;
 
@@ -216,7 +234,7 @@ bool RestoreEntityHandler::process()
 		{
 			tickReport_ = timestamp();
 			INFO_MSG(fmt::format("RestoreEntityHandler::process({2}): wait for localSpace to get cell!, entitiesSize({0}), spaceSize={1}\n", 
-				entities_.size(), restoreSpaces_.size(), cellappID_));
+				entities_.size(), restoreSpaces_.size(), cellappID()));
 		}
 
 		bool waiting = false;
@@ -232,7 +250,7 @@ bool RestoreEntityHandler::process()
 			else if (!data.creatingCell)
 			{
 				data.creatingCell = true;
-				entity->restoreCell(nullptr);
+				entity->restoreCell(nullptr, cellappID());
 				waiting = true;
 			}
 			else if (entity->cellEntityCall())
@@ -255,7 +273,7 @@ bool RestoreEntityHandler::process()
 		{
 			tickReport_ = timestamp();
 			INFO_MSG(fmt::format("RestoreEntityHandler::process({}): wait for otherBaseappSpaces to get cell!, entitiesSize({}), spaceSize={}\n", 
-				cellappID_, entities_.size(), spaceIDs_.size()));
+				cellappID(), entities_.size(), spaceIDs_.size()));
 		}
 
 		return true;
@@ -325,7 +343,7 @@ bool RestoreEntityHandler::process()
 					{
 						iter = entities_.erase(iter);
 						WARNING_MSG(fmt::format("RestoreEntityHandler::process({}): no restored Cell for space={}, entity={}.\n",
-							cellappID_, pEntity->spaceID(), pEntity->id()));
+							cellappID(), pEntity->spaceID(), pEntity->id()));
 						pEntity->onLegacyRestoreSpaceMissing();
 						continue;
 					}
@@ -350,7 +368,7 @@ bool RestoreEntityHandler::process()
 }
 
 //-------------------------------------------------------------------------------------
-void RestoreEntityHandler::onRestoreSpaceCellFromOtherBaseapp(COMPONENT_ID baseappID, COMPONENT_ID cellappID,
+void RestoreEntityHandler::onRestoreSpaceCellFromOtherBaseapp(COMPONENT_ID cellappID,
 															 SPACE_ID spaceID, ENTITY_ID spaceEntityID, ENTITY_SCRIPT_UID utype, bool destroyed)
 {
 	const auto awaitingSpace = std::find(spaceIDs_.begin(), spaceIDs_.end(), spaceID) != spaceIDs_.end();
@@ -375,7 +393,7 @@ void RestoreEntityHandler::onRestoreSpaceCellFromOtherBaseapp(COMPONENT_ID basea
 		if(sm == NULL)
 		{
 			ERROR_MSG(fmt::format("RestoreEntityHandler::onRestoreSpaceCellFromOtherBaseapp({}): not found utype {}!\n", 
-				cellappID_, utype));
+				source_.cid, utype));
 		}
 		else
 		{

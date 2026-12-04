@@ -94,7 +94,7 @@ bool validateDBIDCallbackHeader(const MemoryStream& stream, bool hasSourceCompon
 			reader.read(entityID) && entityID > 0));
 }
 
-bool validateRestoreSpaceCallbackHeader(const MemoryStream& stream, bool partitioning)
+bool validateRestoreSpaceCallbackHeader(const MemoryStream& stream)
 {
 	BoundedStreamReader reader(stream);
 	COMPONENT_ID baseappID = 0;
@@ -103,13 +103,13 @@ bool validateRestoreSpaceCallbackHeader(const MemoryStream& stream, bool partiti
 	ENTITY_ID spaceEntityID = 0;
 	ENTITY_SCRIPT_UID scriptType = 0;
 	bool destroyed = false;
-	COMPONENT_ID lostCellapp = 0;
+	CellRecovery::LegacyRestoreSource source;
 	return reader.read(baseappID) && baseappID > 0 &&
 		reader.read(cellappID) &&
 		reader.read(spaceID) && spaceID > 0 &&
 		reader.read(spaceEntityID) && spaceEntityID > 0 &&
 		reader.read(scriptType) && reader.read(destroyed) && (destroyed || cellappID > 0) &&
-		(!partitioning || (reader.read(lostCellapp) && lostCellapp > 0)) && reader.empty();
+		source.read(reader) && reader.empty();
 }
 
 bool validateEntityCallbackHeader(const MemoryStream& stream)
@@ -1054,6 +1054,13 @@ void Baseapp::onCellAppDeath(Network::Channel * pChannel)
 
 	notifyCellAppDeath(pChannel->addr());
 	const COMPONENT_ID cid = pChannel->componentID();
+	const uint64 process = cellProcessOn(*pChannel);
+	std::map<SPACE_ID, LegacySpaceResult> spaces;
+	if (process)
+	{
+		spaces = std::move(cellProcesses_.find(cid)->second.legacySpaces);
+		cellProcesses_.erase(cid);
+	}
 	std::vector<ENTITY_ID> ids;
 	for (const auto& entry : pEntities_->getEntities())
 	{
@@ -1061,7 +1068,7 @@ void Baseapp::onCellAppDeath(Network::Channel * pChannel)
 		if (entity->cellEntityCall() && entity->cellEntityCall()->componentID() == cid)
 			ids.push_back(entity->id());
 	}
-	restoreLegacyCellEntities(cid, ids, false);
+	restoreLegacyCellEntities({cid, process}, ids, false, spaces);
 }
 
 //-------------------------------------------------------------------------------------
@@ -1102,9 +1109,10 @@ void Baseapp::onRequestRestoreCB(Network::Channel* pChannel, KBEngine::MemoryStr
 	if(pChannel == NULL || pChannel->isExternal() || pChannel->isDestroyed() || pChannel->condemn() != 0)
 		return;
 	BoundedStreamReader reader(s);
-	COMPONENT_ID responder = 0, lost = 0;
+	COMPONENT_ID responder = 0;
+	CellRecovery::LegacyRestoreSource lost;
 	uint8 canRestore = 0;
-	const bool parsed = reader.read(responder) && responder && reader.read(lost) && lost &&
+	const bool parsed = reader.read(responder) && responder && lost.read(reader) &&
 		reader.read(canRestore) && canRestore <= 1 && reader.empty();
 	s.done();
 	if (!parsed)
@@ -1116,19 +1124,19 @@ void Baseapp::onRequestRestoreCB(Network::Channel* pChannel, KBEngine::MemoryStr
 	if (components.findComponentChannel(CELLAPP_TYPE, responder) != pChannel)
 	{
 		WARNING_MSG(fmt::format("Baseapp::onRequestRestoreCB: rejected unbound CellApp, responder={}, lost={}.\n",
-			responder, lost));
+			responder, lost.cid));
 		return;
 	}
 
 	DEBUG_MSG(fmt::format("Baseapp::onRequestRestoreCB: cid={}, source_cid={}, canRestore={}, channel={}.\n", 
-		responder, lost, canRestore != 0, pChannel->c_str()));
+		responder, lost.cid, canRestore != 0, pChannel->c_str()));
 
 	std::vector< KBEShared_ptr< RestoreEntityHandler > >::iterator resiter = pRestoreEntityHandlers_.begin();
 	for(; resiter != pRestoreEntityHandlers_.end(); ++resiter)
 	{
-		if((*resiter)->cellappID() == lost)
+		if((*resiter)->source() == lost)
 		{
-			(*resiter)->canRestore(canRestore);
+			(*resiter)->onRestoreProbeReply(responder, pChannel->sessionEpoch(), canRestore != 0);
 			break;
 		}
 	}
@@ -1154,7 +1162,7 @@ void Baseapp::onRestoreSpaceCellFromOtherBaseapp(Network::Channel* pChannel, KBE
 	if(pChannel->isExternal())
 		return;
 	const bool partitioning = g_serverConfig.getCellAppMgr().cellappmgr_space_partitioning_enabled;
-	if (!validateRestoreSpaceCallbackHeader(s, partitioning))
+	if (!validateRestoreSpaceCallbackHeader(s))
 	{
 		WARNING_MSG("Baseapp::onRestoreSpaceCellFromOtherBaseapp: rejected malformed fixed header.\n");
 		s.done();
@@ -1166,11 +1174,10 @@ void Baseapp::onRestoreSpaceCellFromOtherBaseapp(Network::Channel* pChannel, KBE
 	ENTITY_ID spaceEntityID = 0;
 	bool destroyed = false;
 	ENTITY_SCRIPT_UID utype = 0;
-	COMPONENT_ID lostCellappID = 0;
+	CellRecovery::LegacyRestoreSource lost;
 
 	s >> baseappID >> cellappID >> spaceID >> spaceEntityID >> utype >> destroyed;
-	if (partitioning)
-		s >> lostCellappID;
+	s >> lost.cid >> lost.process;
 	Components::ComponentInfos* sourceInfos = Components::getSingleton().findComponent(pChannel);
 	if (sourceInfos == NULL || sourceInfos->componentType != BASEAPP_TYPE ||
 		sourceInfos->cid != baseappID)
@@ -1185,25 +1192,48 @@ void Baseapp::onRestoreSpaceCellFromOtherBaseapp(Network::Channel* pChannel, KBE
 		"restoreEntityHandlers({4})\n",
 		baseappID, spaceID, spaceEntityID, destroyed, pRestoreEntityHandlers_.size(), cellappID));
 
-	if (partitioning)
+	if (partitioning && lost.process)
 	{
 		// 远端可能比本地更早看到源断链。只为匹配此 Space 的预约保留落点。
-		const auto pending = cellHandoffsByPeer_.find(lostCellappID);
+		const auto pending = cellHandoffsByPeer_.find(lost.cid);
 		if (pending != cellHandoffsByPeer_.end())
 		{
 			for (const auto id : pending->second)
 			{
 				const auto* entity = findEntity(id);
-				if (const auto epoch = entity ? entity->teleportSourceEpoch(lostCellappID, spaceID) : 0)
-					legacyRestoreHandler(lostCellappID).watchTeleport(id, spaceID, epoch);
+				if (const auto epoch = entity ? entity->teleportSourceEpoch(lost.cid, spaceID, lost.process) : 0)
+					legacyRestoreHandler(lost).watchTeleport(id, spaceID, epoch);
+			}
+		}
+	}
+	const LegacySpaceResult result{cellappID, spaceEntityID, utype, destroyed};
+	// 两条连接的事件顺序独立。若本地还未处理断线，先将结果绑到旧连接。
+	const auto current = cellProcesses_.find(lost.cid);
+	if (lost.process && current != cellProcesses_.end() && current->second.instance == lost.process)
+		current->second.legacySpaces.try_emplace(spaceID, result);
+	if (partitioning)
+	{
+		// 范围回执可能晚于 Space 恢复通知，此时本地实体还没有进入恢复队列。
+		for (auto it = cellLosses_.lower_bound({lost.cid, 0});
+			it != cellLosses_.end() && it->first.first == lost.cid; ++it)
+		{
+			auto& loss = it->second;
+			if (loss.process != lost.process)
+				continue;
+			const auto pending = loss.pending.find(spaceID);
+			if ((pending != loss.pending.end() && !pending->second.routed.empty()) ||
+				std::any_of(loss.legacy.begin(), loss.legacy.end(),
+					[spaceID](const auto& entry) { return entry.first == spaceID; }))
+			{
+				loss.legacySpaces.try_emplace(spaceID, result);
 			}
 		}
 	}
 	std::vector< KBEShared_ptr< RestoreEntityHandler > >::iterator resiter = pRestoreEntityHandlers_.begin();
 	for(; resiter != pRestoreEntityHandlers_.end(); ++resiter)
 	{
-		if (!partitioning || (*resiter)->cellappID() == lostCellappID)
-			(*resiter)->onRestoreSpaceCellFromOtherBaseapp(baseappID, cellappID, spaceID, spaceEntityID, utype, destroyed);
+		if ((*resiter)->source() == lost)
+			(*resiter)->onRestoreSpaceCellFromOtherBaseapp(cellappID, spaceID, spaceEntityID, utype, destroyed);
 	}
 }
 
@@ -1258,14 +1288,8 @@ void Baseapp::onRegisterNewApp(Network::Channel* channel, int32 uid, std::string
 	COMPONENT_TYPE type, COMPONENT_ID cid, COMPONENT_ORDER globalOrder, COMPONENT_ORDER groupOrder,
 	uint32 intIP, uint16 intPort, uint32 extIP, uint16 extPort, std::string& extAddress)
 {
-	if (type == CELLAPP_TYPE && revokedCellApps_.count(cid))
-	{
-		channel->condemn("CellApp run authorization revoked");
-		return;
-	}
 	if (registerNewApp(channel, uid, username, type, cid, globalOrder, groupOrder,
-		intIP, intPort, extIP, extPort, extAddress) && type == CELLAPP_TYPE &&
-		g_serverConfig.getCellAppMgr().cellappmgr_space_partitioning_enabled)
+		intIP, intPort, extIP, extPort, extAddress) && type == CELLAPP_TYPE)
 	{
 		auto* bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
 		bundle->newMessage(CellappInterface::onTeleportPeerProcess);
@@ -1292,8 +1316,6 @@ void Baseapp::onGetEntityAppFromDbmgr(Network::Channel* pChannel, int32 uid, std
 			componentType, componentID, pChannel->c_str()));
 		return;
 	}
-	if (componentType == CELLAPP_TYPE && revokedCellApps_.count(componentID))
-		return;
 
 	Components::ComponentInfos* cinfos = Components::getSingleton().findComponent((
 		KBEngine::COMPONENT_TYPE)componentType, uid, componentID);
@@ -3080,7 +3102,7 @@ void Baseapp::createCellEntityInNewSpace(Entity* pEntity, PyObject* pyCellappInd
 }
 
 //-------------------------------------------------------------------------------------
-void Baseapp::restoreSpaceInCell(Entity* pEntity)
+void Baseapp::restoreSpaceInCell(Entity* pEntity, COMPONENT_ID lostCell)
 {
 	ENTITY_ID id = pEntity->id();
 	std::string entityType = pEntity->ob_type->tp_name;
@@ -3093,6 +3115,7 @@ void Baseapp::restoreSpaceInCell(Entity* pEntity)
 	(*pBundle) << id;
 	(*pBundle) << componentID_;
 	(*pBundle) << pEntity->spaceID();
+	(*pBundle) << lostCell;
 
 	EntityCall* clientEntityCall = pEntity->clientEntityCall();
 	bool hasClient = (clientEntityCall != NULL);

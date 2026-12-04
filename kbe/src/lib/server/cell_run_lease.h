@@ -9,6 +9,7 @@
 #include <time.h>
 #endif
 
+#include <array>
 #include <cstdlib>
 
 namespace KBEngine::CellRecovery
@@ -59,19 +60,24 @@ public:
 	{
 		if (!session_ || expired(now) || now < nextRequest_ || (granted() && awaiting_))
 			return 0;
-		sentAt_ = now;
 		nextRequest_ = now + LEASE_RENEW_MS;
 		awaiting_ = true;
-		return ++sequence_;
+		++sequence_;
+		sentAt_[sequence_ % sentAt_.size()] = now;
+		return sequence_;
 	}
 
 	bool acknowledge(uint64 session, uint64 sequence, uint64 now)
 	{
-		if (!awaiting_ || session != session_ || sequence != sequence_ ||
-			expired(now) || now >= sentAt_ + CELL_LEASE_MS)
+		if (!awaiting_ || session != session_ || !sequence || sequence > sequence_ ||
+			sequence_ - sequence >= sentAt_.size() || (granted() && sequence != sequence_) || expired(now))
+			return false;
+		// 启动时会重试首个请求，较早请求的回执仍可在原时限内生效。
+		const auto sentAt = sentAt_[sequence % sentAt_.size()];
+		if (now >= sentAt + CELL_LEASE_MS)
 			return false;
 		// 从发出请求起算，网络排队时间不能延长本进程的授权。
-		deadline_ = sentAt_ + CELL_LEASE_MS;
+		deadline_ = sentAt + CELL_LEASE_MS;
 		awaiting_ = false;
 		return true;
 	}
@@ -80,7 +86,7 @@ private:
 	uint64 session_ = 0;
 	uint64 sequence_ = 0;
 	uint64 nextRequest_ = 0;
-	uint64 sentAt_ = 0;
+	std::array<uint64, CELL_LEASE_MS / LEASE_RENEW_MS> sentAt_{};
 	uint64 startupUntil_ = 0;
 	uint64 deadline_ = 0;
 	bool awaiting_ = false;
@@ -89,9 +95,10 @@ private:
 class ManagerRunLease
 {
 public:
-	bool renew(uint64 sequence, uint64 now)
+	bool renew(uint64 sequence, uint64 now, bool acknowledged)
 	{
-		if (sequence <= sequence_ || (sequence_ && !active(now)))
+		// 首次回执没到时，单向送达的请求不能一直延长旧进程的授权。
+		if (sequence <= sequence_ || (sequence_ && (!acknowledged || !active(now))))
 			return false;
 		sequence_ = sequence;
 		renewUntil_ = now + CELL_LEASE_MS;

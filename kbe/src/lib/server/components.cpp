@@ -105,8 +105,8 @@ void Components::initialize(Network::NetworkInterface * pNetworkInterface, COMPO
 	{
 	case CELLAPP_TYPE:
 		findComponentTypes_[0] = LOGGER_TYPE;
-		findComponentTypes_[1] = DBMGR_TYPE;
-		findComponentTypes_[2] = CELLAPPMGR_TYPE;
+		findComponentTypes_[1] = CELLAPPMGR_TYPE;
+		findComponentTypes_[2] = DBMGR_TYPE;
 		findComponentTypes_[3] = BASEAPPMGR_TYPE;
 		break;
 	case BASEAPP_TYPE:
@@ -1504,6 +1504,9 @@ bool Components::findComponents()
 				return false;
 			}
 
+			if (_pHandler && !_pHandler->canRegisterWith(static_cast<COMPONENT_TYPE>(findComponentType)))
+				return false;
+
 			INFO_MSG(fmt::format("Components::findComponents: register self to {}...\n",
 				COMPONENT_NAME_EX((COMPONENT_TYPE)findComponentType)));
 
@@ -1570,6 +1573,9 @@ void Components::broadcastSelf()
 		// 向局域网内广播UDP包，提交自己的身份
 		// Broadcast the component identity over UDP to the local network.
 		Network::BundleBroadcast bhandler(*pNetworkInterface(), 0);
+		// CellApp 和 CellAppMgr 在发现组件时也要处理运行许可，不能在补发身份时反复等回包。
+		if (componentType_ == CELLAPP_TYPE || componentType_ == CELLAPPMGR_TYPE)
+			bhandler.itry(0);
 
 		if (!bhandler.good())
 		{

@@ -497,7 +497,7 @@ struct Packet
 	Layout layout;
 	Resources resources;
 	std::map<COMPONENT_ID, CellPeerRoute> cellPeerRoutes;
-	std::map<COMPONENT_ID, uint64> retiredRecoverySources;
+	std::set<std::pair<COMPONENT_ID, uint64>> retiredRecoverySources;
 	bool success = true;
 	std::string error, key, value;
 
@@ -623,10 +623,8 @@ struct Packet
 		{
 			COMPONENT_ID source = 0;
 			uint64 originalVersion = 0;
-			if (!reader.read(source) || !source || source == replacedCellApp ||
-				(operation == REPLACEMENT_COMMIT && source == replacementCellApp) ||
+			if (!reader.read(source) || !source ||
 				!reader.read(originalVersion) || !originalVersion || originalVersion >= replacedLayoutVersion ||
-				(operation == SHRINK_COMMIT && layout.cellForApp(source)) ||
 				!retiredRecoverySources.emplace(source, originalVersion).second)
 				return false;
 		}
@@ -907,7 +905,7 @@ struct Transaction
 		uint64 process = 0;
 	};
 	// 保留旧来源的退出证明，让尚未恢复的实体可以按当前布局重新安装。
-	std::map<COMPONENT_ID, RecoverySource> retiredRecoverySources;
+	std::map<std::pair<COMPONENT_ID, uint64>, uint64> retiredRecoverySources;
 	uint64 lastReplacementVersion = 0;
 	uint64 replacementRetryAt = 0;
 	std::map<COMPONENT_ID, uint64> rejectedReplacements;
@@ -922,8 +920,8 @@ struct Transaction
 	void recordCommittedReplacement(CommittedReplacement recovery)
 	{
 		if (committedReplacement)
-			retiredRecoverySources.emplace(committedReplacement->lost,
-				RecoverySource{committedReplacement->originalVersion, committedReplacement->sourceProcess});
+			retiredRecoverySources.emplace(std::make_pair(committedReplacement->lost, committedReplacement->originalVersion),
+				committedReplacement->sourceProcess);
 		committedReplacement = std::move(recovery);
 	}
 
@@ -932,12 +930,20 @@ struct Transaction
 		return committedReplacement && committedReplacement->lost == cid ? &*committedReplacement : nullptr;
 	}
 
-	RecoverySource recoverySource(COMPONENT_ID cid) const
+	RecoverySource recoverySource(COMPONENT_ID cid, uint64 process = 0) const
 	{
-		if (const auto* committed = committedRecoveryFor(cid))
+		if (const auto* committed = committedRecoveryFor(cid); committed && (!process || committed->sourceProcess == process))
 			return {committed->originalVersion, committed->sourceProcess};
-		const auto source = retiredRecoverySources.find(cid);
-		return source == retiredRecoverySources.end() ? RecoverySource{} : source->second;
+		auto source = retiredRecoverySources.upper_bound({cid, std::numeric_limits<uint64>::max()});
+		while (source != retiredRecoverySources.begin())
+		{
+			--source;
+			if (source->first.first != cid)
+				break;
+			if (!process || source->second == process)
+				return {source->first.second, source->second};
+		}
+		return {};
 	}
 
 	bool hasRecoverySource(COMPONENT_ID cid) const

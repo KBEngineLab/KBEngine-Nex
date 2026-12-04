@@ -30,13 +30,14 @@ void Baseapp::onCellRunRevoked(Network::Channel* channel, COMPONENT_ID cid, uint
 	auto& components = Components::getSingleton();
 	if (!channel || channel->isExternal() || channel->isDestroyed() || channel->condemn() || !cid || !process ||
 		isShuttingdown() || channel != components.getCellappmgrChannel() ||
-		!ServerConfig::getSingleton().getCellAppMgr().cellappmgr_space_partitioning_enabled ||
 		!revokedCellApps_.emplace(cid, process).second)
 		return;
 
-	forgetRecoveryPeer(cid);
+	const auto saved = recoveryPeers_.find(cid);
+	if (saved != recoveryPeers_.end() && saved->second.process == process)
+		forgetRecoveryPeer(cid);
 	// 管理连接先断时，业务连接可能还活着。主动关闭，由原有断线处理保留恢复所需的路由与备份。
-	if (auto* peer = components.findComponentChannel(CELLAPP_TYPE, cid))
+	if (auto* peer = components.findComponentChannel(CELLAPP_TYPE, cid); peer && cellProcessOn(*peer) == process)
 		peer->condemn("CellApp run authorization revoked");
 }
 
@@ -107,10 +108,13 @@ void Baseapp::deferCellLoss(Network::Channel& channel)
 	if (!cid)
 		return;
 	const auto process = cellProcessOn(channel);
-	if (process)
-		cellProcesses_.erase(cid);
-
 	CellLoss loss;
+	if (process)
+	{
+		loss.legacySpaces = std::move(cellProcesses_.find(cid)->second.legacySpaces);
+		cellProcesses_.erase(cid);
+	}
+
 	loss.session = channel.sessionEpoch();
 	uint64 backupProcess = 0;
 	bool conflictingBackups = false;
@@ -137,7 +141,7 @@ void Baseapp::deferCellLoss(Network::Channel& channel)
 				}
 			}
 			if (const auto epoch = entity->teleportSourceEpoch(cid, entity->spaceID()))
-				legacyRestoreHandler(cid).watchTeleport(entity->id(), entity->spaceID(), epoch);
+				legacyRestoreHandler({cid, entity->teleportSourceProcess()}).watchTeleport(entity->id(), entity->spaceID(), epoch);
 			// 换图回执可能仍在等待确认，但旧 Space 的恢复记录不能代表新 Space 已分区。
 			const auto activation = recoveryActivations_.find(entity->id());
 			group.managed = group.managed || (activation != recoveryActivations_.end() &&
@@ -163,7 +167,7 @@ void Baseapp::deferCellLoss(Network::Channel& channel)
 
 	loss.process = process ? process : (conflictingBackups ? 0 : backupProcess);
 	// 本地换图的首个请求可能尚未到达；只要被中断的连接仍有实体路由，就尝试原 TCP 地址。
-	if (loss.process && !revokedCellApps_.count(cid) && !hasConfirmedCellProcessExit(cid, loss.process) &&
+	if (loss.process && !revokedCellApps_.count({cid, loss.process}) && !hasConfirmedCellProcessExit(cid, loss.process) &&
 		(!loss.pending.empty() || cellHandoffsByPeer_.count(cid) ||
 		std::any_of(cellRecoveryStaging_.begin(), cellRecoveryStaging_.end(),
 			[cid](const auto& entry) { return entry.second.committed && entry.second.hasTarget(cid); }) ||
@@ -182,11 +186,18 @@ void Baseapp::deferCellLoss(Network::Channel& channel)
 	}
 	if (loss.pending.empty())
 		return;
+	for (auto it = loss.legacySpaces.begin(); it != loss.legacySpaces.end();)
+	{
+		if (!loss.pending.count(it->first))
+			it = loss.legacySpaces.erase(it);
+		else
+			++it;
+	}
 
 	// Base 的断线通知可能先于管理器，也可能发生在路由切换途中。先保留原引用。
 	INFO_MSG(fmt::format("Baseapp::cellRecovery: waiting for scope, cellapp={}, session={}, spaces={}.\n",
 		cid, loss.session, loss.pending.size()));
-	cellLosses_[cid] = std::move(loss);
+	cellLosses_.insert_or_assign({cid, loss.session}, std::move(loss));
 }
 
 void Baseapp::queryCellRecoveryScopes()
@@ -218,7 +229,7 @@ void Baseapp::queryCellRecoveryScopes()
 
 	auto* bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
 	bundle->newMessage(CellappmgrInterface::reqCellRecoveryScope);
-	(*bundle) << it->first << loss.session << static_cast<uint16>(spaces.size());
+	(*bundle) << it->first.first << loss.session << static_cast<uint16>(spaces.size()) << loss.process;
 	for (const auto space : spaces)
 		(*bundle) << space;
 	manager->send(bundle);
@@ -311,12 +322,17 @@ void Baseapp::onCellRecoveryScope(Network::Channel* channel, MemoryStream& strea
 		}
 	}
 
-	auto waiting = cellLosses_.find(reply.lost);
+	auto waiting = cellLosses_.find({reply.lost, reply.session});
 	if (waiting == cellLosses_.end())
 		return;
 	auto& loss = waiting->second;
 	if (loss.session != reply.session || loss.managerSession != channel->sessionEpoch())
 		return;
+	const CellRecovery::LegacyRestoreSource lostSource{reply.lost, loss.process};
+	const auto* current = components.findComponentChannel(CELLAPP_TYPE, reply.lost);
+	// 同编号的替代进程可能先于范围回执连上，只有旧进程重连才取消恢复。
+	const bool oldProcessConnected = current && !current->isDestroyed() && !current->condemn() &&
+		lostSource.isSameConnection(loss.session, current->sessionEpoch(), cellProcessOn(*current));
 
 	for (const auto& result : reply.scopes)
 	{
@@ -358,10 +374,10 @@ void Baseapp::onCellRecoveryScope(Network::Channel* channel, MemoryStream& strea
 				// 重连也不会补发断链期间的 onLoseCell，保留路由直到收到 REMOVED。
 				continue;
 			}
-			else if (scope == Scope::MANAGED && !components.findComponentChannel(CELLAPP_TYPE, reply.lost))
+			else if (scope == Scope::MANAGED && !oldProcessConnected)
 				continue;
 			else if (scope == Scope::RETIRED && hasPendingActivation() &&
-				!components.findComponentChannel(CELLAPP_TYPE, reply.lost))
+				!oldProcessConnected)
 				continue;
 			// 旧 Cell 已重新连接时丢弃本轮断线记录；下一次断线会重新检查路由。
 		}
@@ -380,10 +396,12 @@ void Baseapp::onCellRecoveryScope(Network::Channel* channel, MemoryStream& strea
 			for (const auto id : candidates.routed)
 			{
 				if (auto* entity = findEntity(id))
-					entity->onLegacyTeleportSourceScope(reply.lost, space);
+					entity->onLegacyTeleportSourceScope(reply.lost, space, lostSource.process);
 				loss.legacy.emplace_back(space, id);
 			}
 		}
+		if (scope != Scope::LEGACY || candidates.managed || !candidates.handoffs.empty())
+			loss.legacySpaces.erase(space);
 		loss.pending.erase(group);
 	}
 	// 已确定属于分区的交接仍可等待退出确认，但不应阻塞同一进程上的旧式 Space。
@@ -392,17 +410,20 @@ void Baseapp::onCellRecoveryScope(Network::Channel* channel, MemoryStream& strea
 		return;
 
 	std::vector<ENTITY_ID> legacy;
+	std::map<SPACE_ID, LegacySpaceResult> spaces;
 	for (const auto& [space, id] : loss.legacy)
 	{
 		const auto* entity = findEntity(id);
 		if (entity && entity->spaceID() == space)
 			legacy.push_back(id);
+		if (auto result = loss.legacySpaces.extract(space); !result.empty())
+			spaces.insert(std::move(result));
 	}
 	loss.legacy.clear();
 	if (loss.pending.empty())
 		cellLosses_.erase(waiting);
-	if (!components.findComponentChannel(CELLAPP_TYPE, reply.lost))
-		restoreLegacyCellEntities(reply.lost, legacy, true);
+	if (!oldProcessConnected)
+		restoreLegacyCellEntities(lostSource, legacy, true, spaces);
 }
 
 void Baseapp::processConfirmedCellLosses()
@@ -526,7 +547,7 @@ void Baseapp::processCellRecoveryStaging()
 		staging.nextQuery = now + stampsPerSecond();
 		auto* bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
 		bundle->newMessage(CellappmgrInterface::reqCellRecoveryScope);
-		(*bundle) << loss.cellapp << loss.cellSession << uint16(1) << loss.space << uint8(1);
+		(*bundle) << loss.cellapp << loss.cellSession << uint16(1) << loss.cellProcess << loss.space << uint8(1);
 		manager->send(bundle);
 	}
 	constexpr size_t maxPerTick = 8;
@@ -605,9 +626,8 @@ void Baseapp::processCellRecoveryStaging()
 				peer = staging.targets.begin();
 			auto& [cid, queue] = *peer++;
 			staging.lastTarget = cid;
-			const auto revoked = revokedCellApps_.find(cid);
 			if (!queue.unavailable && queue.process && (hasConfirmedCellProcessExit(cid, queue.process) ||
-				(revoked != revokedCellApps_.end() && revoked->second == queue.process)))
+				revokedCellApps_.count({cid, queue.process})))
 				staging.confirmTargetUnavailable(queue);
 			auto* channel = components.findComponentChannel(CELLAPP_TYPE, cid);
 			const bool connected = channel && !channel->isDestroyed() && channel->condemn() == 0;
@@ -937,7 +957,7 @@ void Baseapp::processRecoveryActivations()
 
 void Baseapp::queueRecoveryPeer(COMPONENT_ID cid, const SpaceLayout::CellPeerRoute& address, uint64 process)
 {
-	if (!process || revokedCellApps_.count(cid) || hasConfirmedCellProcessExit(cid, process))
+	if (!process || revokedCellApps_.count({cid, process}) || hasConfirmedCellProcessExit(cid, process))
 		return;
 	auto* channel = Components::getSingleton().findComponentChannel(CELLAPP_TYPE, cid);
 	if (channel && !channel->isDestroyed() && channel->condemn() == 0)
@@ -1006,9 +1026,11 @@ void Baseapp::reconnectRecoveryPeer()
 		recoveryPeer_ = next->first;
 		const auto needsPeer = [this](const auto& entry) { return entry.second.target == recoveryPeer_; };
 		const auto needsStagingPeer = [this](const auto& entry) { return entry.second.hasTarget(recoveryPeer_); };
+		const auto loss = cellLosses_.lower_bound({recoveryPeer_, 0});
+		const bool hasLoss = loss != cellLosses_.end() && loss->first.first == recoveryPeer_;
 		if (hasConfirmedCellProcessExit(recoveryPeer_, next->second.process) ||
 			components.findComponentChannel(CELLAPP_TYPE, recoveryPeer_) ||
-			(!cellLosses_.count(recoveryPeer_) && !cellHandoffsByPeer_.count(recoveryPeer_) &&
+			(!hasLoss && !cellHandoffsByPeer_.count(recoveryPeer_) &&
 			 !std::any_of(cellRecoveryStaging_.begin(), cellRecoveryStaging_.end(), needsStagingPeer) &&
 			 !std::any_of(recoveryActivations_.begin(), recoveryActivations_.end(), needsPeer)))
 		{
@@ -1076,29 +1098,29 @@ void Baseapp::reconnectRecoveryPeer()
 void Baseapp::onCellRecoveryPeerProcess(Network::Channel* channel, uint64 process)
 {
 	if (!channel || !channel->isInternal() || channel->isDestroyed() || channel->condemn() != 0 ||
-		!process || !ServerConfig::getSingleton().getCellAppMgr().cellappmgr_space_partitioning_enabled || isShuttingdown())
+		!process || isShuttingdown())
 		return;
 	const auto cid = channel->componentID();
-	if (revokedCellApps_.count(cid))
-	{
-		channel->condemn("CellApp run authorization revoked");
-		return;
-	}
 	auto& components = Components::getSingleton();
 	if (channel != recoveryChannel_)
 	{
 		if (components.isExpectedComponentChannel(CELLAPP_TYPE, channel))
 		{
 			const auto known = cellProcessOn(*channel);
-			if (!known || known == process)
-				cellProcesses_[cid] = {channel->sessionEpoch(), process};
+			if ((!known || known == process) && revokedCellApps_.count({cid, process}))
+			{
+				channel->condemn("CellApp run authorization revoked");
+				return;
+			}
+			if (!known)
+				cellProcesses_[cid] = {channel->sessionEpoch(), process, {}};
 		}
 		return;
 	}
 
 	const auto saved = recoveryPeers_.find(cid);
 	if (cid != recoveryPeer_ || saved == recoveryPeers_.end() || saved->second.process != process ||
-		hasConfirmedCellProcessExit(cid, process))
+		revokedCellApps_.count({cid, process}) || hasConfirmedCellProcessExit(cid, process))
 	{
 		forgetRecoveryPeer(recoveryPeer_);
 		return;
@@ -1125,7 +1147,7 @@ void Baseapp::onCellRecoveryPeerProcess(Network::Channel* channel, uint64 proces
 
 	if (route && route->pChannel == channel)
 	{
-		cellProcesses_[cid] = {channel->sessionEpoch(), process};
+		cellProcesses_[cid] = {channel->sessionEpoch(), process, {}};
 		recoveryChannel_ = nullptr;
 		INFO_MSG(fmt::format("Baseapp::cellRecovery: reconnected CellApp {}, process={}.\n", cid, process));
 	}
@@ -1149,14 +1171,18 @@ void Baseapp::onRecoveryCellBackup(Network::Channel* channel, MemoryStream& stre
 	stream.done();
 }
 
-void Baseapp::restoreLegacyCellEntities(COMPONENT_ID cid, const std::vector<ENTITY_ID>& ids, bool excludeTransfers)
+void Baseapp::restoreLegacyCellEntities(CellRecovery::LegacyRestoreSource source,
+	const std::vector<ENTITY_ID>& ids, bool excludeTransfers, const std::map<SPACE_ID, LegacySpaceResult>& spaces)
 {
 	RestoreEntityHandler* handler = nullptr;
 	for (const auto id : ids)
 	{
 		SmartPointer<Entity> entity(findEntity(id));
-		if (!entity || !entity->cellEntityCall() || entity->cellEntityCall()->componentID() != cid ||
+		if (!entity || !entity->cellEntityCall() || entity->cellEntityCall()->componentID() != source.cid ||
 			(excludeTransfers && entity->hasPendingCellTransfer()))
+			continue;
+		const auto backupProcess = entity->recoveryCellBackupProcess(source.cid);
+		if (source.process && backupProcess && source.process != backupProcess)
 			continue;
 
 		auto* cell = entity->cellEntityCall();
@@ -1167,19 +1193,25 @@ void Baseapp::restoreLegacyCellEntities(COMPONENT_ID cid, const std::vector<ENTI
 		if (entity->isDestroyed())
 			continue;
 		if (!handler)
-			handler = &legacyRestoreHandler(cid);
+			handler = &legacyRestoreHandler(source);
 		handler->pushEntity(id);
+	}
+	if (handler)
+	{
+		for (const auto& [space, result] : spaces)
+			handler->onRestoreSpaceCellFromOtherBaseapp(result.cellapp, space,
+				result.entity, result.type, result.destroyed);
 	}
 }
 
-RestoreEntityHandler& Baseapp::legacyRestoreHandler(COMPONENT_ID cid)
+RestoreEntityHandler& Baseapp::legacyRestoreHandler(CellRecovery::LegacyRestoreSource source)
 {
 	for (const auto& handler : pRestoreEntityHandlers_)
 	{
-		if (handler->cellappID() == cid)
+		if (handler->source() == source)
 			return *handler;
 	}
-	auto* handler = new RestoreEntityHandler(cid, networkInterface());
+	auto* handler = new RestoreEntityHandler(source, networkInterface());
 	pRestoreEntityHandlers_.emplace_back(handler);
 	return *handler;
 }
@@ -1191,7 +1223,7 @@ void Baseapp::recoverLegacyTeleportSource(Entity& entity, const CellRecovery::Lo
 	const bool createdSpace = entity.isCreatedSpace();
 	if (entity.prepareLegacyTeleportRecovery(loss))
 	{
-		legacyRestoreHandler(loss.cellapp).pushEntity(id);
+		legacyRestoreHandler({loss.cellapp, loss.cellProcess}).pushEntity(id);
 		return;
 	}
 	WARNING_MSG(fmt::format("Baseapp::cellRecovery: no usable teleport source backup, entity={}, "
@@ -1200,6 +1232,6 @@ void Baseapp::recoverLegacyTeleportSource(Entity& entity, const CellRecovery::Lo
 		entity.cellEntityCall()->componentID() == loss.cellapp && !entity.hasPendingCellTransfer())
 		entity.loseCell();
 	if (createdSpace)
-		legacyRestoreHandler(loss.cellapp).failSpace(id, loss.space);
+		legacyRestoreHandler({loss.cellapp, loss.cellProcess}).failSpace(id, loss.space);
 }
 }
