@@ -1134,9 +1134,6 @@ void ikcp_flush(ikcpcb *kcp)
 		iqueue_del(&newseg->node);
 		iqueue_add_tail(&newseg->node, &kcp->snd_buf);
 		if (kcp->flush_cursor == &kcp->snd_buf) {
-			/* A completed scan leaves the cursor at the sentinel. Resume directly at
-			 * the first newly admitted segment instead of rescanning the old buffer.
-			 * 完整扫描后游标位于哨兵；新段准入时直接指向第一个新段，避免重扫旧缓冲。 */
 			kcp->flush_cursor = &newseg->node;
 		}
 		kcp->nsnd_que--;
@@ -1247,9 +1244,6 @@ void ikcp_flush(ikcpcb *kcp)
 		}
 	}
 	if (p == &kcp->snd_buf) {
-		/* Reaching the sentinel completes this pass. A later protocol tick starts
-		 * from the head so retransmission deadlines remain fully observable.
-		 * 到达哨兵表示本轮完整结束；后续协议 Tick 从头开始，确保重传到期仍被完整检查。 */
 		kcp->flush_cursor = &kcp->snd_buf;
 	}
 	if (data_sent == 0) {

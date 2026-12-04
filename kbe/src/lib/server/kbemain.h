@@ -58,10 +58,16 @@ inline bool fetchCommandArgValue(const std::string& command, const std::string& 
 	return !value.empty();
 }
 
-inline void parseLoadConfigCommandArgs(int argc, char* argv[])
+inline bool isConfigOverrideArg(const std::string& command)
+{
+	return command == "--config" || command.compare(0, 9, "--config=") == 0;
+}
+
+inline std::vector<std::string> parseLoadConfigCommandArgs(int argc, char* argv[])
 {
 	std::string property;
 	std::string location;
+	std::vector<std::string> overrides;
 	for(int index = 1; index < argc; ++index)
 	{
 		const std::string command = argv[index];
@@ -78,12 +84,16 @@ inline void parseLoadConfigCommandArgs(int argc, char* argv[])
 			property = strutil::kbe_trim(value);
 		else if(fetchCommandArgValue(command, "--location=", value))
 			location = strutil::kbe_trim(value);
+		else if(isConfigOverrideArg(command))
+			overrides.push_back(command.size() > 9 ? command.substr(9) : "");
 	}
 
 	if(!location.empty())
 		selectedKBEngineConfig() = location;
 	else if(!property.empty())
 		selectedKBEngineConfig() = "server/kbengine_" + property + ".xml";
+
+	return overrides;
 }
 
 inline void START_MSG(const char * name, uint64 appuid)
@@ -125,13 +135,9 @@ inline void START_MSG(const char * name, uint64 appuid)
 
 }
 
-inline bool loadConfig()
+inline bool loadConfig(const std::vector<std::string>& overrides = {})
 {
 	Resmgr::getSingleton().initialize();
-
-	// "../../res/server/kbengine_defaults.xml"
-	if(!g_kbeSrvConfig.loadConfig("server/kbengine_defaults.xml"))
-		return false;
 
 	std::string resolvedConfig = Resmgr::getSingleton().matchRes(selectedKBEngineConfig());
 	if(resolvedConfig.empty() || access(resolvedConfig.c_str(), 0) != 0)
@@ -141,7 +147,7 @@ inline bool loadConfig()
 		return false;
 	}
 
-	if (!g_kbeSrvConfig.loadConfig(selectedKBEngineConfig()))
+	if (!g_kbeSrvConfig.loadStartupConfig("server/kbengine_defaults.xml", selectedKBEngineConfig(), overrides))
 		return false;
 
 	// spacePartitioning必须要要求coordinateSystem开启，这里做一遍显示检查
@@ -153,6 +159,11 @@ inline bool loadConfig()
 	}
 
 	return true;
+}
+
+inline bool loadConfigFromCommandLine(int argc, char* argv[])
+{
+	return loadConfig(parseLoadConfigCommandArgs(argc, argv));
 }
 
 inline void setEvns()
@@ -404,6 +415,8 @@ inline void parseMainCommandArgs(int argc, char* argv[])
 	for(int argIdx=1; argIdx<argc; ++argIdx)
 	{
 		std::string cmd = argv[argIdx];
+		if(isConfigOverrideArg(cmd))
+			continue;
 		
 		std::string findcmd = "--cid=";
 		std::string::size_type fi1 = cmd.find(findcmd);
@@ -535,8 +548,7 @@ int main(int argc, char* argv[]) \
 	KBEngine::exception::installCrashHandler("bootstrap", g_componentID); \
 	int retcode = -1; \
 	THREAD_TRY_EXECUTION; \
-	parseLoadConfigCommandArgs(argc, argv); \
-	if(!loadConfig()) return -1; \
+	if(!loadConfigFromCommandLine(argc, argv)) return -1; \
 	g_componentID = genUUID64(); \
 	parseMainCommandArgs(argc, argv); \
 	KBEngine::exception::installCrashHandler("bootstrap", g_componentID); \
@@ -550,8 +562,7 @@ int kbeMain
 kbeMain(int argc, char* argv[]);																						\
 int main(int argc, char* argv[])																						\
 {																														\
-	parseLoadConfigCommandArgs(argc, argv);																			\
-	if(!loadConfig()) return -1;																					\
+	if(!loadConfigFromCommandLine(argc, argv)) return -1;																\
 	g_componentID = genUUID64();																						\
 	parseMainCommandArgs(argc, argv);																					\
 	return kbeMain(argc, argv);																							\

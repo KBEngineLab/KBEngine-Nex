@@ -22,8 +22,7 @@ bool UdpSendBackpressure::recordBlocked(uint64 now, uint64 timeoutStamps)
 	++rejectionCount_;
 	if (blockedSince_ == 0)
 	{
-		// timestamp() 理论上可以返回零；用一避免零值哨兵让首个周期被重复初始化。
-		// timestamp() may theoretically return zero; use one so the zero sentinel cannot restart the first period.
+		// timestamp() 理论上可以返回零；用一避免零值让首个周期被重复初始化。
 		blockedSince_ = now == 0 ? 1 : now;
 		return false;
 	}

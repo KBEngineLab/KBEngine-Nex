@@ -233,7 +233,6 @@ std::string TelnetHandler::getHistoryCommand(bool isNextCommand)
 		return "";
 
 	// 历史索引与容器长度使用同一无符号宽度，向前浏览时显式环回以避免负数哨兵值。
-	// Keep history indices at the container's native width and wrap explicitly when browsing backward instead of using a negative sentinel.
 	if(isNextCommand)
 		historyCommandIndex_ = (historyCommandIndex_ + 1) % historyCommand_.size();
 	else

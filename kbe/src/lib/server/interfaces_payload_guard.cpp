@@ -58,8 +58,6 @@ bool validateChargeCallbackStream(const MemoryStream& stream)
 		return false;
 	}
 
-	// An unknown provider order uses the historical all-zero route sentinel.
-	// 未知平台订单保留历史上的全零路由哨兵，其他组合必须绑定完整回调路由。
 	const bool isLostOrder = componentID == 0 && dbid == 0 && callbackID == 0;
 	const bool isBoundOrder = componentID != 0 && dbid != 0 && callbackID != 0;
 	return isLostOrder || isBoundOrder;

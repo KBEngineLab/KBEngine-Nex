@@ -28,6 +28,9 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 
 #include <cerrno>
 #include <cmath>
+#include <cstdlib>
+#include <limits>
+#include <set>
 
 #ifndef CODE_INLINE
 #include "serverconfig.inl"
@@ -41,6 +44,284 @@ static bool g_dbmgr_addDefaultAddress = true;
 // 与 kbengine_defaults.xml 中的公开调试值一致，用于检查启动后的实际配置。
 static constexpr char EXAMPLE_MANAGEMENT_ADMIN_TOKEN[] =
 	"8be0f32909da7702f7cf2424af6e9422b4881f70bd5991f973424fed24004e5e";
+
+namespace {
+
+bool startupConfigError(const std::string& path, const char* reason)
+{
+	printf("[ERROR] --config: %s (%s)\n", path.c_str(), reason);
+	return false;
+}
+
+bool parseConfigInteger(const std::string& text, long& value)
+{
+	char* end = nullptr;
+	errno = 0;
+	value = std::strtol(text.c_str(), &end, 10);
+	return end != text.c_str() && *end == '\0' && errno != ERANGE &&
+		value >= (std::numeric_limits<int>::min)() && value <= (std::numeric_limits<int>::max)();
+}
+
+bool findConfigElement(TiXmlElement* root, const std::vector<std::string>& keys, TiXmlElement*& element)
+{
+	element = root;
+	for (const auto& key : keys)
+	{
+		if (!element)
+			break;
+		element = element->FirstChildElement(key.c_str());
+		if (element && element->NextSiblingElement(key.c_str()))
+			return false;
+	}
+	return true;
+}
+
+bool isConfigTextList(const std::string& path)
+{
+	return path == "machine.addresses" || path == "trace_packet.disables";
+}
+
+bool isReservedConfigPath(const std::vector<std::string>& keys)
+{
+	if (keys.front() == "customCfg")
+		return true;
+	if (keys.size() > 2 && isConfigTextList(keys[0] + "." + keys[1]))
+		return true;
+	if (keys.size() >= 2 && keys.front() == "dbmgr" && keys[1] == "databaseInterfaces")
+		return true;
+	if (keys.size() >= 3 && keys.front() == "dbmgr" && keys[1] == "InterfacesServiceAddr" && keys[2] == "item")
+		return true;
+	return false;
+}
+
+const char* configPortRangePrefix(const std::vector<std::string>& keys)
+{
+	if (keys.size() != 2)
+		return nullptr;
+
+	const auto& section = keys.front();
+	const auto& key = keys.back();
+	if ((section == "baseapp" || section == "loginapp" || section == "machine") &&
+		(key == "externalTcpPort" || key == "externalTcpPorts_min" || key == "externalTcpPorts_max"))
+		return "externalTcpPorts";
+	if ((section == "baseapp" || section == "loginapp") &&
+		(key == "externalUdpPort" || key == "externalUdpPorts_min" || key == "externalUdpPorts_max"))
+		return "externalUdpPorts";
+	if ((section == "interfaces" || section == "bots") &&
+		(key == "port" || key == "port_min" || key == "port_max"))
+		return "port";
+	return nullptr;
+}
+
+} // namespace
+
+class ServerConfig::StartupConfigXML : public XML
+{
+public:
+	explicit StartupConfigXML(const char* filename) : XML(filename) {}
+
+	bool applyOverrides(StartupConfigXML& defaults, const std::vector<std::string>& overrides)
+	{
+		std::set<std::string> portRanges;
+		std::map<std::string, std::string> fixedPorts;
+		for (const auto& arg : overrides)
+		{
+			const auto equals = arg.find('=');
+			if (equals == std::string::npos || equals == 0)
+				return startupConfigError("<path>", "expected --config=<path>=<value>");
+
+			const auto path = arg.substr(0, equals);
+			const auto value = arg.substr(equals + 1);
+			std::vector<std::string> keys;
+			for (size_t start = 0;;)
+			{
+				const auto dot = path.find('.', start);
+				const auto key = path.substr(start, dot == std::string::npos ? dot : dot - start);
+				if (key.empty())
+					return startupConfigError(path, "empty path segment");
+				keys.push_back(key);
+				if (dot == std::string::npos)
+					break;
+				start = dot + 1;
+			}
+			if (isReservedConfigPath(keys))
+				return startupConfigError(path, "configure this path in XML");
+
+			if (const auto* prefix = configPortRangePrefix(keys))
+			{
+				const std::string range = keys.front() + "." + prefix;
+				portRanges.insert(range);
+				const auto minimum = std::string(prefix) + "_min";
+				const auto maximum = std::string(prefix) + "_max";
+				if (keys.back() != minimum && keys.back() != maximum)
+				{
+					fixedPorts[range + "_min"] = path;
+					fixedPorts[range + "_max"] = path;
+					if (!setOverride(defaults, { keys.front(), minimum }, range + "_min", value) ||
+						!setOverride(defaults, { keys.front(), maximum }, range + "_max", value))
+						return false;
+					continue;
+				}
+				fixedPorts.erase(path);
+			}
+
+			if (!setOverride(defaults, keys, path, value))
+				return false;
+		}
+
+		for (const auto& range : portRanges)
+		{
+			const auto dot = range.find('.');
+			const std::string section = range.substr(0, dot);
+			const std::string prefix = range.substr(dot + 1);
+			const bool udp = prefix == "externalUdpPorts";
+			long ports[2];
+			const char* suffixes[] = { "_min", "_max" };
+			for (size_t i = 0; i < 2; ++i)
+			{
+				const std::vector<std::string> keys = { section, prefix + suffixes[i] };
+				const std::string path = range + suffixes[i];
+				TiXmlElement* element = nullptr;
+				if (!findConfigElement(getRootElement(), keys, element))
+					return startupConfigError(path, "ambiguous XML path");
+				if (!element && (!findConfigElement(defaults.getRootElement(), keys, element) || !element))
+					return startupConfigError(path, "missing XML port bound");
+
+				const auto value = strutil::kbe_trim(element->GetText() ? element->GetText() : "");
+				const auto fixed = fixedPorts.find(path);
+				const long minimum = fixed != fixedPorts.end() ? 1 : (udp ? -1 : 0);
+				if (!parseConfigInteger(value, ports[i]) || ports[i] < minimum || ports[i] > 65535)
+					return startupConfigError(fixed != fixedPorts.end() ? fixed->second : path, "invalid port");
+
+				// 上限为 0 时跟随下限，所以把两个值放在一起读。
+				if (overriddenPaths_.count(path) == 0 && !setOverride(defaults, keys, path, value))
+					return false;
+			}
+			if (ports[1] > 0 && ports[0] > ports[1])
+				return startupConfigError(range, "minimum port exceeds maximum port");
+		}
+		return true;
+	}
+
+	bool replaces(const char* path) const { return overriddenPaths_.count(path) != 0; }
+	bool isValid() const { return valid_; }
+
+	int getValInt(const TiXmlNode* node)
+	{
+		const auto it = values_.find(node);
+		if (it == values_.end())
+			return XML::getValInt(node);
+		long value;
+		if (!parseConfigInteger(XML::getValStr(node), value))
+		{
+			valid_ = startupConfigError(it->second, "expected an integer");
+			return 0;
+		}
+		return static_cast<int>(value);
+	}
+
+	double getValFloat(const TiXmlNode* node)
+	{
+		const auto it = values_.find(node);
+		if (it == values_.end())
+			return XML::getValFloat(node);
+		const auto text = XML::getValStr(node);
+		char* end = nullptr;
+		errno = 0;
+		const double value = std::strtod(text.c_str(), &end);
+		if (end == text.c_str() || *end != '\0' || errno == ERANGE || !std::isfinite(value))
+		{
+			valid_ = startupConfigError(it->second, "expected a finite number");
+			return 0.0;
+		}
+		return value;
+	}
+
+private:
+	bool setOverride(StartupConfigXML& defaults, const std::vector<std::string>& keys,
+		const std::string& path, const std::string& value)
+	{
+		TiXmlElement* project = nullptr;
+		TiXmlElement* fallback = nullptr;
+		if (!findConfigElement(getRootElement(), keys, project) ||
+			!findConfigElement(defaults.getRootElement(), keys, fallback))
+			return startupConfigError(path, "ambiguous XML path");
+		if (!project && !fallback)
+			return startupConfigError(path, "unknown XML path");
+
+		const bool list = isConfigTextList(path);
+		const auto* schema = fallback ? fallback : project;
+		if (!list && (schema->FirstAttribute() || schema->FirstChildElement() ||
+			(project && (project->FirstAttribute() || project->FirstChildElement()))))
+			return startupConfigError(path, "expected a scalar XML element");
+		if (!list)
+		{
+			// 部分布尔字段经过字符串读取，使用默认 XML 的布尔文面识别这些字段。
+			const auto reference = strutil::kbe_trim(schema->GetText() ? schema->GetText() : "");
+			if (reference == "true" || reference == "false")
+				booleanPaths_.insert(path);
+		}
+
+		if (!project)
+		{
+			// 项目 XML 可以只声明与默认值不同的字段，补齐覆盖路径上的节点即可。
+			project = getRootElement();
+			for (const auto& key : keys)
+			{
+				auto* child = project->FirstChildElement(key.c_str());
+				if (!child)
+					child = project->LinkEndChild(new TiXmlElement(key.c_str()))->ToElement();
+				project = child;
+			}
+		}
+
+		for (auto* child = project->FirstChild(); child; child = child->NextSibling())
+			values_.erase(child);
+		project->Clear();
+		overriddenPaths_.insert(path);
+		if (list)
+		{
+			std::vector<std::string> entries;
+			strutil::kbe_splits(value, ",", entries, false);
+			for (const auto& entry : entries)
+			{
+				const auto trimmed = strutil::kbe_trim(entry);
+				if (!trimmed.empty())
+				{
+					auto* item = project->LinkEndChild(new TiXmlElement("item"));
+					item->LinkEndChild(new TiXmlText(trimmed.c_str()));
+				}
+			}
+		}
+		else
+		{
+			const auto* text = project->LinkEndChild(new TiXmlText(value.c_str()));
+			values_[text] = path;
+		}
+		return true;
+	}
+
+public:
+	bool validateBooleans() const
+	{
+		for (const auto& entry : values_)
+		{
+			if (booleanPaths_.count(entry.second))
+			{
+				const auto value = strutil::kbe_trim(entry.first->Value());
+				if (value != "true" && value != "false")
+					return startupConfigError(entry.second, "expected true or false");
+			}
+		}
+		return true;
+	}
+
+private:
+	std::set<std::string> overriddenPaths_;
+	std::set<std::string> booleanPaths_;
+	std::map<const TiXmlNode*, std::string> values_;
+	bool valid_ = true;
+};
 
 static void loadRawDatabaseCommandBlacklist(XML* xml, TiXmlNode* rootNode, const char* dbType,
 	std::map<std::string, std::vector<std::string> >& blacklist)
@@ -114,8 +395,29 @@ bool ServerConfig::matchesManagementAdminToken(const std::string& token) const
 //-------------------------------------------------------------------------------------
 bool ServerConfig::loadConfig(std::string fileName)
 {
+	StartupConfigXML xml(Resmgr::getSingleton().matchRes(fileName).c_str());
+	return readConfig(fileName, xml);
+}
+
+bool ServerConfig::loadStartupConfig(const std::string& defaults, const std::string& project,
+	const std::vector<std::string>& overrides)
+{
+	if (overrides.empty())
+		return loadConfig(defaults) && loadConfig(project);
+
+	StartupConfigXML defaultXml(Resmgr::getSingleton().matchRes(defaults).c_str());
+	StartupConfigXML projectXml(Resmgr::getSingleton().matchRes(project).c_str());
+	if (!defaultXml.isGood() || !defaultXml.getRootElement() || !projectXml.isGood() || !projectXml.getRootElement())
+		return startupConfigError("<path>", "could not load default or project XML");
+	if (!projectXml.applyOverrides(defaultXml, overrides) || !projectXml.validateBooleans())
+		return false;
+	return readConfig(defaults, defaultXml) && readConfig(project, projectXml);
+}
+
+bool ServerConfig::readConfig(const std::string& fileName, StartupConfigXML& source)
+{
 	TiXmlNode* node = NULL, *rootNode = NULL;
-	SmartPointer<XML> xml(new XML(Resmgr::getSingleton().matchRes(fileName).c_str()));
+	StartupConfigXML* xml = &source;
 
 	if(!xml->isGood())
 	{
@@ -192,6 +494,11 @@ bool ServerConfig::loadConfig(std::string fileName)
 		if(childnode)
 			Network::g_trace_packet_use_logfile = (xml->getValStr(childnode) == "true");
 
+		if (xml->replaces("trace_packet.disables"))
+		{
+			Network::g_trace_packet_disables.clear();
+			Network::g_trace_encrypted_packet = true;
+		}
 		childnode = xml->enterNode(rootNode, "disables");
 		if(childnode)
 		{
@@ -714,25 +1021,6 @@ bool ServerConfig::loadConfig(std::string fileName)
 	rootNode = xml->getRootNode("cellapp");
 	if(rootNode != NULL)
 	{
-		// 黑名单位于 dbmgr 根节点而不是单个接口中，使同类型数据库接口共享一致的安全边界。
-		// The blacklist lives at the dbmgr root so every interface of the same backend shares one security boundary.
-		node = xml->enterNode(rootNode, "rawDatabaseCommandBlacklist");
-		_dbmgrInfo.enableRawDatabaseCommandBlacklist = false;
-		_dbmgrInfo.rawDatabaseCommandBlacklist.clear();
-		if (node != NULL)
-		{
-			TiXmlNode* childnode = xml->enterNode(node, "enable");
-			_dbmgrInfo.enableRawDatabaseCommandBlacklist =
-				childnode != NULL && xml->getValStr(childnode) == "true";
-
-			if (_dbmgrInfo.enableRawDatabaseCommandBlacklist)
-			{
-				loadRawDatabaseCommandBlacklist(xml.get(), node, "mysql", _dbmgrInfo.rawDatabaseCommandBlacklist);
-				loadRawDatabaseCommandBlacklist(xml.get(), node, "mongodb", _dbmgrInfo.rawDatabaseCommandBlacklist);
-				loadRawDatabaseCommandBlacklist(xml.get(), node, "postgresql", _dbmgrInfo.rawDatabaseCommandBlacklist);
-			}
-		}
-
 		node = xml->enterNode(rootNode, "internalInterface");	
 		if(node != NULL)
 			strncpy((char*)&_cellAppInfo.internalInterface, xml->getValStr(node).c_str(), MAX_NAME - 1);
@@ -1139,6 +1427,19 @@ bool ServerConfig::loadConfig(std::string fileName)
 	rootNode = xml->getRootNode("dbmgr");
 	if(rootNode != NULL)
 	{
+		node = xml->enterNode(rootNode, "rawDatabaseCommandBlacklist");
+		if (node != NULL)
+		{
+			TiXmlNode* childnode = xml->enterNode(node, "enable");
+			if (childnode != NULL)
+				_dbmgrInfo.enableRawDatabaseCommandBlacklist = xml->getValStr(childnode) == "true";
+
+			// 即使默认配置未启用过滤，也要保留规则，供项目配置只覆盖开关时使用。
+			loadRawDatabaseCommandBlacklist(xml, node, "mysql", _dbmgrInfo.rawDatabaseCommandBlacklist);
+			loadRawDatabaseCommandBlacklist(xml, node, "mongodb", _dbmgrInfo.rawDatabaseCommandBlacklist);
+			loadRawDatabaseCommandBlacklist(xml, node, "postgresql", _dbmgrInfo.rawDatabaseCommandBlacklist);
+		}
+
 		node = xml->enterNode(rootNode, "entryScriptFile");
 		if (node != NULL)
 			strncpy((char*)&_dbmgrInfo.entryScriptFile, xml->getValStr(node).c_str(), MAX_NAME - 1);
@@ -1794,6 +2095,8 @@ bool ServerConfig::loadConfig(std::string fileName)
 			_kbMachineInfo.tcp_SOMAXCONN = xml->getValInt(node);
 		}
 		
+		if (xml->replaces("machine.addresses"))
+			_kbMachineInfo.machine_addresses.clear();
 		node = xml->enterNode(rootNode, "addresses");
 		if(node)
 		{
@@ -2181,7 +2484,7 @@ bool ServerConfig::loadConfig(std::string fileName)
 		}
 	}
 
-	return true;
+	return xml->isValid();
 }
 
 //-------------------------------------------------------------------------------------	

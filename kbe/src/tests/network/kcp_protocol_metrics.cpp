@@ -313,11 +313,7 @@ bool testBoundedFlushResumesWithoutHeadRescan()
 		ok = require(ikcp_send(kcp, payload, static_cast<int>(sizeof(payload))) == 0,
 			"cursor payload enqueue failed") && ok;
 
-	/* Three bounded passes emit all six initial segments and finish at the list
-	 * sentinel. Their retransmission deadlines are then moved out of the way so
-	 * the next pass has exactly one useful tail segment.
-	 * 三次有界 flush 发完六段并到达链表哨兵；随后推迟旧段的重传时间，
-	 * 使下一轮只有一个尾部新段需要发送。 */
+
 	ikcp_update(kcp, 0);
 	ikcp_update(kcp, 1);
 	ikcp_update(kcp, 2);

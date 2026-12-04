@@ -372,6 +372,8 @@ public:
 	~ServerConfig();
 	
 	bool loadConfig(std::string fileName);
+	bool loadStartupConfig(const std::string& defaults, const std::string& project,
+		const std::vector<std::string>& overrides);
 	void warnAboutManagementAdminToken() const;
 	bool matchesManagementAdminToken(const std::string& token) const;
 	const std::string& cellRecoveryKey() const { return cellRecoveryKey_; }
@@ -429,6 +431,8 @@ public:
 	INLINE const std::map<std::string, CustomCfgItem>& customCfg(void) const { return customCfg_; }
 
 private:
+	class StartupConfigXML;
+	bool readConfig(const std::string& fileName, StartupConfigXML& xml);
 	void _updateEmailInfos();
 
 private:

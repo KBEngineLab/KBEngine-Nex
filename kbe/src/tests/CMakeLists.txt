@@ -162,3 +162,16 @@ endif()
 add_subdirectory(network)
 add_subdirectory(common)
 add_subdirectory(security)
+
+add_executable(kbe_test_startup_config startup_config.cpp)
+kbe_configure_target(kbe_test_startup_config)
+target_link_libraries(kbe_test_startup_config PRIVATE server)
+add_test(NAME server.startup_config COMMAND kbe_test_startup_config)
+set_tests_properties(server.startup_config PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/../res"
+    LABELS "server;cxx;unit"
+)
+if(WIN32)
+    set_property(TEST server.startup_config APPEND PROPERTY
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${KBE_RUNTIME_BIN_DIR}")
+endif()
