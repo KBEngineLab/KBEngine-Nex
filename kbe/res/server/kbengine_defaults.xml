@@ -1100,8 +1100,9 @@
 
 			填写后，CellAppMgr 可以通过 Machine 检查进程状态。
 
-
+			HMAC-SHA256类型密钥，长度 32 字节，16 进制表示为 64 个字符。
 			可运行 openssl rand -hex 32 生成密钥
+			类似：0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 			密钥只用于检查进程，是否允许 Machine 结束仍在运行的 CellApp，由 cellRecoveryTerminate 单独控制。
 		-->
 		<cellRecoveryKey></cellRecoveryKey>
