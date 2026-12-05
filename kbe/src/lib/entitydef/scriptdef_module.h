@@ -32,6 +32,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #endif
 
 #include "method.h"
+#include "aoi_filter.h"
 #include "property.h"
 #include "detaillevel.h"
 #include "volatileinfo.h"
@@ -64,6 +65,9 @@ public:
 
 	void finalise(void);
 	void onLoaded(void);
+
+	const AOIFilter& aoiFilter() const { return aoiFilter_; }
+	void aoiFilter(AOIFilter value) { aoiFilter_ = std::move(value); }
 
 	void addSmartUTypeToStream(MemoryStream* pStream);
 	void addSmartUTypeToBundle(Network::Bundle* pBundle);
@@ -243,6 +247,7 @@ protected:
 	COMPONENTDESCRIPTION_MAP			componentDescr_;
 	COMPONENTDESCRIPTIONS				componentDescrVec_;
 	bool								isComponentModule_;
+	AOIFilter							aoiFilter_;
 
 	bool								usePropertyDescrAlias_;
 	bool								useMethodDescrAlias_;

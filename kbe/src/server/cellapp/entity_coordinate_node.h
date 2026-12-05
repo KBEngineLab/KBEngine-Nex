@@ -27,6 +27,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 namespace KBEngine{
 
 class Entity;
+class AOIFilter;
 
 class EntityCoordinateNode : public CoordinateNode
 {
@@ -53,7 +54,7 @@ public:
 	bool delWatcherNode(CoordinateNode* pNode);
 
 	static void entitiesInRange(std::vector<Entity*>& foundEntities, CoordinateNode* rootNode, 
-		const Position3D& orginPos, float radius, int entityUType = -1);
+		const Position3D& orginPos, float radius, int entityUType = -1, const AOIFilter* filter = nullptr);
 
 	virtual void onRemove();
 

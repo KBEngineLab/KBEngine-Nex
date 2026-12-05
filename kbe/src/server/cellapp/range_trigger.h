@@ -24,6 +24,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "coordinate_node.h"
 #include "helper/debug_helper.h"
 #include "common/common.h"	
+#include <functional>
 
 namespace KBEngine{
 
@@ -38,6 +39,7 @@ public:
 	bool uninstall();
 	bool reinstall(CoordinateNode* pCoordinateNode);
 	INLINE bool isInstalled() const;
+	void forEachEntityNode(const std::function<void(CoordinateNode*)>& accept) const;
 
 	INLINE void range(float xz, float y);
 	INLINE float range_xz() const;

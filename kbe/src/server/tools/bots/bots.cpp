@@ -215,6 +215,7 @@ bool Bots::initialize()
 //-------------------------------------------------------------------------------------
 bool Bots::initializeWatcher()
 {
+	WATCH_OBJECT("bots/network/tcpClientBytesReceived", this, &Bots::tcpClientBytesReceived);
 	WATCH_OBJECT("bots/devMode", g_botsDevMode);
 	WATCH_OBJECT("bots/publishComponent", g_botsPublishComponent);
 	WATCH_OBJECT("bots/reuseAccounts", g_botsReuseAccounts);
@@ -814,6 +815,20 @@ uint32 Bots::numTcpClients() const
 	for (CLIENTS::const_iterator iter = clients_.begin(); iter != clients_.end(); ++iter)
 		count += iter->second->isTcpTransport() ? 1 : 0;
 	return count;
+}
+
+//-------------------------------------------------------------------------------------
+uint64 Bots::tcpClientBytesReceived() const
+{
+	// 只统计当前游戏连接，避免组件管理流量进入客户端 TCP 采样。
+	uint64 bytes = 0;
+	for (const auto& entry : clients_)
+	{
+		const ClientObject* client = entry.second;
+		if (client->isTcpTransport())
+			bytes += client->pServerChannel()->numBytesReceived();
+	}
+	return bytes;
 }
 
 //-------------------------------------------------------------------------------------

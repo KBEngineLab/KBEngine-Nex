@@ -46,6 +46,27 @@ RangeTrigger::~RangeTrigger()
 	uninstall();
 }
 
+void RangeTrigger::forEachEntityNode(const std::function<void(CoordinateNode*)>& accept) const
+{
+	if (!isInstalled())
+		return;
+
+	// 规则变化不移动坐标节点；沿已安装的边界找出原地受影响的候选。
+	const float x = origin_->xx();
+	const auto acceptIfInside = [&](CoordinateNode* node)
+	{
+		if (node->hasFlags(COORDINATE_NODE_FLAG_ENTITY) &&
+			!node->hasFlags(COORDINATE_NODE_FLAG_HIDE_OR_REMOVED | COORDINATE_NODE_FLAG_REMOVING) &&
+			positiveBoundary_->isInZRange(node) &&
+			(!CoordinateSystem::hasY || positiveBoundary_->isInYRange(node)))
+			accept(node);
+	};
+	for (auto* node = origin_->pPrevX(); node && node->xx() >= x - range_xz_; node = node->pPrevX())
+		acceptIfInside(node);
+	for (auto* node = origin_->pNextX(); node && node->xx() <= x + range_xz_; node = node->pNextX())
+		acceptIfInside(node);
+}
+
 //-------------------------------------------------------------------------------------
 bool RangeTrigger::reinstall(CoordinateNode* pCoordinateNode)
 {

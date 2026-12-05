@@ -834,6 +834,7 @@ bool EntityDef::initialize(std::vector<PyTypeObject*>& scriptBaseTypes,
 
 	// 插件和宿主实体共用同一套 utype、定义解析和 MD5 累积流程；插件先加载以固定协议顺序。
 	// Plugins and host entities share one utype, definition parser, and MD5 accumulation flow; plugins load first for a stable protocol order.
+	std::map<ScriptDefModule*, std::vector<std::string>> pendingAOIFilters;
 	auto loadEntityDefinition = [&](const std::string& moduleName, const std::string& entityDefPath,
 		const std::string& entityDefDirectory) -> bool
 	{
@@ -859,6 +860,42 @@ bool EntityDef::initialize(std::vector<PyTypeObject*>& scriptBaseTypes,
 		TiXmlNode* defNode = defxml->getRootNode();
 		if(defNode == NULL)
 			return true;
+
+		const auto* aoi = defxml->getRootElement()->FirstChildElement("AOI");
+		if (aoi)
+		{
+			const auto invalid = [&]()
+			{
+				ERROR_MSG(fmt::format("EntityDef::initialize: invalid AOI policy in [{}].\n", entityDefPath));
+				return false;
+			};
+			if (aoi->NextSiblingElement("AOI"))
+				return invalid();
+			const char* mode = aoi->Attribute("mode");
+			for (const auto* attribute = aoi->FirstAttribute(); attribute; attribute = attribute->Next())
+				if (std::string_view(attribute->Name()) != "mode")
+					return invalid();
+
+			std::vector<std::string> names;
+			for (const auto* child = aoi->FirstChild(); child; child = child->NextSibling())
+			{
+				if (child->ToComment())
+					continue;
+				const auto* item = child->ToElement();
+				if (mode || !item || std::string_view(item->Value()) != "Item" || item->FirstAttribute())
+					return invalid();
+				const auto* text = item->FirstChild();
+				if (!text || !text->ToText() || text->NextSibling() || !*text->Value())
+					return invalid();
+				names.emplace_back(text->Value());
+			}
+			if (mode && std::string_view(mode) == "none")
+				pScriptModule->aoiFilter(AOIFilter(AOIFilter::Types{}));
+			else if (!mode && !names.empty())
+				pendingAOIFilters.emplace(pScriptModule, std::move(names));
+			else if (!mode || std::string_view(mode) != "all")
+				return invalid();
+		}
 
 		if(!loadDefInfo(entityDefDirectory, moduleName, defxml.get(), defNode, pScriptModule))
 		{
@@ -917,18 +954,40 @@ bool EntityDef::initialize(std::vector<PyTypeObject*>& scriptBaseTypes,
 
 	// 获得entities.xml根节点, 如果没有定义一个entity那么直接返回true
 	TiXmlNode* node = xml->getRootNode();
-	if(node == NULL)
-		return true;
-
+	const bool hasHostEntities = node != nullptr;
 	// 开始遍历所有的entity节点
-	XML_FOR_BEGIN(node)
+	if (node)
 	{
-		std::string moduleName = xml.get()->getKey(node);
-		std::string deffile = defFilePath + moduleName + ".def";
-		if (!loadEntityDefinition(moduleName, deffile, defFilePath))
-			return false;
+		XML_FOR_BEGIN(node)
+		{
+			std::string moduleName = xml.get()->getKey(node);
+			std::string deffile = defFilePath + moduleName + ".def";
+			if (!loadEntityDefinition(moduleName, deffile, defFilePath))
+				return false;
+		}
+		XML_FOR_END(node);
 	}
-	XML_FOR_END(node);
+
+	// 目标实体可能在观察者之后注册，等插件和宿主实体全部加载后再解析类型 ID。
+	for (const auto& entry : pendingAOIFilters)
+	{
+		AOIFilter::Types types;
+		for (const auto& name : entry.second)
+		{
+			auto* target = findScriptModule(name.c_str());
+			if (!target || target->isComponentModule())
+			{
+				ERROR_MSG(fmt::format("EntityDef::initialize: invalid AOI target [{}] for [{}].\n",
+					name, entry.first->getName()));
+				return false;
+			}
+			types.push_back(target->getUType());
+		}
+		entry.first->aoiFilter(AOIFilter(std::move(types)));
+	}
+
+	if (!hasHostEntities)
+		return true;
 
 	EntityDef::buildClientDigest();
 	EntityDef::md5().final();

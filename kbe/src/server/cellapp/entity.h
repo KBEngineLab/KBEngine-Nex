@@ -38,6 +38,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "entitydef/entity_component.h"
 #include "server/script_timers.h"	
 #include "server/cell_backup.h"
+#include <optional>
 	
 namespace KBEngine{
 
@@ -46,6 +47,7 @@ class Entity;
 class EntityCall;
 class Cellapp;
 class Witness;
+class ServerAOI;
 class AllClients;
 class CoordinateSystem;
 class EntityCoordinateNode;
@@ -328,6 +330,17 @@ public:
 	DECLARE_PY_MOTHOD_ARG2(pySetViewRadius, float, float);
 	DECLARE_PY_MOTHOD_ARG0(pyGetViewRadius);
 	DECLARE_PY_MOTHOD_ARG0(pyGetViewHystArea);
+	static PyObject* __py_pySetAOIFilter(PyObject* self, PyObject* args);
+	static PyObject* __py_pyGetAOIFilter(PyObject* self, PyObject* args);
+	const AOIFilter& aoiFilter() const
+	{
+		return aoiFilterOverride_ ? *aoiFilterOverride_ : pScriptModule()->aoiFilter();
+	}
+	bool allowsAOI(const Entity& target) const
+	{
+		const auto& filter = aoiFilter();
+		return filter.all() || filter.allows(target.pScriptModule()->getUType());
+	}
 
 	/**
 		返回观察该实体的所有观察者
@@ -549,6 +562,7 @@ public:
 		一个entity进入了View区域
 	*/
 	void onEnteredView(Entity* entity);
+	void onLeftServerView(Entity* entity);
 
 	/** 
 		停止任何移动行为
@@ -846,6 +860,9 @@ protected:
 
 	// 观察者对象
 	Witness*												pWitness_;
+	std::unique_ptr<AOIFilter> aoiFilterOverride_;
+	std::unique_ptr<ServerAOI> serverAOI_;
+	void installServerAOI();
 
 	AllClients*												allClients_;
 	AllClients*												otherClients_;

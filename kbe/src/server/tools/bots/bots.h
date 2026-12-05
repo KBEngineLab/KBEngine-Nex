@@ -140,6 +140,7 @@ public:
 	CLIENTS& clients(){ return clients_; }
 	uint32 numKcpClients() const;
 	uint32 numTcpClients() const;
+	uint64 tcpClientBytesReceived() const;
 	uint32 numKcpHandshakes() const;
 	uint32 numClientsInState(int state) const;
 	uint32 numClientsInit() const;

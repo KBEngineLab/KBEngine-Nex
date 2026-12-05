@@ -144,6 +144,7 @@ public:
 	void onLeaveSpace(Space* pSpace);
 
 	void onEnterView(ViewTrigger* pViewTrigger, Entity* pEntity);
+	void reconcileAOIFilter();
 	void onLeaveView(ViewTrigger* pViewTrigger, Entity* pEntity);
 	void _onLeaveView(EntityRef* pEntityRef);
 

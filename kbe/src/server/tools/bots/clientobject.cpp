@@ -34,6 +34,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 #include "baseapp/baseapp_interface.h"
@@ -111,6 +112,7 @@ bool ClientObject::parseKcpHelloAck(const char* data, size_t length, uint32& cha
 
 SCRIPT_METHOD_DECLARE_BEGIN(ClientObject)
 SCRIPT_METHOD_DECLARE("stageMeasuredPosition", pyStageMeasuredPosition, METH_VARARGS, 0)
+SCRIPT_METHOD_DECLARE("reloginForTest", pyReloginForTest, METH_VARARGS, 0)
 SCRIPT_METHOD_DECLARE("sendMeasuredPosition", pySendMeasuredPosition, METH_VARARGS, 0)
 SCRIPT_METHOD_DECLARE("watchMeasuredPosition", pyWatchMeasuredPosition, METH_VARARGS, 0)
 SCRIPT_METHOD_DECLARE("readMeasuredPositions", pyReadMeasuredPositions, METH_VARARGS, 0)
@@ -160,6 +162,7 @@ void ClientObject::finalise(void)
 //-------------------------------------------------------------------------------------		
 void ClientObject::reset(void)
 {
+	reloginAfterHello_ = false;
 	measuredMovementOnly_ = false;
 	if (!positionSamples_.expected.empty())
 	{
@@ -178,6 +181,36 @@ void ClientObject::reset(void)
 	state_ = C_STATE_INIT;
 	connectedBaseapp_ = false;
 	kcpTransportSetupAttempts_ = 0;
+}
+
+PyObject* ClientObject::pyReloginForTest()
+{
+	if (!std::getenv("KBE_TEST_MODE") || !connectedBaseapp_ || state_ != C_STATE_PLAY ||
+		entityID_ == 0 || rndUUID_ == 0 || !pTCPPacketReceiverEx_)
+	{
+		PyErr_SetString(PyExc_RuntimeError, "reloginForTest requires a connected TCP Bot in test mode");
+		return NULL;
+	}
+
+	// 清空旧视野和别名，只保留协议重连所需的地址与会话凭据。
+	const auto ip = ip_;
+	const auto port = tcp_port_;
+	const auto entity = entityID_;
+	const auto key = rndUUID_;
+	reset();
+	ip_ = ip;
+	tcp_port_ = port;
+	entityID_ = entity;
+	rndUUID_ = key;
+	if (!connectBaseappTcp())
+	{
+		reset();
+		PyErr_SetString(PyExc_ConnectionError, "could not reconnect to BaseApp");
+		return NULL;
+	}
+
+	reloginAfterHello_ = true;
+	Py_RETURN_NONE;
 }
 
 namespace
@@ -951,7 +984,16 @@ void ClientObject::onHelloCB_(Network::Channel* pChannel, const std::string& ver
 	else
 	{
 		sendBaseappActiveTick(true);
-		state_ = C_STATE_LOGIN_BASEAPP;
+		if (reloginAfterHello_)
+		{
+			reloginAfterHello_ = false;
+			state_ = C_STATE_PLAY;
+			reloginBaseapp();
+		}
+		else
+		{
+			state_ = C_STATE_LOGIN_BASEAPP;
+		}
 	}
 }
 

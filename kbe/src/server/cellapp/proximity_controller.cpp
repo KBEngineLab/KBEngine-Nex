@@ -87,13 +87,35 @@ bool ProximityController::reinstall(CoordinateNode* pCoordinateNode)
 //-------------------------------------------------------------------------------------
 void ProximityController::onEnter(Entity* pEntity, float xz, float y)
 {
-	pEntity_->onEnterTrap(pEntity, xz, y, id(), userarg());
+	if (pEntity_->allowsAOI(*pEntity))
+		pEntity_->onEnterTrap(pEntity, xz, y, id(), userarg());
 }
 
 //-------------------------------------------------------------------------------------
 void ProximityController::onLeave(Entity* pEntity, float xz, float y)
 {
-	pEntity_->onLeaveTrap(pEntity, xz, y, id(), userarg());
+	if (pEntity_->allowsAOI(*pEntity))
+		pEntity_->onLeaveTrap(pEntity, xz, y, id(), userarg());
+}
+
+void ProximityController::reconcileAOIFilter(const AOIFilter& previous)
+{
+	if (!pTrapTrigger_)
+		return;
+
+	pTrapTrigger_->forEachEntityNode([this, &previous](CoordinateNode* node)
+	{
+		auto* entity = static_cast<EntityCoordinateNode*>(node)->pEntity();
+		if (!entity || entity->isDestroyed() || !entity->isReal())
+			return;
+
+		const bool wasVisible = previous.allows(entity->pScriptModule()->getUType());
+		const bool visible = pEntity_->allowsAOI(*entity);
+		if (wasVisible && !visible)
+			pEntity_->onLeaveTrap(entity, pTrapTrigger_->range_xz(), pTrapTrigger_->range_y(), id(), userarg());
+		else if (!wasVisible && visible)
+			onEnter(entity, pTrapTrigger_->range_xz(), pTrapTrigger_->range_y());
+	});
 }
 
 //-------------------------------------------------------------------------------------

@@ -28,6 +28,7 @@ namespace KBEngine{
 
 class TrapTrigger;
 class CoordinateNode;
+class AOIFilter;
 
 /*
 	管理trap。
@@ -43,6 +44,7 @@ public:
 
 	void onEnter(Entity* pEntity, float xz, float y);
 	void onLeave(Entity* pEntity, float xz, float y);
+	void reconcileAOIFilter(const AOIFilter& previous);
 
 	void addToStream(KBEngine::MemoryStream& s);
 	void createFromStream(KBEngine::MemoryStream& s);

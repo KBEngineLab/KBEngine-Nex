@@ -487,6 +487,9 @@ void Witness::setViewRadius(float radius, float hyst)
 //-------------------------------------------------------------------------------------
 void Witness::onEnterView(ViewTrigger* pViewTrigger, Entity* pEntity)
 {
+	if (!pEntity_->allowsAOI(*pEntity))
+		return;
+
 	const auto ref = viewEntities_map_.find(pEntity->id());
 	const uint32 flags = ref != viewEntities_map_.end() ? ref->second->flags() : ENTITYREF_FLAG_UNKONWN;
 	const bool handoff = (flags & ENTITYREF_FLAG_HANDOFF_PENDING) != 0;
@@ -578,6 +581,16 @@ void Witness::onEnterView(ViewTrigger* pViewTrigger, Entity* pEntity)
 
 	Py_DECREF(pEntity);
 	Py_DECREF(pSelfEntity);
+}
+
+void Witness::reconcileAOIFilter()
+{
+	for (auto* ref : viewEntities_)
+		if (ref->pEntity() && !pEntity_->allowsAOI(*ref->pEntity()))
+			_onLeaveView(ref);
+
+	if (pViewTrigger_)
+		pViewTrigger_->forEachEntityNode([this](CoordinateNode* node) { pViewTrigger_->onEnter(node); });
 }
 
 //-------------------------------------------------------------------------------------

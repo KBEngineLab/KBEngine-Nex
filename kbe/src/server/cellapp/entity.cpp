@@ -25,6 +25,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "profile.h"
 #include "space.h"
 #include "range_trigger.h"
+#include "server_aoi.h"
 #include "all_clients.h"
 #include "client_entity.h"
 #include "controllers.h"	
@@ -71,6 +72,8 @@ ENTITY_METHOD_DECLARE_BEGIN(Cellapp, Entity)
 SCRIPT_METHOD_DECLARE("setViewRadius",				pySetViewRadius,				METH_VARARGS,				0)
 SCRIPT_METHOD_DECLARE("getViewRadius",				pyGetViewRadius,				METH_VARARGS,				0)
 SCRIPT_METHOD_DECLARE("getViewHystArea",			pyGetViewHystArea,				METH_VARARGS,				0)
+SCRIPT_METHOD_DECLARE("setAOIFilter",				pySetAOIFilter,					METH_VARARGS,				0)
+SCRIPT_METHOD_DECLARE("getAOIFilter",				pyGetAOIFilter,					METH_VARARGS,				0)
 SCRIPT_METHOD_DECLARE("isReal",						pyIsReal,						METH_VARARGS,				0)	
 SCRIPT_METHOD_DECLARE("addProximity",				pyAddProximity,					METH_VARARGS,				0)
 SCRIPT_METHOD_DECLARE("addYawRotator",				pyAddYawRotator,				METH_VARARGS,				0)
@@ -276,7 +279,10 @@ void Entity::installCoordinateNodes(CoordinateSystem* pCoordinateSystem)
 {
 	auto* node = pEntityCoordinateNode();
 	if (g_kbeSrvConfig.getCellApp().use_coordinate_system && node && !node->pCoordinateSystem())
+	{
 		pCoordinateSystem->insert(node);
+		installServerAOI();
+	}
 }
 
 //-------------------------------------------------------------------------------------
@@ -285,6 +291,7 @@ void Entity::uninstallCoordinateNodes(CoordinateSystem* pCoordinateSystem)
 	if (g_kbeSrvConfig.getCellApp().use_coordinate_system &&
 		pEntityCoordinateNode() && pEntityCoordinateNode()->pCoordinateSystem() == pCoordinateSystem)
 	{
+		serverAOI_.reset();
 		pCoordinateSystem->remove((KBEngine::CoordinateNode*)pEntityCoordinateNode());
 		pEntityCoordinateNode_ = new EntityCoordinateNode(this);
 	}
@@ -337,6 +344,7 @@ void Entity::onDestroy(bool callScript)
 		Witness::reclaimPoolObject(pWitness_);
 		pWitness_ = NULL;
 	}
+	serverAOI_.reset();
 
 	// 将entity从场景中剔除
 	Space* space = Spaces::findSpace(this->spaceID());
@@ -2047,6 +2055,8 @@ void Entity::restoreProximitys(bool recordMigrationStages)
 	const uint64 witnessTriggerStart = recordMigrationStages ? timestamp() : 0;
 	if(this->pWitness())
 		this->pWitness()->installViewTrigger();
+	else if (!serverAOI_)
+		installServerAOI();
 	if (recordMigrationStages)
 	{
 		scriptStageMetrics().record(SCRIPT_STAGE_MIGRATION_WITNESS_TRIGGER_RESTORE,
@@ -2281,6 +2291,11 @@ void Entity::onEnteredView(Entity* entity)
 
 	bufferOrExeCallback(const_cast<char*>("onEnteredView"),
 		Py_BuildValue(const_cast<char*>("(O)"), entity));
+}
+
+void Entity::onLeftServerView(Entity* entity)
+{
+	bufferOrExeCallback("onLeftView", Py_BuildValue("(O)", entity));
 }
 
 //-------------------------------------------------------------------------------------
@@ -2655,6 +2670,7 @@ void Entity::markWitnessesVolatileDataDirty()
 void Entity::setWitness(Witness* pWitness)
 {
 	KBE_ASSERT(this->baseEntityCall() != NULL && !this->hasWitness());
+	serverAOI_.reset();
 	pWitness_ = pWitness;
 	pWitness_->attach(this);
 }
@@ -3176,7 +3192,23 @@ int32 Entity::setViewRadius(float radius, float hyst)
 	pendingViewRadius_ = radius;
 	pendingViewHysteresisArea_ = hyst;
 	pendingViewRadiusSet_ = true;
+	installServerAOI();
 	return 1;
+}
+
+void Entity::installServerAOI()
+{
+	auto* node = pEntityCoordinateNode();
+	// 具备客户端表现的 NPC 也能观察；仅已有客户端调用的实体要等待 Witness 绑定。
+	if (pWitness_ || clientEntityCall() || !pendingViewRadiusSet_ || !node || !node->pCoordinateSystem() ||
+		!isReal() || isDestroyed())
+		return;
+
+	bufferCallback(true);
+	if (!serverAOI_)
+		serverAOI_ = std::make_unique<ServerAOI>(*this);
+	serverAOI_->install(node, pendingViewRadius_, pendingViewHysteresisArea_);
+	bufferCallback(false);
 }
 
 //-------------------------------------------------------------------------------------
@@ -3202,8 +3234,9 @@ PyObject* Entity::pySetViewRadius(float radius, float hyst)
 		return 0;
 	}
 
-	if (Cellapp::getSingleton().spacePartitioningEnabled() &&
-		(!std::isfinite(radius) || !std::isfinite(hyst) || radius < 0.f || hyst < 0.f ||
+	if (!std::isfinite(radius) || !std::isfinite(hyst) || !std::isfinite(radius + hyst) ||
+		radius < 0.f || hyst < 0.f ||
+		(Cellapp::getSingleton().spacePartitioningEnabled() &&
 			radius + hyst > g_kbeSrvConfig.getCellApp().ghostDistance))
 	{
 		PyErr_SetString(PyExc_ValueError, "setViewRadius: radius and hysteresis must fit within cellapp/ghostDistance.");
@@ -3211,6 +3244,115 @@ PyObject* Entity::pySetViewRadius(float radius, float hyst)
 	}
 
 	return PyLong_FromLong(setViewRadius(radius, hyst));
+}
+
+PyObject* Entity::__py_pyGetAOIFilter(PyObject* self, PyObject* args)
+{
+	if (!PyArg_ParseTuple(args, ":getAOIFilter"))
+		return nullptr;
+
+	const auto& filter = static_cast<Entity*>(self)->aoiFilter();
+	if (filter.all() || filter.types().empty())
+		return PyUnicode_FromString(filter.all() ? "all" : "none");
+
+	PyObjectPtr result(PyTuple_New(filter.types().size()), PyObjectPtr::STEAL_REF);
+	if (!result)
+		return nullptr;
+	for (size_t i = 0; i < filter.types().size(); ++i)
+	{
+		auto* module = EntityDef::findScriptModule(filter.types()[i]);
+		auto* name = PyUnicode_FromString(module->getName());
+		if (!name)
+			return nullptr;
+		PyTuple_SET_ITEM(result.get(), i, name);
+	}
+	Py_INCREF(result.get());
+	return result.get();
+}
+
+PyObject* Entity::__py_pySetAOIFilter(PyObject* self, PyObject* args)
+{
+	auto* entity = static_cast<Entity*>(self);
+	PyObject* value;
+	if (!PyArg_ParseTuple(args, "O:setAOIFilter", &value))
+		return nullptr;
+	if (!entity->isReal() || entity->isDestroyed())
+	{
+		PyErr_SetString(PyExc_RuntimeError, "setAOIFilter requires a live real Cell entity");
+		return nullptr;
+	}
+
+	std::optional<AOIFilter> next;
+	if (PyUnicode_Check(value))
+	{
+		if (PyUnicode_CompareWithASCIIString(value, "all") == 0)
+			next.emplace();
+		else if (PyUnicode_CompareWithASCIIString(value, "none") == 0)
+			next.emplace(AOIFilter::Types{});
+		else
+		{
+			PyErr_SetString(PyExc_ValueError, "setAOIFilter: expected 'all', 'none' or a list/tuple of entity types");
+			return nullptr;
+		}
+	}
+	else if (PyTuple_Check(value) || PyList_Check(value))
+	{
+		const auto count = PySequence_Fast_GET_SIZE(value);
+		if (!count)
+		{
+			PyErr_SetString(PyExc_ValueError, "setAOIFilter: use 'none' instead of an empty whitelist");
+			return nullptr;
+		}
+		AOIFilter::Types types;
+		types.reserve(count);
+		for (Py_ssize_t i = 0; i < count; ++i)
+		{
+			auto* item = PySequence_Fast_GET_ITEM(value, i);
+			if (!PyUnicode_Check(item))
+			{
+				PyErr_SetString(PyExc_TypeError, "setAOIFilter: entity type names must be strings");
+				return nullptr;
+			}
+			Py_ssize_t length;
+			const char* name = PyUnicode_AsUTF8AndSize(item, &length);
+			if (!name)
+				return nullptr;
+			auto* module = std::string_view(name, length).find('\0') == std::string_view::npos ?
+				EntityDef::findScriptModule(name) : nullptr;
+			if (!module || module->isComponentModule())
+			{
+				PyErr_Format(PyExc_ValueError, "setAOIFilter: unknown entity type %R", item);
+				return nullptr;
+			}
+			types.push_back(module->getUType());
+		}
+		next.emplace(std::move(types));
+	}
+	else if (value != Py_None)
+	{
+		PyErr_SetString(PyExc_TypeError, "setAOIFilter: expected None, a mode string, or a list/tuple");
+		return nullptr;
+	}
+
+	const AOIFilter previous = entity->aoiFilter();
+	entity->aoiFilterOverride_ = next ? std::make_unique<AOIFilter>(std::move(*next)) : nullptr;
+	if (previous == entity->aoiFilter())
+		Py_RETURN_NONE;
+
+	// 禁止回调在遍历坐标链表或控制器时销毁对象，所有关系更新完后再交给脚本。
+	bufferCallback(true);
+	if (entity->pWitness_)
+		entity->pWitness_->reconcileAOIFilter();
+	if (entity->serverAOI_)
+		entity->serverAOI_->reconcile();
+	if (entity->pControllers_)
+	{
+		for (const auto& entry : entity->pControllers_->objects())
+			if (entry.second->type() == Controller::CONTROLLER_TYPE_PROXIMITY)
+				static_cast<ProximityController*>(entry.second.get())->reconcileAOIFilter(previous);
+	}
+	bufferCallback(false);
+	Py_RETURN_NONE;
 }
 
 //-------------------------------------------------------------------------------------
@@ -4035,12 +4177,7 @@ PyObject* Entity::entitiesInView(bool pending)
 	}
 
 	if (!pWitness_)
-	{
-		PyErr_Format(PyExc_AssertionError, "%s::entitiesInView: %d has no witness!\n",
-			scriptName(), id());
-		PyErr_PrintEx(0);
-		return 0;
-	}
+		return serverAOI_ ? serverAOI_->entities() : PyList_New(0);
 
 	PyObject* pyList = PyList_New(0);
 	Witness::VIEW_ENTITIES::iterator iter = pWitness_->viewEntities().begin();
@@ -4180,7 +4317,9 @@ PyObject* Entity::__py_pyEntitiesInRange(PyObject* self, PyObject* args)
 	std::vector<Entity*> findentities;
 
 	// 用户总是期望在entity附近搜寻， 因此我们从身边搜索
-	EntityCoordinateNode::entitiesInRange(findentities, pobj->pEntityCoordinateNode(), originpos, radius, entityUType);
+	const auto& filter = pobj->aoiFilter();
+	EntityCoordinateNode::entitiesInRange(findentities, pobj->pEntityCoordinateNode(),
+		originpos, radius, entityUType, filter.all() ? nullptr : &filter);
 
 	PyObject* pyList = PyList_New(findentities.size());
 
@@ -5240,6 +5379,7 @@ void Entity::changeToGhost(COMPONENT_ID realCell, KBEngine::MemoryStream& s, uin
 		Witness::reclaimPoolObject(pWitness_);
 		pWitness_ = NULL;
 	}
+	serverAOI_.reset();
 
 	scriptTimers_.cancelAll();
 	pyCallbackMgr_.finalise();
@@ -5363,10 +5503,77 @@ void Entity::addToStream(KBEngine::MemoryStream& s, uint64 epoch, bool handoff)
 	EntityEvents::addToStream(this, s);
 
 	pyCallbackMgr_.addToStream(s);
+
+	// 仅在有实例状态时扩展 Cell 快照，未使用 AOI 配置的实体保持原格式。
+	const bool serverView = !pWitness_ && pendingViewRadiusSet_;
+	const uint8 aoiFlags = (aoiFilterOverride_ ? 1 : 0) | (serverView ? 2 : 0);
+	if (aoiFlags)
+	{
+		s << aoiFlags;
+		if (aoiFilterOverride_)
+		{
+			s << aoiFilterOverride_->all() << static_cast<uint16>(aoiFilterOverride_->types().size());
+			for (auto type : aoiFilterOverride_->types())
+				s << type;
+		}
+		if (serverView)
+			s << pendingViewRadius_ << pendingViewHysteresisArea_;
+	}
 }
 
 namespace
 {
+struct SavedAOIState
+{
+	std::optional<AOIFilter> filter;
+	std::optional<std::pair<float, float>> view;
+};
+
+bool readAOIState(MemoryStream& s, SavedAOIState& state)
+{
+	if (!s.length())
+		return true;
+
+	uint8 flags;
+	s >> flags;
+	if (!flags || (flags & ~3))
+		return false;
+	if (flags & 1)
+	{
+		uint8 all;
+		uint16 count;
+		s >> all >> count;
+		if (all > 1 || (all && count) || count > s.length() / sizeof(ENTITY_SCRIPT_UID))
+			return false;
+		AOIFilter::Types types;
+		types.reserve(count);
+		for (uint16 i = 0; i < count; ++i)
+		{
+			ENTITY_SCRIPT_UID type;
+			s >> type;
+			auto* module = EntityDef::findScriptModule(type);
+			if (!module || module->isComponentModule())
+				return false;
+			types.push_back(type);
+		}
+		if (all)
+			state.filter.emplace();
+		else
+			state.filter.emplace(std::move(types));
+	}
+	if (flags & 2)
+	{
+		float radius, hysteresis;
+		s >> radius >> hysteresis;
+		if (radius < 0.f || hysteresis < 0.f || !std::isfinite(radius + hysteresis) ||
+			(Cellapp::getSingleton().spacePartitioningEnabled() &&
+				radius + hysteresis > g_kbeSrvConfig.getCellApp().ghostDistance))
+			return false;
+		state.view.emplace(radius, hysteresis);
+	}
+	return !s.length();
+}
+
 struct SavedCellScriptTimer
 {
 	ScriptID id;
@@ -5492,6 +5699,7 @@ struct Entity::PreparedCellHandoff
 	std::vector<SavedCellScriptTimer> timers;
 	EntityEvents::MigratedEvents events;
 	PY_CALLBACKMGR::SavedCallbacks callbacks;
+	SavedAOIState aoi;
 };
 
 std::shared_ptr<Entity::PreparedCellHandoff> Entity::prepareCellHandoff(MemoryStream& s)
@@ -5630,7 +5838,7 @@ std::shared_ptr<Entity::PreparedCellHandoff> Entity::readMigrationSnapshot(Memor
 	if (s.length() < sizeof(CALLBACK_ID) + sizeof(uint32))
 		return {};
 	prepared->callbacks = PY_CALLBACKMGR::readCallbacks(s);
-	return s.length() == 0 ? prepared : nullptr;
+	return readAOIState(s, prepared->aoi) ? prepared : nullptr;
 }
 
 bool Entity::activateCellHandoff(PreparedCellHandoff& prepared, MemoryStream& snapshot)
@@ -5641,6 +5849,14 @@ bool Entity::activateCellHandoff(PreparedCellHandoff& prepared, MemoryStream& sn
 	topSpeed_ = prepared.topSpeed;
 	topSpeedY_ = prepared.topSpeedY;
 	layer_ = prepared.layer;
+	aoiFilterOverride_ = prepared.aoi.filter ?
+		std::make_unique<AOIFilter>(std::move(*prepared.aoi.filter)) : nullptr;
+	pendingViewRadiusSet_ = prepared.aoi.view.has_value();
+	if (prepared.aoi.view)
+	{
+		pendingViewRadius_ = prepared.aoi.view->first;
+		pendingViewHysteresisArea_ = prepared.aoi.view->second;
+	}
 	std::copy_n(prepared.persistentDigest, 5, persistentDigest_);
 	if (prepared.volatileInfo)
 	{
@@ -5748,6 +5964,17 @@ void Entity::createFromStream(KBEngine::MemoryStream& s, bool handoff)
 	}
 
 	pyCallbackMgr_.createFromStream(s);
+	SavedAOIState aoi;
+	if (readAOIState(s, aoi))
+	{
+		aoiFilterOverride_ = aoi.filter ? std::make_unique<AOIFilter>(std::move(*aoi.filter)) : nullptr;
+		pendingViewRadiusSet_ = aoi.view.has_value();
+		if (aoi.view)
+		{
+			pendingViewRadius_ = aoi.view->first;
+			pendingViewHysteresisArea_ = aoi.view->second;
+		}
+	}
 }
 
 void Entity::restoreSnapshotCalls(COMPONENT_ID baseEntityCallComponentID, ENTITY_ID controlledByID)

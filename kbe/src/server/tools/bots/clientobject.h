@@ -95,6 +95,7 @@ public:
 
 	DECLARE_PY_MOTHOD_ARG3(pySendMeasuredPosition, float, float, float);
 	DECLARE_PY_MOTHOD_ARG3(pyStageMeasuredPosition, float, float, float);
+	DECLARE_PY_MOTHOD_ARG0(pyReloginForTest);
 	DECLARE_PY_MOTHOD_ARG3(pyWatchMeasuredPosition, ENTITY_ID, float, float);
 	DECLARE_PY_MOTHOD_ARG0(pyReadMeasuredPositions);
 
@@ -148,6 +149,7 @@ protected:
 
 	PositionSamples positionSamples_;
 	bool measuredMovementOnly_ = false;
+	bool reloginAfterHello_ = false;
 
 	bool startKcpHandshake();
 	void processKcpHandshake();

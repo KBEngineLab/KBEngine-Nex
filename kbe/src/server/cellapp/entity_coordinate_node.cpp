@@ -239,7 +239,7 @@ CoordinateNode* findNearestNode(CoordinateNode* rootNode, const Position3D& orig
 */
 template <class NODEWRAP>
 void entitiesInAxisRange(std::set<Entity*>& foundEntities, CoordinateNode* rootNode,
-	const Position3D& originPos, float radius, int entityUType)
+	const Position3D& originPos, float radius, int entityUType, const AOIFilter* filter)
 {
 	CoordinateNode* pCoordinateNode = findNearestNode<NODEWRAP>(rootNode, originPos);
 	if (!pCoordinateNode)
@@ -247,61 +247,27 @@ void entitiesInAxisRange(std::set<Entity*>& foundEntities, CoordinateNode* rootN
 
 	NODEWRAP wrap(pCoordinateNode, originPos);
 
-	// 如果节点自己也符合条件，则把自己加进去
-	if (wrap.isEntityNode() && wrap.valid())
+	const auto accept = [&]()
 	{
-		Entity* pEntity = wrap.currentNodeEntity();
-
-		if (entityUType == -1 || pEntity->pScriptModule()->getUType() == (ENTITY_SCRIPT_UID)entityUType)
-		{
-			if (wrap.length() <= radius)
-			{
-				foundEntities.insert(pEntity);
-			}
-		}
-	}
-
-	while (wrap.prev())
-	{
-		if (wrap.isEntityNode() && wrap.valid())
-		{
-			Entity* pEntity = wrap.currentNodeEntity();
-
-			if (entityUType == -1 || pEntity->pScriptModule()->getUType() == (ENTITY_SCRIPT_UID)entityUType)
-			{
-				if (wrap.length() <= radius)
-				{
-					foundEntities.insert(pEntity);
-				}
-				else
-				{
-					break;
-				}
-			}
-		}
+		if (!wrap.isEntityNode() || !wrap.valid())
+			return true;
+		// 先检查距离，避免稀疏白名单让坐标遍历继续扫描整个轴。
+		if (wrap.length() > radius)
+			return false;
+		Entity* entity = wrap.currentNodeEntity();
+		const auto type = entity->pScriptModule()->getUType();
+		if ((entityUType == -1 || type == entityUType) && (!filter || filter->allows(type)))
+			foundEntities.insert(entity);
+		return true;
 	};
+
+	accept();
+	while (wrap.prev() && accept())
+		;
 
 	wrap.reset();
-
-	while (wrap.next())
-	{
-		if (wrap.isEntityNode() && wrap.valid())
-		{
-			Entity* pEntity = wrap.currentNodeEntity();
-
-			if (entityUType == -1 || pEntity->pScriptModule()->getUType() == (ENTITY_SCRIPT_UID)entityUType)
-			{
-				if (wrap.length() <= radius)
-				{
-					foundEntities.insert(pEntity);
-				}
-				else
-				{
-					break;
-				}
-			}
-		}
-	};
+	while (wrap.next() && accept())
+		;
 }
 
 //-------------------------------------------------------------------------------------
@@ -492,19 +458,23 @@ bool EntityCoordinateNode::delWatcherNode(CoordinateNode* pNode)
 
 //-------------------------------------------------------------------------------------
 void EntityCoordinateNode::entitiesInRange(std::vector<Entity*>& foundEntities, CoordinateNode* rootNode,
-									  const Position3D& originPos, float radius, int entityUType)
+									  const Position3D& originPos, float radius, int entityUType, const AOIFilter* filter)
 {
+	if (!rootNode || !(radius >= 0.f) || (filter && !filter->all() &&
+		(filter->types().empty() || (entityUType >= 0 && !filter->allows(static_cast<ENTITY_SCRIPT_UID>(entityUType))))))
+		return;
+
 	std::set<Entity*> entities_X;
 	std::set<Entity*> entities_Z;
 
-	entitiesInAxisRange<CoordinateNodeWrapX>(entities_X, rootNode, originPos, radius, entityUType);
-	entitiesInAxisRange<CoordinateNodeWrapZ>(entities_Z, rootNode, originPos, radius, entityUType);
+	entitiesInAxisRange<CoordinateNodeWrapX>(entities_X, rootNode, originPos, radius, entityUType, filter);
+	entitiesInAxisRange<CoordinateNodeWrapZ>(entities_Z, rootNode, originPos, radius, entityUType, filter);
 
 	// 查找Y
 	if (CoordinateSystem::hasY)
 	{
 		std::set<Entity*> entities_Y;
-		entitiesInAxisRange<CoordinateNodeWrapY>(entities_Y, rootNode, originPos, radius, entityUType);
+		entitiesInAxisRange<CoordinateNodeWrapY>(entities_Y, rootNode, originPos, radius, entityUType, filter);
 
 
 		std::set<Entity*> res_set;

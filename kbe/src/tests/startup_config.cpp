@@ -57,6 +57,8 @@ bool check(bool condition, const char* message)
 int main()
 {
 	using namespace KBEngine;
+	// 模拟 BaseApp 启动，并让静态链接器从 server 库拉入组件状态的定义。
+	g_componentType = BASEAPP_TYPE;
 	Resmgr resources;
 	const std::string defaults = "server/kbengine_defaults.xml";
 	const std::string project = "sdk_templates/server/python_assets/res/server/kbengine.xml";
