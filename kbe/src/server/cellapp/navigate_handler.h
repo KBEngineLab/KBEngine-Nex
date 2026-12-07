@@ -32,33 +32,37 @@ class NavigateHandler : public MoveToPointHandler
 {
 public:
 	NavigateHandler(KBEShared_ptr<Controller>& pController, const Position3D& destPos, float velocity, float distance, bool faceMovement, 
-		float maxMoveDistance, VECTOR_POS3D_PTR paths_ptr,
-		PyObject* userarg);
+		float maxMoveDistance, VECTOR_POS3D_PTR paths_ptr, PyObject* userarg, int8 layer);
 	NavigateHandler(KBEShared_ptr<Controller>& pController, const Position3D& destPos,
 		float velocity, float distance, bool faceMovement, float maxMoveDistance,
-		int8 layer, VECTOR_POS3D_PTR paths_ptr, PyObject* userarg);
+		int8 layer, VECTOR_POS3D_PTR paths_ptr, PyObject* userarg, dtPolyRef startPolygon, std::vector<dtPolyRef>&& polygons);
 
-	NavigateHandler();
 	explicit NavigateHandler(bool useDetour);
 	virtual ~NavigateHandler();
 	
-	void addToStream(KBEngine::MemoryStream& s);
-	void createFromStream(KBEngine::MemoryStream& s);
+	void writeNavigationState(MemoryStream& s) const;
+	void readNavigationState(MemoryStream& s, bool extended);
 
 	virtual bool requestMoveOver(const Position3D& oldPos);
 	virtual bool update();
 	bool resetNavigate(const Position3D& destPos, float velocity, float distance, bool faceMovement,
-		float maxMoveDistance, VECTOR_POS3D_PTR paths_ptr, int8 layer, PyObject* userarg, bool useDetour);
+		float maxMoveDistance, VECTOR_POS3D_PTR paths_ptr, int8 layer, PyObject* userarg,
+		dtPolyRef startPolygon, std::vector<dtPolyRef>& polygons);
+	void maxSearchDistance(float value) { maxSearchDistance_ = value; }
+	void pathPolygons(std::vector<dtPolyRef>&& polygons) { pathPolygons_ = std::move(polygons); }
 
 	virtual bool isOnGround(){ return true; }
 
 	virtual MoveType type() const { return useDetour_ ? MOVE_TYPE_NAV_DETOUR : MOVE_TYPE_NAV; }
 
 protected:
+	bool adjustNavigationStep(Entity& entity, const Position3D& from, Position3D& to) override;
+	bool adjustAvoidanceStep(Entity& entity, const Position3D& from, Position3D& to);
 	bool updateDetour(bool deleteOnFinish);
 	bool buildDetourPath(const Position3D& currentPosition);
 	bool requestMoveFailure();
 	void invalidateDetourPath();
+	void trackAvoidanceProgress(const Position3D& position);
 
 	int destPosIdx_;
 	VECTOR_POS3D_PTR paths_;
@@ -68,12 +72,22 @@ protected:
 	NavigationHandlePtr navHandle_;
 	dtPolyRef polyRef_;
 	std::vector<Position3D> straightPath_;
+	std::vector<dtPolyRef> pathPolygons_;
 	int currentPathIndex_;
 	bool pathValid_;
 	// Detour 移动保留一点前视距离，避免每 tick 只追最近拐点导致贴边、极短步长和误判失败。
 	// Detour movement keeps a small look-ahead distance to avoid chasing the nearest corner every tick.
 	float lookAheadDistance_;
 	uint8 retryCount_;
+	uint64 navigationRequestRevision_ = 0;
+	Position3D finalDestination_{};
+	float maxSearchDistance_ = 2.f;
+	uint64 meshRevision_ = 0;
+	uint64 geometryLoadGeneration_ = 0;
+	bool tracksGeometry_ = false;
+	unsigned int blockedTicks_ = 0;
+	int avoidanceWaypoint_ = -1;
+	float avoidanceBestDistance_ = 0.f;
 };
  
 }

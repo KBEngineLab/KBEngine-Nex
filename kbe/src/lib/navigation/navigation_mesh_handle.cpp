@@ -20,14 +20,20 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 
 #include "navigation_mesh_handle.h"	
 #include "navigation/navigation.h"
+#include "navigation_tile_cache.h"
 #include "common/memorystream.h"
 #include "resmgr/resmgr.h"
 #include "thread/threadguard.h"
 #include "math/math.h"
 
 #include <cfloat>
+#include <algorithm>
 
 namespace KBEngine{
+
+namespace {
+constexpr int queryMaxNodes = 1024;
+}
 
 // Returns a random number [0..1)
 static float frand()
@@ -180,6 +186,13 @@ int NavMeshHandle::findStraightPath(int layer, const Position3D& start, const Po
 int NavMeshHandle::findStraightPath(int layer, const Position3D& start, const Position3D& end,
 	float maxSearchDistance, std::vector<Position3D>& paths)
 {
+	return findStraightPath(layer, start, end, maxSearchDistance, paths, nullptr);
+}
+
+int NavMeshHandle::findStraightPath(int layer, const Position3D& start, const Position3D& end,
+	float maxSearchDistance, std::vector<Position3D>& paths, std::vector<dtPolyRef>* polygons,
+	dtPolyRef* startPolygon)
+{
 	std::map<int, NavmeshLayer>::iterator iter = navmeshLayer.find(layer);
 	if(iter == navmeshLayer.end())
 	{
@@ -188,7 +201,6 @@ int NavMeshHandle::findStraightPath(int layer, const Position3D& start, const Po
 	}
 
 	dtNavMeshQuery* navmeshQuery = iter->second.pNavmeshQuery;
-	// dtNavMesh* 
 
 	float spos[3];
 	spos[0] = start.x;
@@ -223,51 +235,39 @@ int NavMeshHandle::findStraightPath(int layer, const Position3D& start, const Po
 		return NAV_ERROR_NEARESTPOLY;
 	}
 
-	dtPolyRef polys[MAX_POLYS];
+	dtPolyRef polys[queryMaxNodes];
 	int npolys = 0;
-	float straightPath[MAX_POLYS * 3];
-	unsigned char straightPathFlags[MAX_POLYS];
-	dtPolyRef straightPathPolys[MAX_POLYS];
+	float straightPath[(queryMaxNodes + 2) * 3];
 	int nstraightPath = 0;
-	int pos = 0;
 
 	const dtStatus pathStatus = navmeshQuery->findPath(startRef, endRef, startNearestPt, endNearestPt,
-		&filter, polys, &npolys, MAX_POLYS);
+		&filter, polys, &npolys, queryMaxNodes);
 	if (dtStatusFailed(pathStatus))
 		return NAV_ERROR;
+	if (!npolys || polys[npolys - 1] != endRef || dtStatusDetail(pathStatus, DT_BUFFER_TOO_SMALL))
+		return dtStatusDetail(pathStatus, DT_OUT_OF_NODES) ? NAV_ERROR_SEARCH_BUDGET : NAV_ERROR;
 
-	if (npolys)
-	{
-		float pathEnd[3];
-		dtVcopy(pathEnd, endNearestPt);
+	// 给终点和 Detour 的满缓冲区判断留空间。
+	const dtStatus straightPathStatus = navmeshQuery->findStraightPath(startNearestPt, endNearestPt,
+		polys, npolys, straightPath, nullptr, nullptr, &nstraightPath, npolys + 2);
+	if (dtStatusFailed(straightPathStatus) || dtStatusDetail(straightPathStatus, DT_BUFFER_TOO_SMALL))
+		return NAV_ERROR;
 
-		if (polys[npolys-1] != endRef)
-		{
-			const dtStatus closestStatus = navmeshQuery->closestPointOnPoly(
-				polys[npolys - 1], endNearestPt, pathEnd, 0);
-			if (dtStatusFailed(closestStatus))
-				return NAV_ERROR;
-		}
+	if (startPolygon)
+		*startPolygon = startRef;
+	// 静态网格只需起始引用。Tile 可能更新时才保留整条走廊用于失效检查。
+	if (polygons && tileCache(layer))
+		polygons->assign(polys, polys + npolys);
+	for (int i = 0; i < nstraightPath * 3; i += 3)
+		paths.emplace_back(straightPath[i], straightPath[i + 1], straightPath[i + 2]);
+	return nstraightPath;
+}
 
-		const dtStatus straightPathStatus = navmeshQuery->findStraightPath(startNearestPt, pathEnd,
-			polys, npolys, straightPath, straightPathFlags, straightPathPolys, &nstraightPath, MAX_POLYS);
-		if (dtStatusFailed(straightPathStatus))
-			return NAV_ERROR;
-
-		Position3D currpos;
-		for(int i = 0; i < nstraightPath * 3; )
-		{
-			currpos.x = straightPath[i++];
-			currpos.y = straightPath[i++];
-			currpos.z = straightPath[i++];
-			paths.push_back(currpos);
-			pos++; 
-			
-			//DEBUG_MSG(fmt::format("NavMeshHandle::findStraightPath: {}->{}, {}, {}\n", pos, currpos.x, currpos.y, currpos.z));
-		}
-	}
-
-	return pos;
+bool NavMeshHandle::isPathCurrent(int layer, const std::vector<dtPolyRef>& polygons, dtPolyRef current) const
+{
+	const auto* mesh = navmeshLayer.at(layer).pNavmesh;
+	return (!current || mesh->isValidPolyRef(current)) &&
+		std::all_of(polygons.begin(), polygons.end(), [mesh](dtPolyRef ref) { return mesh->isValidPolyRef(ref); });
 }
 
 //-------------------------------------------------------------------------------------
@@ -489,6 +489,8 @@ int NavMeshHandle::findRandomPointAroundCircle(int layer, const Position3D& cent
 //-------------------------------------------------------------------------------------
 int NavMeshHandle::raycast(int layer, const Position3D& start, const Position3D& end, std::vector<Position3D>& hitPointVec)
 {
+	const float spos[] = {start.x, start.y, start.z};
+	const float epos[] = {end.x, end.y, end.z};
 	std::map<int, NavmeshLayer>::iterator iter = navmeshLayer.find(layer);
 	if(iter == navmeshLayer.end())
 	{
@@ -499,16 +501,6 @@ int NavMeshHandle::raycast(int layer, const Position3D& start, const Position3D&
 	dtNavMeshQuery* navmeshQuery = iter->second.pNavmeshQuery;
 
 	float hitPoint[3];
-
-	float spos[3];
-	spos[0] = start.x;
-	spos[1] = start.y;
-	spos[2] = start.z;
-
-	float epos[3];
-	epos[0] = end.x;
-	epos[1] = end.y;
-	epos[2] = end.z;
 
 	dtQueryFilter filter;
 	filter.setIncludeFlags(0xffff);
@@ -752,7 +744,14 @@ NavigationHandle* NavMeshHandle::create(std::string resPath, const std::map< int
 	std::wstring wspath = wpath;
 	free(wpath);
 
-	if(params.size() == 0)
+	if (NavigationTileCache::isPackage(path))
+	{
+		if (!params.empty())
+			return nullptr;
+		pNavMeshHandle = new NavMeshHandle();
+		_create(0, resPath, path, pNavMeshHandle);
+	}
+	else if(params.size() == 0)
 	{
 		std::vector<std::wstring> results;
 		// 加载器必须与 Navigation 的类型探测规则一致，否则会出现探测成功但句柄创建失败。
@@ -808,8 +807,31 @@ NavigationHandle* NavMeshHandle::create(std::string resPath, const std::map< int
 }
 
 //-------------------------------------------------------------------------------------
+static bool hasCompleteTileData(const uint8* data, size_t size)
+{
+	dtMeshHeader header;
+	std::memcpy(&header, data, sizeof(header));
+	if (header.magic != DT_NAVMESH_MAGIC || header.version != DT_NAVMESH_VERSION ||
+		header.polyCount <= 0 || header.vertCount <= 0 || header.maxLinkCount <= 0 ||
+		header.detailMeshCount < 0 || header.detailVertCount < 0 || header.detailTriCount < 0 ||
+		header.bvNodeCount < 0 || header.offMeshConCount < 0 ||
+		header.offMeshBase < 0 || header.offMeshBase > header.polyCount ||
+		header.offMeshConCount > header.polyCount - header.offMeshBase)
+		return false;
+	// addTile 按头部计数拆分内部数组；必须先确认每段数据都在文件边界内。
+	const auto aligned = [](int count, size_t width) {
+		return (static_cast<uint64>(count) * width + 3) & ~uint64(3);
+	};
+	const auto expected = aligned(1, sizeof(dtMeshHeader)) +
+		aligned(header.vertCount, 3 * sizeof(float)) + aligned(header.polyCount, sizeof(dtPoly)) +
+		aligned(header.maxLinkCount, sizeof(dtLink)) + aligned(header.detailMeshCount, sizeof(dtPolyDetail)) +
+		aligned(header.detailVertCount, 3 * sizeof(float)) + aligned(header.detailTriCount, 4) +
+		aligned(header.bvNodeCount, sizeof(dtBVNode)) + aligned(header.offMeshConCount, sizeof(dtOffMeshConnection));
+	return expected <= size;
+}
+
 template<typename NAVMESH_SET_HEADER>
-dtNavMesh* tryReadNavmesh(uint8* data, size_t readsize, const std::string& res, bool showlog)
+dtNavMesh* tryReadNavmesh(const uint8* data, size_t readsize, const std::string& res, bool showlog)
 {
 	if (readsize < sizeof(NAVMESH_SET_HEADER))
 	{
@@ -822,14 +844,20 @@ dtNavMesh* tryReadNavmesh(uint8* data, size_t readsize, const std::string& res, 
 		return NULL;
 	}
 	
-	int pos = 0;
+	size_t pos = 0;
 	int size = 0;
-	bool safeStorage = true;
 	
 	NAVMESH_SET_HEADER header;
 	size = sizeof(NAVMESH_SET_HEADER);
 	
 	memcpy(&header, data, size);
+	if (header.tileCount < 0 || header.tileCount > header.params.maxTiles ||
+		header.params.maxTiles <= 0 || header.params.maxTiles > (1 << 20) ||
+		header.params.maxPolys <= 0 || header.params.maxPolys > (1 << 22) ||
+		!std::isfinite(header.params.tileWidth) || !std::isfinite(header.params.tileHeight) ||
+		header.params.tileWidth <= 0 || header.params.tileHeight <= 0 ||
+		static_cast<size_t>(header.tileCount) > (readsize - sizeof(header)) / sizeof(NavMeshTileHeader))
+		return nullptr;
 
 	if (header.version != NavMeshHandle::RCN_NAVMESH_VERSION)
 	{
@@ -873,12 +901,18 @@ dtNavMesh* tryReadNavmesh(uint8* data, size_t readsize, const std::string& res, 
 	{
 		NavMeshTileHeader tileHeader;
 		size = sizeof(NavMeshTileHeader);
+		if (readsize - pos < sizeof(tileHeader))
+		{
+			success = false;
+			break;
+		}
 
 		memcpy(&tileHeader, &data[pos], size);
 		pos += size;
 
 		size = tileHeader.dataSize;
-		if (!tileHeader.tileRef || !tileHeader.dataSize)
+		if (!tileHeader.tileRef || size < static_cast<int>(sizeof(dtMeshHeader)) ||
+			static_cast<size_t>(size) > readsize - pos || !hasCompleteTileData(data + pos, size))
 		{
 			success = false;
 			status = DT_FAILURE + DT_INVALID_PARAM;
@@ -899,12 +933,13 @@ dtNavMesh* tryReadNavmesh(uint8* data, size_t readsize, const std::string& res, 
 
 		status = mesh->addTile(tileData
 			, size
-			, (safeStorage ? DT_TILE_FREE_DATA : 0)
+			, DT_TILE_FREE_DATA
 			, tileHeader.tileRef
 			, 0);
 
 		if (dtStatusFailed(status))
 		{
+			dtFree(tileData);
 			success = false;
 			break;
 		}
@@ -924,63 +959,73 @@ dtNavMesh* tryReadNavmesh(uint8* data, size_t readsize, const std::string& res, 
 	return mesh;
 }
 
+NavigationTileCache* NavMeshHandle::tileCache(int layer) const
+{
+	const auto found = tileCaches_.find(layer);
+	return found == tileCaches_.end() ? nullptr : found->second.get();
+}
+
+void NavMeshHandle::updateTileCaches(thread::ThreadPool* pool, std::vector<NavigationObstacleChange>& changes)
+{
+	for (auto& entry : tileCaches_)
+		entry.second->update(*navmeshLayer.at(entry.first).pNavmesh, entry.first, pool, changes);
+}
+
+std::size_t NavMeshHandle::pendingTileCacheUpdates() const
+{
+	std::size_t count = 0;
+	for (const auto& entry : tileCaches_)
+		count += entry.second->pendingUpdates();
+	return count;
+}
+
+static dtNavMesh* loadLegacyMesh(const std::string& res)
+{
+	const std::unique_ptr<FILE, decltype(&fclose)> file(fopen(res.c_str(), "rb"), fclose);
+	if (!file || fseek(file.get(), 0, SEEK_END) != 0)
+	{
+		ERROR_MSG(fmt::format("NavMeshHandle::create: cannot open {}\n", res));
+		return nullptr;
+	}
+	const long size = ftell(file.get());
+	if (size <= 0 || fseek(file.get(), 0, SEEK_SET) != 0)
+		return nullptr;
+
+	std::vector<uint8> data(static_cast<size_t>(size));
+	if (fread(data.data(), 1, data.size(), file.get()) != data.size())
+	{
+		ERROR_MSG(fmt::format("NavMeshHandle::create: cannot read {}\n", res));
+		return nullptr;
+	}
+	auto* mesh = tryReadNavmesh<NavMeshSetHeader>(data.data(), data.size(), res, false);
+	return mesh ? mesh : tryReadNavmesh<NavMeshSetHeaderEx>(data.data(), data.size(), res, true);
+}
+
 bool NavMeshHandle::_create(int layer, const std::string& resPath, const std::string& res, NavMeshHandle* pNavMeshHandle)
 {
 	KBE_ASSERT(pNavMeshHandle);
-	FILE* fp = fopen(res.c_str(), "rb");
-	if (!fp)
+	std::shared_ptr<NavigationTileCache> tileCache;
+	dtNavMesh* mesh = nullptr;
+	if (NavigationTileCache::isPackage(res))
 	{
-		ERROR_MSG(fmt::format("NavMeshHandle::create: open({}) error!\n", 
-			Resmgr::getSingleton().matchRes(res)));
-
-		return false;
+		std::vector<uint8> meshBytes;
+		tileCache = NavigationTileCache::load(res, meshBytes);
+		if (!tileCache)
+			return false;
+		mesh = tryReadNavmesh<NavMeshSetHeaderEx>(meshBytes.data(), meshBytes.size(), res, true);
+		if (!mesh || !tileCache->matches(*mesh))
+		{
+			dtFreeNavMesh(mesh);
+			ERROR_MSG(fmt::format("NavMeshHandle::create: incompatible MSET and TSET in {}\n", res));
+			return false;
+		}
 	}
-	
-	DEBUG_MSG(fmt::format("NavMeshHandle::create: ({}), layer={}\n", 
-		res, layer));
-
-	fseek(fp, 0, SEEK_END); 
-	size_t flen = ftell(fp); 
-	fseek(fp, 0, SEEK_SET); 
-
-	uint8* data = new uint8[flen];
-	if(data == NULL)
+	else
 	{
-		ERROR_MSG(fmt::format("NavMeshHandle::create: open({}), memory(size={}) error!\n", 
-			Resmgr::getSingleton().matchRes(res), flen));
-
-		fclose(fp);
-		SAFE_RELEASE_ARRAY(data);
-		return false;
+		mesh = loadLegacyMesh(res);
+		if (!mesh)
+			return false;
 	}
-
-	size_t readsize = fread(data, 1, flen, fp);
-	if(readsize != flen)
-	{
-		ERROR_MSG(fmt::format("NavMeshHandle::create: open({}), read(size={} != {}) error!\n", 
-			Resmgr::getSingleton().matchRes(res), readsize, flen));
-
-		fclose(fp);
-		SAFE_RELEASE_ARRAY(data);
-		return false;
-	}
-
-	dtNavMesh* mesh = tryReadNavmesh<NavMeshSetHeader>(data, readsize, res, false);
-	
-	// 如果加载失败则尝试加载扩展格式
-	if(!mesh)
-		mesh = tryReadNavmesh<NavMeshSetHeaderEx>(data, readsize, res, true);
-
-	if (!mesh)
-	{
-		ERROR_MSG("NavMeshHandle::create: dtAllocNavMesh is failed!\n");
-		fclose(fp);
-		SAFE_RELEASE_ARRAY(data);
-		return false;
-	}
-
-	fclose(fp);
-	SAFE_RELEASE_ARRAY(data);
 
 	// Detour objects must be allocated and freed through the same allocator family.
 	// dtFreeNavMeshQuery() is used in the destructor, so using new here corrupts
@@ -995,7 +1040,7 @@ bool NavMeshHandle::_create(int layer, const std::string& resPath, const std::st
 		return false;
 	}
 
-	dtStatus queryStatus = pMavmeshQuery->init(mesh, 1024);
+	dtStatus queryStatus = pMavmeshQuery->init(mesh, queryMaxNodes);
 	if (dtStatusFailed(queryStatus))
 	{
 		ERROR_MSG(fmt::format("NavMeshHandle::create: navmesh query init error({})!\n", queryStatus));
@@ -1007,6 +1052,8 @@ bool NavMeshHandle::_create(int layer, const std::string& resPath, const std::st
 	pNavMeshHandle->resPath = resPath;
 	pNavMeshHandle->navmeshLayer[layer].pNavmeshQuery = pMavmeshQuery;
 	pNavMeshHandle->navmeshLayer[layer].pNavmesh = mesh;
+	if (tileCache)
+		pNavMeshHandle->tileCaches_.emplace(layer, std::move(tileCache));
 	
 	uint32 tileCount = 0;
 	uint32 nodeCount = 0;

@@ -194,6 +194,7 @@ if(BUILD_TESTING)
         kbe_network_tests
         kbe_common_tests
         kbe_security_tests
+        kbe_test_startup_config
     )
     kbe_set_target_folder("Build/Aggregates" kbe_tests)
 endif()

@@ -103,7 +103,9 @@ public:
 		添加space的几何映射
 	*/
 	static PyObject* __py_AddSpaceGeometryMapping(PyObject* self, PyObject* args);
-	bool addSpaceGeometryMapping(std::string respath, bool shouldLoadOnServer, const std::map< int, std::string >& params);
+	bool addSpaceGeometryMapping(std::string respath, bool shouldLoadOnServer, const std::map< int, std::string >& params,
+		bool replaceMapping = false);
+	void invalidateNavigationBlockColliders();
 	static PyObject* __py_GetSpaceGeometryMapping(PyObject* self, PyObject* args);
 	const std::string& getGeometryPath();
 	const std::string& getScriptModuleName() const { return scriptModuleName_; }
@@ -114,11 +116,13 @@ public:
 	void onAllSpaceGeometryLoaded();
 	bool isGeometryLoadCurrent(const std::string& resPath, uint64 loadGeneration);
 	bool isGeometryLoading() const { return isGeometryLoading_; }
+	uint64 geometryLoadGeneration() const { return geometryLoadGeneration_; }
 	const SpaceLayout::Layout& layout() const { return layout_; }
 	const SpaceLayout::Bounds& localCellBounds() const { return localCellBounds_; }
 	BoundaryGhosts& boundaryGhosts() { return boundaryGhosts_; }
 	uint64 layoutVersion() const { return layoutVersion_; }
 	uint64 resourceRevision() const { return resourceRevision_; }
+	uint64 geometryRevision() const { return geometryRevision_; }
 	uint64 boundaryRevision() const { return boundaryRevision_; }
 	bool boundaryMovePending() const { return pendingBoundaryRevision_ != 0; }
 	const std::string& boundaryMoveError() const { return boundaryMoveError_; }
@@ -249,6 +253,7 @@ protected:
 	// The generation rejects late asynchronous results after path changes; the loading flag prevents duplicates and lets movement wait.
 	uint64						geometryLoadGeneration_;
 	bool						isGeometryLoading_;
+	uint64						geometryRevision_ = 0;
 
 	bool					hasNavigationBounds_;
 	float					navigationMinimumX_;

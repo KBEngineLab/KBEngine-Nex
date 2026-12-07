@@ -41,6 +41,8 @@ public:
 	void finalise();
 
 	NavigationHandlePtr loadNavigation(std::string resPath, const std::map< int, std::string >& params);
+	static bool isTileCacheMapping(const std::string& resPath, const std::map<int, std::string>& params);
+	static NavigationHandlePtr loadTileCacheMapping(const std::string& resPath, const std::map<int, std::string>& params);
 
 	bool hasNavigation(std::string resPath);
 

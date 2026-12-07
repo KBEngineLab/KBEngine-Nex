@@ -21,6 +21,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 
 #include "cellapp.h"
 #include "entity.h"
+#include "navigation/navigation_tile_cache.h"
 #include "witness.h"	
 #include "profile.h"
 #include "space.h"
@@ -83,6 +84,9 @@ SCRIPT_METHOD_DECLARE("canNavigate",				pycanNavigate,					METH_VARARGS,				0)
 SCRIPT_METHOD_DECLARE("navigatePathPoints",			pyNavigatePathPoints,			METH_VARARGS,				0)
 SCRIPT_METHOD_DECLARE("navigate",					pyNavigate,						METH_VARARGS,				0)
 SCRIPT_METHOD_DECLARE("navigateToDetour",		pyNavigateToDetour,				METH_VARARGS,				0)
+SCRIPT_METHOD_DECLARE("setNavigationBlockCollider", pySetNavigationBlockCollider, METH_VARARGS, 0)
+SCRIPT_METHOD_DECLARE("setNavigationAvoidCollider", pySetNavigationAvoidCollider, METH_VARARGS, 0)
+SCRIPT_METHOD_DECLARE("clearNavigationCollider", pyClearNavigationCollider, METH_NOARGS, 0)
 SCRIPT_METHOD_DECLARE("getRandomPoints",			pyGetRandomPoints,				METH_VARARGS,				0)
 SCRIPT_METHOD_DECLARE("moveToPoint",				pyMoveToPoint,					METH_VARARGS,				0)
 SCRIPT_METHOD_DECLARE("moveToEntity",				pyMoveToEntity,					METH_VARARGS,				0)
@@ -108,6 +112,7 @@ SCRIPT_GET_DECLARE("hasWitness",					pyHasWitness,					0,							0)
 SCRIPT_GET_DECLARE("isOnGround",					pyGetIsOnGround,				0,							0)
 SCRIPT_GET_DECLARE("spaceID",						pyGetSpaceID,					0,							0)
 SCRIPT_GETSET_DECLARE("layer",						pyGetLayer,						pySetLayer,					0,		0)
+SCRIPT_GET_DECLARE("navigationColliderMode", pyGetNavigationColliderMode, 0, 0)
 SCRIPT_GETSET_DECLARE("position",					pyGetPosition,					pySetPosition,				0,		0)
 SCRIPT_GETSET_DECLARE("direction",					pyGetDirection,					pySetDirection,				0,		0)
 SCRIPT_GETSET_DECLARE("topSpeed",					pyGetTopSpeed,					pySetTopSpeed,				0,		0)
@@ -2528,12 +2533,12 @@ PyObject* Entity::pyGetDirection()
 }
 
 //-------------------------------------------------------------------------------------
-void Entity::setPositionAndDirection(const Position3D& pos, const Direction3D& dir)
+void Entity::setPositionAndDirection(const Position3D& pos, const Direction3D& dir, bool exactPosition)
 {
 	if(this->isDestroyed())
 		return;
 
-	position(pos);
+	position(pos, exactPosition);
 	direction(dir);
 }
 
@@ -2542,6 +2547,8 @@ void Entity::onPyPositionChanged()
 {
 	if(this->isDestroyed())
 		return;
+	if (navigationCollider_.blocks())
+		refreshNavigationObstacle();
 
 	isOnGround_ = false;
 
@@ -2585,6 +2592,8 @@ void Entity::onPositionChanged()
 {
 	if(this->isDestroyed())
 		return;
+	if (navigationCollider_.blocks())
+		refreshNavigationObstacle();
 
 	posChangedTime_ = g_kbetime;
 
@@ -2614,6 +2623,8 @@ void Entity::onPyDirectionChanged()
 {
 	if(this->isDestroyed())
 		return;
+	if (navigationCollider_.mode == NavigationCollider::BlockBox)
+		refreshNavigationObstacle();
 
 	// onDirectionChanged();
 	static ENTITY_PROPERTY_UID diruid = 0;
@@ -2637,6 +2648,8 @@ void Entity::onDirectionChanged()
 {
 	if(this->isDestroyed())
 		return;
+	if (navigationCollider_.mode == NavigationCollider::BlockBox)
+		refreshNavigationObstacle();
 
 	dirChangedTime_ = g_kbetime;
 
@@ -2871,7 +2884,10 @@ int Entity::pySetLayer(PyObject *value)
 		return 0;	
 	}
 
+	const auto oldLayer = layer_;
 	layer_ = (int8)PyLong_AsLong(value);
+	if (layer_ != oldLayer && navigationCollider_.blocks())
+		refreshNavigationObstacle();
 	return 0;
 }
 
@@ -3481,8 +3497,134 @@ bool Entity::canNavigate()
 	return true;
 }
 
+PyObject* Entity::pySetNavigationBlockCollider(PyObject_ptr shape, PyObject_ptr size)
+{
+	const bool hasName = PyUnicode_Check(shape);
+	const bool box = hasName && PyUnicode_CompareWithASCIIString(shape, "box") == 0;
+	if (!box && !(hasName && PyUnicode_CompareWithASCIIString(shape, "cylinder") == 0))
+	{
+		PyErr_SetString(PyExc_ValueError, "Expected shape 'box' or 'cylinder'.");
+		return nullptr;
+	}
+
+	float width, colliderHeight, depth = 0.f;
+	if (!(box ? PyArg_Parse(size, "(fff):setNavigationBlockCollider", &width, &colliderHeight, &depth) :
+		PyArg_Parse(size, "(ff):setNavigationBlockCollider", &width, &colliderHeight)))
+		return nullptr;
+	NavigationCollider collider{box ? NavigationCollider::BlockBox : NavigationCollider::BlockCylinder,
+		width, colliderHeight, depth};
+	if (!collider.valid())
+	{
+		PyErr_SetString(PyExc_ValueError, "Collider dimensions must be finite and positive.");
+		return nullptr;
+	}
+
+	if (!isReal() || isDestroyed())
+		Py_RETURN_FALSE;
+	auto* space = Spaces::findSpace(spaceID());
+	if (!space || !registerNavigationObstacle(*space, collider))
+		Py_RETURN_FALSE;
+
+	// 只有新配置被 TileCache 接受才替换旧模式。
+	collider.geometryRevision = space->geometryRevision();
+	navigationCollider_ = collider;
+	Py_RETURN_TRUE;
+}
+
+bool Entity::registerNavigationObstacle(Space& space, const NavigationCollider& collider)
+{
+	if (!space.isGood())
+		return false;
+	const auto handle = space.pNavHandle();
+	const int navLayer = layer();
+	auto* cache = handle && handle->type() == NavigationHandle::NAV_MESH ?
+		static_cast<NavMeshHandle*>(handle.get())->tileCache(navLayer) : nullptr;
+	const auto& pos = position();
+	const bool box = collider.mode == NavigationCollider::BlockBox;
+	const NavigationObstacle obstacle{box ? NavigationObstacle::Box : NavigationObstacle::Cylinder,
+		{pos.x, pos.y, pos.z}, {collider.width, collider.height, collider.depth}, box ? direction().yaw() : 0.f};
+	if (!cache || !cache->setObstacle(id(), obstacle))
+		return false;
+	if (obstacleNavHandle_.get() != handle.get() || obstacleLayer_ != navLayer)
+		removeNavigationObstacle();
+	obstacleNavHandle_ = handle;
+	obstacleLayer_ = navLayer;
+	return true;
+}
+
+PyObject* Entity::pySetNavigationAvoidCollider(float radius, float height)
+{
+	const NavigationCollider collider{NavigationCollider::Avoid, radius, height};
+	if (!collider.valid())
+	{
+		PyErr_SetString(PyExc_ValueError, "Expected radius in (0, 5] and finite positive height.");
+		return nullptr;
+	}
+	if (!isReal() || isDestroyed())
+		Py_RETURN_FALSE;
+
+	applyNavigationCollider(collider);
+	Py_RETURN_TRUE;
+}
+
+PyObject* Entity::pyClearNavigationCollider()
+{
+	if (isReal())
+		applyNavigationCollider({});
+	Py_RETURN_NONE;
+}
+
+PyObject* Entity::pyGetNavigationColliderMode()
+{
+	if (navigationCollider_.mode == NavigationCollider::Avoid)
+		return PyUnicode_FromString("avoid");
+	if (navigationCollider_.blocks())
+		if (auto* space = Spaces::findSpace(spaceID()); space && navigationCollider_.geometryRevision == space->geometryRevision())
+			return PyUnicode_FromString("block");
+	return PyUnicode_FromString("none");
+}
+
+void Entity::applyNavigationCollider(const NavigationCollider& collider)
+{
+	navigationCollider_ = collider;
+	if (collider.blocks())
+	{
+		// 旧映射的 Ghost 消息可能比管理器的换图通知晚到。
+		if (auto* space = Spaces::findSpace(spaceID()); space && collider.geometryRevision < space->geometryRevision())
+			navigationCollider_ = {};
+	}
+	if (navigationCollider_.blocks())
+		refreshNavigationObstacle();
+	else
+		removeNavigationObstacle();
+}
+
+void Entity::clearNavigationBlockCollider()
+{
+	if (navigationCollider_.blocks())
+		applyNavigationCollider({});
+}
+
+void Entity::removeNavigationObstacle()
+{
+	if (!obstacleNavHandle_)
+		return;
+	static_cast<NavMeshHandle*>(obstacleNavHandle_.get())->tileCache(obstacleLayer_)->removeObstacle(id());
+	obstacleNavHandle_.clear();
+}
+
+void Entity::refreshNavigationObstacle()
+{
+	// 当前位置不可登记时只撤掉旧注册；实体移回后仍能恢复原配置。
+	auto* space = Spaces::findSpace(spaceID());
+	if (!space || navigationCollider_.geometryRevision != space->geometryRevision() ||
+		!registerNavigationObstacle(*space, navigationCollider_))
+		removeNavigationObstacle();
+}
+
 //-------------------------------------------------------------------------------------
-bool Entity::navigatePathPoints( std::vector<Position3D>& outPaths, const Position3D& destination, float maxSearchDistance, int8 layer )
+bool Entity::navigatePathPoints(std::vector<Position3D>& outPaths, const Position3D& destination,
+	float maxSearchDistance, int8 layer, std::vector<dtPolyRef>* polygons, dtPolyRef* startPolygon)
 {
 	Space* pSpace = Spaces::findSpace(spaceID());
 	if(pSpace == NULL || !pSpace->isGood())
@@ -3503,7 +3645,11 @@ bool Entity::navigatePathPoints( std::vector<Position3D>& outPaths, const Positi
 		return false;
 	}
 
-	if (pNavHandle->findStraightPath(layer, position_, destination, maxSearchDistance, outPaths) < 0)
+	const int count = (polygons || startPolygon) && pNavHandle->type() == NavigationHandle::NAV_MESH ?
+		static_cast<NavMeshHandle*>(pNavHandle.get())->findStraightPath(layer, position_, destination,
+			maxSearchDistance, outPaths, polygons, startPolygon) :
+		pNavHandle->findStraightPath(layer, position_, destination, maxSearchDistance, outPaths);
+	if (count < 0)
 	{
 		return false;
 	}
@@ -3573,8 +3719,13 @@ PyObject* Entity::pyNavigatePathPoints(PyObject_ptr pyDestination, float maxSear
 uint32 Entity::navigate(const Position3D& destination, float velocity, float distance, float maxMoveDistance, float maxSearchDistance,
 	bool faceMovement, int8 layer, PyObject* userData, bool useDetour)
 {
+	if (velocity <= 0.f || !std::isfinite(velocity))
+		return 0;
+
 	VECTOR_POS3D_PTR paths_ptr( new std::vector<Position3D>() );
-	navigatePathPoints(*paths_ptr, destination, maxSearchDistance, layer);
+	std::vector<dtPolyRef> polygons;
+	dtPolyRef startPolygon = NavMeshHandle::INVALID_NAVMESH_POLYREF;
+	navigatePathPoints(*paths_ptr, destination, maxSearchDistance, layer, &polygons, useDetour ? &startPolygon : nullptr);
 	if (paths_ptr->size() <= 0)
 	{
 		return 0;
@@ -3588,7 +3739,7 @@ uint32 Entity::navigate(const Position3D& destination, float velocity, float dis
 		// Reuse the active Detour handler during frequent retargeting to avoid a movement gap between ticks.
 		MoveController* pCurrentMoveController = static_cast<MoveController*>(pMoveController_.get());
 		if (pCurrentMoveController->resetNavigate(destination, velocity, distance,
-			faceMovement, maxMoveDistance, paths_ptr, layer, userData, true))
+			faceMovement, maxMoveDistance, maxSearchDistance, paths_ptr, layer, userData, startPolygon, polygons))
 		{
 			return pCurrentMoveController->id();
 		}
@@ -3597,18 +3748,19 @@ uint32 Entity::navigate(const Position3D& destination, float velocity, float dis
 	stopMove();
 
 	KBEShared_ptr<Controller> p(new MoveController(this, NULL));
-	MoveController* pMoveController = static_cast<MoveController*>(p.get());
-	
+	NavigateHandler* handler;
 	if (useDetour)
 	{
-		new NavigateHandler(p, destination, velocity, distance,
-			faceMovement, maxMoveDistance, layer, paths_ptr, userData);
+		handler = new NavigateHandler(p, destination, velocity, distance,
+			faceMovement, maxMoveDistance, layer, paths_ptr, userData, startPolygon, std::move(polygons));
 	}
 	else
 	{
-		new NavigateHandler(p, destination, velocity,
-			distance, faceMovement, maxMoveDistance, paths_ptr, userData);
+		handler = new NavigateHandler(p, destination, velocity,
+			distance, faceMovement, maxMoveDistance, paths_ptr, userData, layer);
+		handler->pathPolygons(std::move(polygons));
 	}
+	handler->maxSearchDistance(maxSearchDistance);
 
 	bool ret = pControllers_->add(p);
 	KBE_ASSERT(ret);
@@ -3907,6 +4059,11 @@ void Entity::onMove(uint32 controllerId, int layer, const Position3D& oldPos, Py
 
 	bufferOrExeCallback(const_cast<char*>("onMove"),
 		Py_BuildValue(const_cast<char*>("(IO)"), controllerId, userarg));
+}
+
+void Entity::onNavigationBlockChanged(const char* change, int layer)
+{
+	bufferOrExeCallback("onNavigationBlockChanged", Py_BuildValue("(si)", change, layer));
 }
 
 //-------------------------------------------------------------------------------------
@@ -4512,6 +4669,7 @@ void Entity::teleportRefEntity(Entity* entity, Position3D& pos, Direction3D& dir
 
 void Entity::moveToLocalSpace(Space& source, Space& target, const Position3D& pos, const Direction3D& dir)
 {
+	clearNavigationBlockCollider();
 	source.removeEntity(this);
 	setPositionAndDirection(pos, dir);
 	target.addEntityAndEnterWorld(this);
@@ -5504,9 +5662,10 @@ void Entity::addToStream(KBEngine::MemoryStream& s, uint64 epoch, bool handoff)
 
 	pyCallbackMgr_.addToStream(s);
 
-	// 仅在有实例状态时扩展 Cell 快照，未使用 AOI 配置的实体保持原格式。
+	// 只有同 Space 交接继承碰撞体；显式跨 Space 传送不迁移旧地图的注册配置。
 	const bool serverView = !pWitness_ && pendingViewRadiusSet_;
-	const uint8 aoiFlags = (aoiFilterOverride_ ? 1 : 0) | (serverView ? 2 : 0);
+	const bool collider = handoff && navigationCollider_.mode != NavigationCollider::None;
+	const uint8 aoiFlags = (aoiFilterOverride_ ? 1 : 0) | (serverView ? 2 : 0) | (collider ? 4 : 0);
 	if (aoiFlags)
 	{
 		s << aoiFlags;
@@ -5518,6 +5677,8 @@ void Entity::addToStream(KBEngine::MemoryStream& s, uint64 epoch, bool handoff)
 		}
 		if (serverView)
 			s << pendingViewRadius_ << pendingViewHysteresisArea_;
+		if (collider)
+			navigationCollider_.write(s);
 	}
 }
 
@@ -5527,16 +5688,17 @@ struct SavedAOIState
 {
 	std::optional<AOIFilter> filter;
 	std::optional<std::pair<float, float>> view;
+	NavigationCollider collider;
 };
 
-bool readAOIState(MemoryStream& s, SavedAOIState& state)
+bool readCellExtensions(MemoryStream& s, SavedAOIState& state, bool handoff)
 {
 	if (!s.length())
 		return true;
 
 	uint8 flags;
 	s >> flags;
-	if (!flags || (flags & ~3))
+	if (!flags || (flags & ~(handoff ? 7 : 3)))
 		return false;
 	if (flags & 1)
 	{
@@ -5571,6 +5733,8 @@ bool readAOIState(MemoryStream& s, SavedAOIState& state)
 			return false;
 		state.view.emplace(radius, hysteresis);
 	}
+	if ((flags & 4) && !state.collider.read(s))
+		return false;
 	return !s.length();
 }
 
@@ -5838,7 +6002,7 @@ std::shared_ptr<Entity::PreparedCellHandoff> Entity::readMigrationSnapshot(Memor
 	if (s.length() < sizeof(CALLBACK_ID) + sizeof(uint32))
 		return {};
 	prepared->callbacks = PY_CALLBACKMGR::readCallbacks(s);
-	return readAOIState(s, prepared->aoi) ? prepared : nullptr;
+	return readCellExtensions(s, prepared->aoi, handoffTarget != nullptr) ? prepared : nullptr;
 }
 
 bool Entity::activateCellHandoff(PreparedCellHandoff& prepared, MemoryStream& snapshot)
@@ -5849,6 +6013,7 @@ bool Entity::activateCellHandoff(PreparedCellHandoff& prepared, MemoryStream& sn
 	topSpeed_ = prepared.topSpeed;
 	topSpeedY_ = prepared.topSpeedY;
 	layer_ = prepared.layer;
+	applyNavigationCollider(prepared.aoi.collider);
 	aoiFilterOverride_ = prepared.aoi.filter ?
 		std::make_unique<AOIFilter>(std::move(*prepared.aoi.filter)) : nullptr;
 	pendingViewRadiusSet_ = prepared.aoi.view.has_value();
@@ -5965,8 +6130,10 @@ void Entity::createFromStream(KBEngine::MemoryStream& s, bool handoff)
 
 	pyCallbackMgr_.createFromStream(s);
 	SavedAOIState aoi;
-	if (readAOIState(s, aoi))
+	if (readCellExtensions(s, aoi, handoff))
 	{
+		if (handoff)
+			applyNavigationCollider(aoi.collider);
 		aoiFilterOverride_ = aoi.filter ? std::make_unique<AOIFilter>(std::move(*aoi.filter)) : nullptr;
 		pendingViewRadiusSet_ = aoi.view.has_value();
 		if (aoi.view)

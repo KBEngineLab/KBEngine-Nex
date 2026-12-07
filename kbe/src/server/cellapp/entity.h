@@ -38,7 +38,9 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "entitydef/entity_component.h"
 #include "server/script_timers.h"	
 #include "server/cell_backup.h"
+#include "navigation_collider.h"
 #include <optional>
+#include <recastnavigation/DetourNavMesh.h>
 	
 namespace KBEngine{
 
@@ -204,7 +206,7 @@ public:
 		脚本获取和设置entity的position 
 	*/
 	INLINE Position3D& position();
-	INLINE void position(const Position3D& pos);
+	INLINE void position(const Position3D& pos, bool exact = false);
 	DECLARE_PY_GETSET_MOTHOD(pyGetPosition, pySetPosition);
 
 	/** 
@@ -231,7 +233,7 @@ public:
 		设置entity方向和位置 
 	*/
 	void setPositionAndDirection(const Position3D& pos, 
-		const Direction3D& dir);
+		const Direction3D& dir, bool exactPosition = false);
 	
 	void onPositionChanged();
 	void onDirectionChanged();
@@ -376,12 +378,33 @@ public:
 	uint32 navigate(const Position3D& destination, float velocity, float distance,
 					float maxMoveDistance, float maxSearchDistance,
 					bool faceMovement, int8 layer, PyObject* userData, bool useDetour = false);
-	bool navigatePathPoints(std::vector<Position3D>& outPaths, const Position3D& destination, float maxSearchDistance, int8 layer);
+	bool navigatePathPoints(std::vector<Position3D>& outPaths, const Position3D& destination,
+		float maxSearchDistance, int8 layer, std::vector<dtPolyRef>* polygons = nullptr,
+		dtPolyRef* startPolygon = nullptr);
 
 	DECLARE_PY_MOTHOD_ARG0(pycanNavigate);
 	DECLARE_PY_MOTHOD_ARG3(pyNavigatePathPoints, PyObject_ptr, float, int8);
 	DECLARE_PY_MOTHOD_ARG8(pyNavigate, PyObject_ptr, float, float, float, float, int8, int8, PyObject_ptr);
 	DECLARE_PY_MOTHOD_ARG8(pyNavigateToDetour, PyObject_ptr, float, float, float, float, int8, int8, PyObject_ptr);
+	DECLARE_PY_MOTHOD_ARG2(pySetNavigationBlockCollider, PyObject_ptr, PyObject_ptr);
+	DECLARE_PY_MOTHOD_ARG2(pySetNavigationAvoidCollider, float, float);
+	DECLARE_PY_MOTHOD_ARG0(pyClearNavigationCollider);
+	DECLARE_PY_GET_MOTHOD(pyGetNavigationColliderMode);
+	const NavigationCollider& navigationCollider() const { return navigationCollider_; }
+	float navigationAvoidanceRadius() const { return navigationCollider_.mode == NavigationCollider::Avoid ? navigationCollider_.width : 0.f; }
+	float navigationAvoidanceHeight() const { return navigationCollider_.height; }
+	void applyNavigationCollider(const NavigationCollider& collider);
+	void clearNavigationBlockCollider();
+	void removeNavigationObstacle();
+	void refreshNavigationObstacle();
+
+private:
+	SmartPointer<class NavigationHandle> obstacleNavHandle_;
+	int obstacleLayer_ = 0;
+	NavigationCollider navigationCollider_;
+	bool registerNavigationObstacle(Space& space, const NavigationCollider& collider);
+
+public:
 
 	/** 
 		entity获得随机点 
@@ -573,6 +596,7 @@ public:
 		entity的一次移动完成 
 	*/
 	void onMove(uint32 controllerId, int layer, const Position3D& oldPos, PyObject* userarg);
+	void onNavigationBlockChanged(const char* change, int layer);
 
 	/** 
 		entity的移动完成 

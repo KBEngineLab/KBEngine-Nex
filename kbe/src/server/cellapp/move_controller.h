@@ -25,6 +25,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "updatable.h"
 #include "moveto_point_handler.h"
 #include "pyscript/scriptobject.h"	
+#include <recastnavigation/DetourNavMesh.h>
 
 namespace KBEngine{
 
@@ -43,7 +44,8 @@ public:
 	std::unique_ptr<MoveToPointHandler> readHandler(MemoryStream& s, std::string* deferredUserArg = nullptr);
 	void activateHandler(std::unique_ptr<MoveToPointHandler> handler);
 	bool resetNavigate(const Position3D& destPos, float velocity, float distance, bool faceMovement,
-		float maxMoveDistance, VECTOR_POS3D_PTR paths_ptr, int8 layer, PyObject* userarg, bool useDetour);
+		float maxMoveDistance, float maxSearchDistance, VECTOR_POS3D_PTR paths_ptr, int8 layer, PyObject* userarg,
+		dtPolyRef startPolygon, std::vector<dtPolyRef>& polygons);
 
 	float velocity() const {
 		return pMoveToPointHandler_->velocity();

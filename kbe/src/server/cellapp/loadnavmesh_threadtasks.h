@@ -24,6 +24,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "common/common.h"
 #include "thread/threadtask.h"
 #include "helper/debug_helper.h"
+#include "navigation/navigation_handle.h"
 
 namespace KBEngine{ 
 
@@ -47,6 +48,8 @@ protected:
 	SPACE_ID spaceID_;
 	uint64 loadGeneration_;
 	std::map< int, std::string > params_;
+	bool privateMapping_ = false;
+	NavigationHandlePtr privateHandle_;
 };
 
 

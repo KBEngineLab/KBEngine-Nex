@@ -69,6 +69,8 @@ public:
 		更新所有的space 
 	*/
 	static void update();
+	static void updateNavigation();
+	static uint64 snapshotPendingNavigationUpdates();
 
 	static size_t size(){ return spaces().size(); }
 	static uint64 snapshotSpaceCount();

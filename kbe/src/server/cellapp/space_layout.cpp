@@ -183,6 +183,7 @@ SpaceLayout::Resources Space::layoutResources() const
 		result.geometryPath = mapping->second;
 	result.loadGeometry = geometryShouldLoad_;
 	result.geometryParams = geometryParams_;
+	result.geometryRevision = geometryRevision_;
 	return result;
 }
 
@@ -257,17 +258,19 @@ void Space::applyLayoutResources(const SpaceLayout::Resources& resources, uint64
 	for (const auto& entry : resources.data)
 		if (entry.first != "_mapping")
 			setSpaceData(entry.first, entry.second);
+	const bool geometryChanged = geometryRevision_ != resources.geometryRevision;
+	geometryRevision_ = resources.geometryRevision;
 	if (resources.geometryPath.empty())
 	{
 		if (!getGeometryPath().empty())
 			unLoadSpaceGeometry();
 	}
-	else if (getGeometryPath() != resources.geometryPath ||
+	else if (geometryChanged || getGeometryPath() != resources.geometryPath ||
 		geometryShouldLoad_ != resources.loadGeometry || geometryParams_ != resources.geometryParams ||
 		(retryGeometry && resources.loadGeometry && pNavHandle_ == NULL && !isGeometryLoading()))
 	{
 		// 同一路径只调整服务端加载参数时保留客户端映射，由几何加载入口更新本地句柄。
-		addSpaceGeometryMapping(resources.geometryPath, resources.loadGeometry, resources.geometryParams);
+		addSpaceGeometryMapping(resources.geometryPath, resources.loadGeometry, resources.geometryParams, geometryChanged);
 	}
 	resourceRevision_ = revision;
 	applyingLayoutResources_ = false;

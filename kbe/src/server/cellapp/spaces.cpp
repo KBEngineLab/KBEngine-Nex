@@ -23,6 +23,8 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "cellapp.h"
 #include "entity.h"
 #include "witness.h"
+#include "navigation/navigation_mesh_handle.h"
+#include "navigation/navigation_tile_cache.h"
 #include "common/performance_probes.h"
 namespace KBEngine{	
 
@@ -176,6 +178,55 @@ PyObject* Spaces::__py_EntitiesForSpace(PyObject* /*self*/, PyObject* args)
 }
 
 //-------------------------------------------------------------------------------------
+void Spaces::updateNavigation()
+{
+	AUTO_SCOPED_PROFILE_LATENCY("navigationUpdate");
+	if (g_performanceProbesEnabled)
+		NavigationTileCache::beginPublicationTick();
+	struct Notification
+	{
+		SPACE_ID spaceID;
+		NavigationHandlePtr handle;
+		NavigationObstacleChange change;
+	};
+	std::vector<Notification> notifications;
+	std::vector<NavigationObstacleChange> changes;
+	auto& app = Cellapp::getSingleton();
+	for (const auto& entry : spaces())
+	{
+		auto handle = entry.second->pNavHandle();
+		if (!entry.second->isGood() || !handle || handle->type() != NavigationHandle::NAV_MESH)
+			continue;
+		changes.clear();
+		static_cast<NavMeshHandle*>(handle.get())->updateTileCaches(&app.threadPool(), changes);
+		for (const auto& change : changes)
+			notifications.push_back({entry.first, handle, change});
+	}
+	// 回调可能销毁 Space 或切换地图，先完成发布，再按当前映射和权威 Entity 投递。
+	for (const auto& notification : notifications)
+	{
+		auto* space = findSpace(notification.spaceID);
+		if (!space || !space->isGood() || space->pNavHandle().get() != notification.handle.get())
+			continue;
+		const auto& change = notification.change;
+		auto* entity = app.findEntity(change.entityID);
+		if (entity && !entity->isDestroyed() && entity->isReal() && entity->spaceID() == notification.spaceID)
+			entity->onNavigationBlockChanged(change.kind, change.layer);
+	}
+}
+
+uint64 Spaces::snapshotPendingNavigationUpdates()
+{
+	uint64 count = 0;
+	for (const auto& entry : spaces())
+	{
+		const auto* handle = entry.second->pNavHandle().get();
+		if (entry.second->isGood() && handle && handle->type() == NavigationHandle::NAV_MESH)
+			count += static_cast<const NavMeshHandle*>(handle)->pendingTileCacheUpdates();
+	}
+	return count;
+}
+
 void Spaces::update()
 {
 	SCOPED_PROFILE(SPACES_UPDATE_PROFILE);

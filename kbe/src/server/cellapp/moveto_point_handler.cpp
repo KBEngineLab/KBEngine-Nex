@@ -184,6 +184,13 @@ bool MoveToPointHandler::update()
 		currpos += movement;
 	}
 	
+	const bool stepAdjusted = adjustNavigationStep(*pEntity, currpos_backup, currpos);
+	if (stepAdjusted)
+	{
+		ret = true;
+		movement = currpos - currpos_backup;
+	}
+
 	// 是否需要改变面向
 	if (faceMovement_)
 	{
@@ -196,7 +203,7 @@ bool MoveToPointHandler::update()
 	
 	// 设置entity的新位置和面向
 	if(!isDestroyed_)
-		pEntity->setPositionAndDirection(currpos, direction);
+		pEntity->setPositionAndDirection(currpos, direction, stepAdjusted);
 
 	// 非navigate都不能确定其在地面上
 	if(!isDestroyed_)

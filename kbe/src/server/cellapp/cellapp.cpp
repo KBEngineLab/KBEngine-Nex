@@ -52,7 +52,9 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "server/teleport_status.h"
 #include "dbmgr/dbmgr_interface.h"
 #include "navigation/navigation.h"
+#include "navigation/navigation_tile_cache.h"
 #include "client_lib/client_interface.h"
+#include "common/kbemalloc.h"
 #include "common/sha1.h"
 #include <cstdio>
 
@@ -73,6 +75,17 @@ Navigation g_navigation;
 namespace
 {
 const size_t ENTITY_TYPE_MAX_LENGTH = 128;
+
+#ifdef USE_JEMALLOC
+uint64 mainThreadAllocatedBytes()
+{
+	// Watcher 在 CellApp 主线程读取，避免在每次移动时采样分配器。
+	uint64 allocated = 0;
+	size_t size = sizeof(allocated);
+	mallctl("thread.allocated", &allocated, &size, nullptr, 0);
+	return allocated;
+}
+#endif
 
 bool canReconnectCellPeer(const Components::ComponentInfos* current, const Components::ComponentInfos& peer)
 {
@@ -374,6 +387,13 @@ bool Cellapp::initializeWatcher()
 	WATCH_OBJECT("load", this, &Cellapp::_getLoad);
 	WATCH_OBJECT("spaceSize", this, &Cellapp::spaceSize);
 	WATCH_OBJECT("spaces/count", &Spaces::snapshotSpaceCount);
+	WATCH_OBJECT("spaces/navigation/workerCpuMicros", &NavigationTileCache::workerCpuMicros);
+	WATCH_OBJECT("spaces/navigation/peakPreparedTileBytes", &NavigationTileCache::peakPreparedTileBytes);
+	WATCH_OBJECT("spaces/navigation/publicationWork", &NavigationTileCache::publicationWork);
+	WATCH_OBJECT("spaces/navigation/pendingUpdates", &Spaces::snapshotPendingNavigationUpdates);
+#ifdef USE_JEMALLOC
+	WATCH_OBJECT("stats/mainThreadAllocatedBytes", &mainThreadAllocatedBytes);
+#endif
 	WATCH_OBJECT("spaces/entities/total", &Spaces::snapshotTotalEntities);
 	WATCH_OBJECT("spaces/entities/max", &Spaces::snapshotMaxEntities);
 	WATCH_OBJECT("spaces/entities/hottestSpaceID", &Spaces::snapshotMaxEntitiesSpaceID);
@@ -631,6 +651,7 @@ void Cellapp::handleGameTick()
 	recoveryInstallsThisTick_ = recoveryBytesThisTick_ = 0;
 	recoveryActivationsThisTick_ = 0;
 	Witness::beginUpdateTick();
+	Spaces::updateNavigation();
 	updatables_.update();
 	Spaces::update();
 	if (!disconnectedCellPeers_.empty())

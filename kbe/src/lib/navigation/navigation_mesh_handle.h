@@ -27,9 +27,13 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "recastnavigation/DetourNavMeshQuery.h"
 #include "recastnavigation/DetourCommon.h"
 #include "recastnavigation/DetourNavMesh.h"
+#include <memory>
 
 namespace KBEngine{
 class MemoryStream;
+class NavigationTileCache;
+struct NavigationObstacleChange;
+namespace thread { class ThreadPool; }
 
 struct NavMeshSetHeader
 {
@@ -57,6 +61,7 @@ class NavMeshHandle : public NavigationHandle
 public:
 	static const int MAX_POLYS = 256;
 	static const int NAV_ERROR_NEARESTPOLY = -2;
+	static const int NAV_ERROR_SEARCH_BUDGET = -3;
 
 	static const long RCN_NAVMESH_VERSION = 1;
 	static const int INVALID_NAVMESH_POLYREF = 0;
@@ -74,6 +79,10 @@ public:
 	int findStraightPath(int layer, const Position3D& start, const Position3D& end, std::vector<Position3D>& paths);
 	int findStraightPath(int layer, const Position3D& start, const Position3D& end,
 		float maxSearchDistance, std::vector<Position3D>& paths);
+	int findStraightPath(int layer, const Position3D& start, const Position3D& end,
+		float maxSearchDistance, std::vector<Position3D>& paths, std::vector<dtPolyRef>* polygons,
+		dtPolyRef* startPolygon = nullptr);
+	bool isPathCurrent(int layer, const std::vector<dtPolyRef>& polygons, dtPolyRef current = 0) const;
 
 	int findRandomPointAroundCircle(int layer, const Position3D& centerPos, std::vector<Position3D>& points, 
 		uint32 max_points, float maxRadius);
@@ -105,9 +114,13 @@ public:
 
 	static NavigationHandle* create(std::string resPath, const std::map< int, std::string >& params);
 	static bool _create(int layer, const std::string& resPath, const std::string& res, NavMeshHandle* pNavMeshHandle);
+	NavigationTileCache* tileCache(int layer) const;
+	void updateTileCaches(thread::ThreadPool* pool, std::vector<NavigationObstacleChange>& changes);
+	std::size_t pendingTileCacheUpdates() const;
 	
 	std::map<int, NavmeshLayer> navmeshLayer;
 private:
+	std::map<int, std::shared_ptr<NavigationTileCache>> tileCaches_;
 	/* Derives overlap polygon of two polygon on the xz-plane.
 		@param[in]		polyVertsA		Vertices of polygon A.
 		@param[in]		nPolyVertsA		Vertices number of polygon A.

@@ -271,6 +271,7 @@ int main()
 	request.resources.scriptModule = "Space";
 	request.resources.geometryPath = "spaces/test";
 	request.resources.loadGeometry = true;
+	request.resources.geometryRevision = 1;
 	request.resources.geometryParams[0] = "world.navmesh";
 	request.resources.data["_mapping"] = request.resources.geometryPath;
 	request.resources.data["weather"] = "\xe9\x9b\xa8";
@@ -316,7 +317,8 @@ int main()
 	Packet decoded;
 	if (!check(decoded.read(encoded) && decoded.layout.validate() &&
 		decoded.resources.data == request.resources.data &&
-		decoded.resources.geometryParams == request.resources.geometryParams, "resource_roundtrip"))
+		decoded.resources.geometryParams == request.resources.geometryParams &&
+		decoded.resources.geometryRevision == request.resources.geometryRevision, "resource_roundtrip"))
 		return 1;
 	// 截断每一个字节位置，确保未完成的布局和资源消息都在读取前被拒绝。
 	for (size_t count = 0; count < encoded.length(); ++count)

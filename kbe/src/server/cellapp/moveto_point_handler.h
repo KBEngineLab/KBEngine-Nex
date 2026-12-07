@@ -28,6 +28,8 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 
 namespace KBEngine{
 
+class Entity;
+
 class MoveToPointHandler : public Updatable
 {
 public:
@@ -77,6 +79,8 @@ public:
 	}
 
 protected:
+	virtual bool adjustNavigationStep(Entity&, const Position3D&, Position3D&) { return false; }
+
 	Position3D destPos_;
 	float velocity_;			// 速度
 	bool faceMovement_;			// 是否不改变面向移动

@@ -30,28 +30,38 @@ namespace
 	}
 }
 
+BoundaryGhosts::Pose::Pose(Entity& entity) : position(entity.position()), direction(entity.direction()),
+	layer(entity.layer()), onGround(entity.isOnGround()), collider(entity.navigationCollider())
+{
+}
+
 bool BoundaryGhosts::Pose::operator==(const Pose& other) const
 {
 	return position.x == other.position.x && position.y == other.position.y && position.z == other.position.z &&
 		direction.dir.x == other.direction.dir.x && direction.dir.y == other.direction.dir.y &&
-		direction.dir.z == other.direction.dir.z && layer == other.layer && onGround == other.onGround;
+		direction.dir.z == other.direction.dir.z && layer == other.layer && onGround == other.onGround &&
+		collider == other.collider;
 }
 
 bool BoundaryGhosts::Pose::read(MemoryStream& stream)
 {
-	uint8 ground = 0;
+	uint8 flags = 0;
 	stream >> position.x >> position.y >> position.z >> direction.dir.x >> direction.dir.y >>
-		direction.dir.z >> layer >> ground;
-	onGround = ground != 0;
-	return ground <= 1 && std::isfinite(position.x) && std::isfinite(position.y) &&
+		direction.dir.z >> layer >> flags;
+	onGround = (flags & 1) != 0;
+	return flags <= 3 && std::isfinite(position.x) && std::isfinite(position.y) &&
 		std::isfinite(position.z) && std::isfinite(direction.dir.x) &&
-		std::isfinite(direction.dir.y) && std::isfinite(direction.dir.z);
+		std::isfinite(direction.dir.y) && std::isfinite(direction.dir.z) && (!(flags & 2) || collider.read(stream));
 }
 
 void BoundaryGhosts::Pose::write(MemoryStream& stream) const
 {
+	// 复用标志位，无碰撞体的普通 Ghost 保持原来的消息大小。
+	const bool hasCollider = collider.mode != NavigationCollider::None;
 	stream << position.x << position.y << position.z << direction.dir.x << direction.dir.y <<
-		direction.dir.z << layer << static_cast<uint8>(onGround);
+		direction.dir.z << layer << static_cast<uint8>((onGround ? 1 : 0) | (hasCollider ? 2 : 0));
+	if (hasCollider)
+		collider.write(stream);
 }
 
 void BoundaryGhosts::Pose::apply(Entity& entity, bool initial) const
@@ -61,6 +71,9 @@ void BoundaryGhosts::Pose::apply(Entity& entity, bool initial) const
 	entity.setBoundaryGhostLayer(layer);
 	entity.isOnGround(onGround);
 	entity.setPositionAndDirection(position, direction);
+	if (entity.isDestroyed())
+		return;
+	entity.applyNavigationCollider(collider);
 	if (initial)
 		entity.updateLastPos();
 	else if (groundChanged && !entity.isDestroyed())
@@ -109,7 +122,7 @@ const char* BoundaryGhosts::checkHandoffSnapshot(Entity& entity, COMPONENT_ID ta
 	auto* channel = peerChannel(target);
 	if (channel && handoffCopyGeneration(entity.id(), target, channel->sessionEpoch()))
 		return nullptr;
-	const Pose pose{entity.position(), entity.direction(), entity.layer(), entity.isOnGround()};
+	const Pose pose(entity);
 	return writeSnapshot(entity, pose, snapshot);
 }
 
@@ -127,8 +140,8 @@ void BoundaryGhosts::refresh(Space& space, Entity& entity, SendTarget* targets, 
 		entity.hasFlags(ENTITY_FLAGS_TELEPORT_START))
 		return;
 
-	const Pose pose{entity.position(), entity.direction(), entity.layer(), entity.isOnGround()};
-	const float distance = g_kbeSrvConfig.getCellApp().ghostDistance;
+	const Pose pose(entity);
+	const float distance = std::max(g_kbeSrvConfig.getCellApp().ghostDistance, pose.collider.boundaryRange());
 	const auto* drainTarget = space.isDrainingCell() && !space.isCellMergeHandoffStopped() ?
 		space.handoffDestination(pose.position.x, pose.position.z, g_componentID) : nullptr;
 	auto entry = outgoing_.find(entity.id());
@@ -409,7 +422,8 @@ void BoundaryGhosts::remove(Space& space, Entity& entity, COMPONENT_ID successor
 bool BoundaryGhosts::retainHandoffSource(Space& space, Entity& entity, uint64 session)
 {
 	// 正在迁入的 Witness 可能尚未计入本地观察者，但客户端仍持有它的引用。
-	if (!intersects(space.localCellBounds(), entity.position(), g_kbeSrvConfig.getCellApp().ghostDistance))
+	const float distance = std::max(g_kbeSrvConfig.getCellApp().ghostDistance, entity.navigationCollider().boundaryRange());
+	if (!intersects(space.localCellBounds(), entity.position(), distance))
 		return false;
 
 	const auto source = entity.realCell();
@@ -429,8 +443,8 @@ bool BoundaryGhosts::retainHandoffSource(Space& space, Entity& entity, uint64 se
 
 void BoundaryGhosts::prepareHandoffCopies(Space& space, Entity& entity, const CellHandoff::CopyPeers& peers)
 {
-	const Pose pose{entity.position(), entity.direction(), entity.layer(), entity.isOnGround()};
-	const float distance = g_kbeSrvConfig.getCellApp().ghostDistance;
+	const Pose pose(entity);
+	const float distance = std::max(g_kbeSrvConfig.getCellApp().ghostDistance, pose.collider.boundaryRange());
 	std::optional<MemoryStream> snapshot;
 	const char* snapshotError = nullptr;
 	for (const auto& [app, cell] : peers)

@@ -355,6 +355,7 @@ struct Resources
 	std::string geometryPath;
 	bool loadGeometry = false;
 	std::map<int, std::string> geometryParams;
+	uint64 geometryRevision = 0;
 
 	void setGeometry(const std::string& path, bool load, const std::map<int, std::string>& params)
 	{
@@ -399,7 +400,7 @@ struct Resources
 	{
 		stream.appendBlob(scriptModule);
 		stream.appendBlob(geometryPath);
-		stream << static_cast<uint8>(loadGeometry) << static_cast<uint16>(geometryParams.size());
+		stream << static_cast<uint8>(loadGeometry) << geometryRevision << static_cast<uint16>(geometryParams.size());
 		for (const auto& entry : geometryParams)
 		{
 			stream << static_cast<int32>(entry.first);
@@ -419,7 +420,7 @@ struct Resources
 		uint16 count = 0;
 		if (!reader.readBlob(scriptModule, 256) || scriptModule.empty() ||
 			!reader.readBlob(geometryPath, 4096) || !reader.read(load) || load > 1 ||
-			!reader.read(count) || count > 64 || (load != 0 && geometryPath.empty()))
+			!reader.read(geometryRevision) || !reader.read(count) || count > 64 || (load != 0 && geometryPath.empty()))
 			return false;
 		loadGeometry = load != 0;
 		for (uint16 i = 0; i < count; ++i)

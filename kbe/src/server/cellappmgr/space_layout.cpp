@@ -993,6 +993,9 @@ void Cellappmgr::onSpaceLayoutRequest(Network::Channel* channel, MemoryStream& s
 			return;
 		// 几何更新只替换映射信息，不能覆盖并发提交且已被管理器排序的其他 SpaceData。
 		Resources next = transaction.resources;
+		if (next.geometryPath != packet.resources.geometryPath || next.loadGeometry != packet.resources.loadGeometry ||
+			next.geometryParams != packet.resources.geometryParams)
+			next.geometryRevision = transaction.revision + 1;
 		next.setGeometry(packet.resources.geometryPath, packet.resources.loadGeometry, packet.resources.geometryParams);
 		if (!next.validate())
 		{

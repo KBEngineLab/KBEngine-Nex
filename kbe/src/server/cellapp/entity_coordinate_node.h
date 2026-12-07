@@ -53,8 +53,10 @@ public:
 	
 	bool delWatcherNode(CoordinateNode* pNode);
 
-	static void entitiesInRange(std::vector<Entity*>& foundEntities, CoordinateNode* rootNode, 
-		const Position3D& orginPos, float radius, int entityUType = -1, const AOIFilter* filter = nullptr);
+	enum class RangeAxes { Spatial, XZ };
+	static void entitiesInRange(std::vector<Entity*>& foundEntities, CoordinateNode* rootNode,
+		const Position3D& originPos, float radius, int entityUType = -1, const AOIFilter* filter = nullptr,
+		RangeAxes axes = RangeAxes::Spatial);
 
 	virtual void onRemove();
 

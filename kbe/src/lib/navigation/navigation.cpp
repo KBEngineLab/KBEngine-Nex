@@ -24,6 +24,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 
 #include "navigation_tile_handle.h"
 #include "navigation_mesh_handle.h"
+#include "navigation_tile_cache.h"
 
 namespace KBEngine{
 
@@ -98,6 +99,22 @@ NavigationHandlePtr Navigation::findNavigation(std::string resPath,
 }
 
 //-------------------------------------------------------------------------------------
+bool Navigation::isTileCacheMapping(const std::string& resPath, const std::map<int, std::string>& params)
+{
+	if (NavigationTileCache::isPackage(resPath))
+		return true;
+	for (const auto& entry : params)
+		if (NavigationTileCache::isPackage(entry.second))
+			return true;
+	return false;
+}
+
+NavigationHandlePtr Navigation::loadTileCacheMapping(const std::string& resPath, const std::map<int, std::string>& params)
+{
+	// 可变网格归加载任务和目标 Space 所有，不进入进程共享的句柄缓存。
+	return NavigationHandlePtr(NavMeshHandle::create(resPath, params));
+}
+
 bool Navigation::hasNavigation(std::string resPath)
 {
 	KBEngine::thread::ThreadGuard tg(&mutex_); 

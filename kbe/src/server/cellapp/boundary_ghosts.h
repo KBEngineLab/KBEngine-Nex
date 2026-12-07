@@ -6,6 +6,7 @@
 #include "network/address.h"
 #include "server/space_layout.h"
 #include "cell_handoff_snapshot.h"
+#include "navigation_collider.h"
 
 namespace KBEngine {
 
@@ -64,10 +65,13 @@ private:
 
 	struct Pose
 	{
+		Pose() = default;
+		explicit Pose(Entity& entity);
 		Position3D position;
 		Direction3D direction;
 		int8 layer = 0;
 		bool onGround = false;
+		NavigationCollider collider;
 
 		bool operator==(const Pose& other) const;
 		bool read(MemoryStream& stream);

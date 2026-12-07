@@ -18,6 +18,8 @@
     "libpq",
     "utfcpp",
     "recastnavigation",
+    "fastlz",
+    { "name": "libzip", "default-features": false },
     "nlohmann-json",
     {
       "name": "libmariadb",

@@ -298,7 +298,16 @@ PyObject* Space::__py_AddSpaceGeometryMapping(PyObject* self, PyObject* args)
 }
 
 //-------------------------------------------------------------------------------------
-bool Space::addSpaceGeometryMapping(std::string respath, bool shouldLoadOnServer, const std::map< int, std::string >& params)
+void Space::invalidateNavigationBlockColliders()
+{
+	// 保留比本地映射更新的跨 Cell 快照，待对应的映射加载完成后再登记。
+	for (const auto& entity : entities_)
+		if (!hasManagedCell() || entity->navigationCollider().geometryRevision < geometryRevision_)
+			entity->clearNavigationBlockCollider();
+}
+
+bool Space::addSpaceGeometryMapping(std::string respath, bool shouldLoadOnServer, const std::map< int, std::string >& params,
+	bool replaceMapping)
 {
 	INFO_MSG(fmt::format("KBEngine::addSpaceGeometryMapping: spaceID={}, respath={}, shouldLoadOnServer={}!\n",
 		id(), respath, shouldLoadOnServer));
@@ -306,11 +315,12 @@ bool Space::addSpaceGeometryMapping(std::string respath, bool shouldLoadOnServer
 	hasGeometry_ = true;
 	if(getGeometryPath() == respath)
 	{
-		if (hasManagedCell() &&
-			(geometryShouldLoad_ != shouldLoadOnServer || geometryParams_ != params))
+		if (replaceMapping || (hasManagedCell() &&
+			(geometryShouldLoad_ != shouldLoadOnServer || geometryParams_ != params)))
 		{
 			++geometryLoadGeneration_;
 			isGeometryLoading_ = false;
+			invalidateNavigationBlockColliders();
 			pNavHandle_.clear();
 			hasNavigationBounds_ = false;
 			geometryShouldLoad_ = shouldLoadOnServer;
@@ -339,6 +349,7 @@ bool Space::addSpaceGeometryMapping(std::string respath, bool shouldLoadOnServer
 	// A path switch immediately invalidates the old task and handle so old geometry is not used before the new mapping completes.
 	++geometryLoadGeneration_;
 	isGeometryLoading_ = false;
+	invalidateNavigationBlockColliders();
 	pNavHandle_.clear();
 	hasNavigationBounds_ = false;
 	geometryShouldLoad_ = shouldLoadOnServer;
@@ -371,6 +382,7 @@ void Space::unLoadSpaceGeometry()
 	// Advance the generation before releasing the handle so queued old tasks cannot attach themselves to this Space again.
 	++geometryLoadGeneration_;
 	isGeometryLoading_ = false;
+	invalidateNavigationBlockColliders();
 	pNavHandle_.clear();
 	hasGeometry_ = false;
 	geometryShouldLoad_ = false;
@@ -401,6 +413,13 @@ void Space::onLoadedSpaceGeometryMapping(const std::string& resPath, uint64 load
 	KBE_ASSERT(isGeometryLoadCurrent(resPath, loadGeneration));
 	isGeometryLoading_ = false;
 	pNavHandle_ = pNavHandle;
+	if (pNavHandle_ && hasManagedCell())
+	{
+		// 邻居的 Ghost 可能先于本 Cell 的导航资源到达。
+		for (const auto& entity : entities_)
+			if (entity->navigationCollider().blocks())
+				entity->refreshNavigationObstacle();
+	}
 	hasNavigationBounds_ = pNavHandle_ && pNavHandle_->getBounds(
 		navigationMinimumX_, navigationMinimumZ_, navigationMaximumX_, navigationMaximumZ_);
 	INFO_MSG(fmt::format("KBEngine::onLoadedSpaceGeometryMapping: spaceID={}, respath={}!\n",
@@ -546,6 +565,7 @@ void Space::addEntityToNode(Entity* pEntity)
 void Space::removeEntity(Entity* pEntity)
 {
 	KBE_ASSERT(pEntity->spaceID() == id());
+	pEntity->removeNavigationObstacle();
 	if (hasManagedCell())
 		boundaryGhosts_.remove(*this, *pEntity);
 

@@ -458,7 +458,8 @@ bool EntityCoordinateNode::delWatcherNode(CoordinateNode* pNode)
 
 //-------------------------------------------------------------------------------------
 void EntityCoordinateNode::entitiesInRange(std::vector<Entity*>& foundEntities, CoordinateNode* rootNode,
-									  const Position3D& originPos, float radius, int entityUType, const AOIFilter* filter)
+									  const Position3D& originPos, float radius, int entityUType,
+									  const AOIFilter* filter, RangeAxes axes)
 {
 	if (!rootNode || !(radius >= 0.f) || (filter && !filter->all() &&
 		(filter->types().empty() || (entityUType >= 0 && !filter->allows(static_cast<ENTITY_SCRIPT_UID>(entityUType))))))
@@ -471,7 +472,7 @@ void EntityCoordinateNode::entitiesInRange(std::vector<Entity*>& foundEntities, 
 	entitiesInAxisRange<CoordinateNodeWrapZ>(entities_Z, rootNode, originPos, radius, entityUType, filter);
 
 	// 查找Y
-	if (CoordinateSystem::hasY)
+	if (axes == RangeAxes::Spatial && CoordinateSystem::hasY)
 	{
 		std::set<Entity*> entities_Y;
 		entitiesInAxisRange<CoordinateNodeWrapY>(entities_Y, rootNode, originPos, radius, entityUType, filter);

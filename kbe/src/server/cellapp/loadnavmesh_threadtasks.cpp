@@ -30,7 +30,11 @@ namespace KBEngine{
 //-------------------------------------------------------------------------------------
 bool LoadNavmeshTask::process()
 {
-	Navigation::getSingleton().loadNavigation(resPath_, params_);
+	privateMapping_ = Navigation::isTileCacheMapping(resPath_, params_);
+	if (privateMapping_)
+		privateHandle_ = Navigation::loadTileCacheMapping(resPath_, params_);
+	else
+		Navigation::getSingleton().loadNavigation(resPath_, params_);
 	return false;
 }
 
@@ -54,7 +58,8 @@ thread::TPTask::TPTaskState LoadNavmeshTask::presentMainThread()
 	}
 	else
 	{
-		NavigationHandlePtr pNavigationHandle = Navigation::getSingleton().findNavigation(resPath_, params_);
+		NavigationHandlePtr pNavigationHandle = privateMapping_ ? privateHandle_ :
+			Navigation::getSingleton().findNavigation(resPath_, params_);
 
 		// 几何映射允许没有服务端导航数据；空句柄仍须完成映射并通知脚本。
 		// 导航文件存在但损坏时，具体加载器负责记录错误，不能把可选数据缺失误报为加载失败。
