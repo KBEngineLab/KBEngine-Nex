@@ -1,0 +1,112 @@
+name: kbengine-nex
+
+x-component: &component
+  image: ${KBE_IMAGE:-kbengine-nex:local}
+  init: true
+  restart: "no"
+  security_opt:
+    - seccomp=./seccomp-io-uring.json
+  environment:
+    KBE_RES_PATH: /var/lib/kbe/:/opt/kbe/kbe/res/:/etc/kbe/:/assets/:/assets/res/
+  volumes:
+    - type: bind
+      source: ${KBE_ASSETS_DIR:?Set KBE_ASSETS_DIR to the game assets directory}
+      target: /assets
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${KBE_KEY_DIR:?Set KBE_KEY_DIR to a private writable key directory}
+      target: /var/lib/kbe/key
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${KBE_CONFIG_FILE:?Set KBE_CONFIG_FILE to a private kbengine.xml}
+      target: /etc/kbe/server/kbengine.xml
+      read_only: true
+      bind:
+        create_host_path: false
+
+# 同一节点上的服务共享网络和 PID 命名空间；不同节点之间相互隔离。
+x-node-1: &node-1
+  <<: *component
+  network_mode: service:machine-1
+  pid: service:machine-1
+
+x-node-2: &node-2
+  <<: *component
+  network_mode: service:machine-2
+  pid: service:machine-2
+
+services:
+  machine-1:
+    <<: *component
+    command: [machine, "--cid=1001", "--gus=1"]
+    ports:
+      - "20013:20013/tcp"
+      - "20015:20015/tcp"
+      - "20005:20005/udp"
+    networks:
+      cluster:
+        ipv4_address: ${KBE_NODE_1_IP:-172.30.163.10}
+  machine-2:
+    <<: *component
+    command: [machine, "--cid=1002", "--gus=11"]
+    networks:
+      cluster:
+        ipv4_address: ${KBE_NODE_2_IP:-172.30.163.20}
+  logger:
+    <<: *node-1
+    command: [logger, "--cid=2001", "--gus=2"]
+  interfaces:
+    <<: *node-1
+    command: [interfaces, "--cid=3001", "--gus=3"]
+    depends_on: [logger]
+  dbmgr:
+    <<: *node-1
+    command: [dbmgr, "--cid=4001", "--gus=4"]
+    depends_on: [interfaces]
+  baseappmgr:
+    <<: *node-1
+    command: [baseappmgr, "--cid=5001", "--gus=5"]
+    depends_on: [dbmgr]
+  cellappmgr:
+    <<: *node-1
+    command: [cellappmgr, "--cid=6001", "--gus=6"]
+    depends_on: [dbmgr]
+  baseapp:
+    <<: *node-1
+    command:
+      - baseapp
+      - --cid=7001
+      - --gus=7
+      - --config=baseapp.externalTcpPort=20015
+      - --config=baseapp.externalUdpPort=20005
+    depends_on: [baseappmgr, cellappmgr]
+  cell-1:
+    <<: *node-1
+    command: [cellapp, "--cid=8001", "--gus=8"]
+    depends_on: [cellappmgr, baseapp]
+  cell-2:
+    <<: *node-2
+    command: [cellapp, "--cid=8002", "--gus=12"]
+    depends_on: [cellappmgr, baseapp]
+  cell-3:
+    <<: *node-1
+    command: [cellapp, "--cid=8003", "--gus=9"]
+    depends_on: [cell-1, cell-2]
+  loginapp:
+    <<: *node-1
+    command:
+      - loginapp
+      - --cid=9001
+      - --gus=10
+      - --config=loginapp.externalTcpPort=20013
+    depends_on: [baseapp, cell-1, cell-2]
+
+networks:
+  cluster:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${KBE_CLUSTER_SUBNET:-172.30.163.0/24}
