@@ -7,22 +7,22 @@ on:
   workflow_dispatch:
     inputs:
       test:
-        description: "Build and test only; do not create a release, tag, or synchronize GitCode"
+        description: "Build and run CTest only; skip packaging, release, and GitCode"
         required: true
         default: false
         type: boolean
-      publish_release:
-        description: "Create or update a GitHub Release after CI passes"
+      skip_release:
+        description: "Skip creating or updating the GitHub Release and release tag"
         required: true
         default: false
         type: boolean
-      sync_gitcode:
-        description: "Synchronize the release and release notes to GitCode"
+      skip_gitcode:
+        description: "Skip all GitCode synchronization"
         required: true
-        default: true
+        default: false
         type: boolean
       tag_name:
-        description: "Release tag when publish_release is enabled, for example v2.8.0"
+        description: "Required for a manual release unless test or skip_release is enabled, for example v2.8.0"
         required: false
         type: string
       release_notes:
@@ -51,6 +51,7 @@ jobs:
     outputs:
       version: ${{ steps.release.outputs.version }}
       is_release: ${{ steps.release.outputs.is_release }}
+      should_package: ${{ steps.release.outputs.should_package }}
       sync_gitcode: ${{ steps.release.outputs.sync_gitcode }}
 
     steps:
@@ -59,8 +60,8 @@ jobs:
         shell: pwsh
         env:
           TEST_INPUT: ${{ inputs.test }}
-          PUBLISH_RELEASE_INPUT: ${{ inputs.publish_release }}
-          SYNC_GITCODE_INPUT: ${{ inputs.sync_gitcode }}
+          SKIP_RELEASE_INPUT: ${{ inputs.skip_release }}
+          SKIP_GITCODE_INPUT: ${{ inputs.skip_gitcode }}
           TAG_NAME_INPUT: ${{ inputs.tag_name }}
           REF_NAME: ${{ github.ref_name }}
         run: |
@@ -68,16 +69,16 @@ jobs:
           $isTag = "${{ github.ref_type }}" -eq "tag"
           $isManual = "${{ github.event_name }}" -eq "workflow_dispatch"
           $isTest = $isManual -and $env:TEST_INPUT -eq "true"
-          $publishManualRelease = $isManual -and $env:PUBLISH_RELEASE_INPUT -eq "true"
-          $syncGitCode = if ($isTest) {
-            $false
-          } elseif ($isManual) {
-            $env:SYNC_GITCODE_INPUT -eq "true"
-          } else {
-            $true
-          }
+          $skipRelease = $isManual -and $env:SKIP_RELEASE_INPUT -eq "true"
+          $skipGitCode = $isManual -and $env:SKIP_GITCODE_INPUT -eq "true"
+          $shouldPackage = -not $isTest
+          $syncGitCode = -not $isTest -and -not $skipGitCode
 
           if ($isTest) {
+            $sha = "${{ github.sha }}"
+            $version = "dev-$($sha.Substring(0, 7))"
+            $isRelease = $false
+          } elseif ($isManual -and $skipRelease) {
             $sha = "${{ github.sha }}"
             $version = "dev-$($sha.Substring(0, 7))"
             $isRelease = $false
@@ -87,9 +88,9 @@ jobs:
               throw "Release tag names must start with v and contain only letters, numbers, dots, underscores, or hyphens."
             }
             $isRelease = $true
-          } elseif ($isManual -and $publishManualRelease) {
+          } elseif ($isManual) {
             if ($manualTag -notmatch '^v[0-9A-Za-z][0-9A-Za-z._-]*$') {
-              throw "tag_name is required when publish_release is enabled; it must start with v and contain only letters, numbers, dots, underscores, or hyphens."
+              throw "tag_name is required for a manual release unless skip_release is enabled; it must start with v and contain only letters, numbers, dots, underscores, or hyphens."
             }
             $version = $manualTag
             $isRelease = $true
@@ -101,10 +102,9 @@ jobs:
 
           "version=$version" >> $env:GITHUB_OUTPUT
           "is_release=$($isRelease.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "should_package=$($shouldPackage.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           "sync_gitcode=$($syncGitCode.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
-          if ($isTest -and $publishManualRelease) {
-            Write-Host "::notice::test=true takes precedence over publish_release; this run will only build and test."
-          }
+          if ($isTest) { Write-Host "::notice::Test mode enabled; packaging, releases, tags, and GitCode synchronization are disabled." }
 
   build:
     name: Build ${{ matrix.platform }}
@@ -339,7 +339,7 @@ jobs:
           done
 
       - name: Install Linux packaging tools
-        if: runner.os == 'Linux' && needs.metadata.outputs.is_release == 'true'
+        if: runner.os == 'Linux' && needs.metadata.outputs.should_package == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -381,8 +381,8 @@ jobs:
             fi
           done
 
-      - name: Package release
-        if: needs.metadata.outputs.is_release == 'true' && runner.os != 'Linux'
+      - name: Package distribution archive
+        if: needs.metadata.outputs.should_package == 'true' && runner.os != 'Linux'
         id: package
         shell: pwsh
         run: |
@@ -432,8 +432,8 @@ jobs:
           "archive=$archivePath" >> $env:GITHUB_OUTPUT
           "archive_name=$(Split-Path $archivePath -Leaf)" >> $env:GITHUB_OUTPUT
 
-      - name: Upload release artifact
-        if: needs.metadata.outputs.is_release == 'true' && runner.os != 'Linux'
+      - name: Upload distribution archive
+        if: needs.metadata.outputs.should_package == 'true' && runner.os != 'Linux'
         uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.package.outputs.archive_name }}
@@ -442,8 +442,8 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Package Linux release
-        if: runner.os == 'Linux' && needs.metadata.outputs.is_release == 'true'
+      - name: Package Linux distribution
+        if: runner.os == 'Linux' && needs.metadata.outputs.should_package == 'true'
         shell: bash
         env:
           VERSION: ${{ needs.metadata.outputs.version }}
@@ -451,8 +451,8 @@ jobs:
           set -euo pipefail
           sh ./install/package_linux.sh "$VERSION" "$GITHUB_WORKSPACE/dist" "${{ matrix.package_format }}"
 
-      - name: Upload Linux tarball
-        if: runner.os == 'Linux' && matrix.include_tarball && needs.metadata.outputs.is_release == 'true'
+      - name: Upload Linux tarball artifact
+        if: runner.os == 'Linux' && matrix.include_tarball && needs.metadata.outputs.should_package == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: KBEngine-Nex-${{ needs.metadata.outputs.version }}-linux-x86_64.tar.gz
@@ -461,8 +461,8 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Upload Linux DEB
-        if: runner.os == 'Linux' && matrix.package_format == 'deb' && needs.metadata.outputs.is_release == 'true'
+      - name: Upload Linux DEB artifact
+        if: runner.os == 'Linux' && matrix.package_format == 'deb' && needs.metadata.outputs.should_package == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: KBEngine-Nex-${{ needs.metadata.outputs.version }}-linux-x86_64.deb
@@ -471,8 +471,8 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Upload Linux RPM
-        if: runner.os == 'Linux' && matrix.package_format == 'rpm' && needs.metadata.outputs.is_release == 'true'
+      - name: Upload Linux RPM artifact
+        if: runner.os == 'Linux' && matrix.package_format == 'rpm' && needs.metadata.outputs.should_package == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: KBEngine-Nex-${{ needs.metadata.outputs.version }}-linux-x86_64.rpm
@@ -483,7 +483,7 @@ jobs:
 
   package-smoke:
     name: Install ${{ matrix.package }} on ${{ matrix.distro }} ${{ matrix.version }}
-    if: needs.metadata.outputs.is_release == 'true'
+    if: needs.metadata.outputs.should_package == 'true'
     needs:
       - metadata
       - build
@@ -529,7 +529,7 @@ jobs:
             version: "10"
             image: quay.io/centos/centos:stream10
             package: rpm
-          - distro: RHEL 10 (UBI image)
+          - distro: Red Hat UBI
             version: "10"
             image: registry.access.redhat.com/ubi10/ubi
             package: rpm
@@ -637,10 +637,17 @@ jobs:
           fi
 
   publish-gitcode:
-    name: Publish GitCode Release
-    if: needs.metadata.outputs.is_release == 'true' && needs.metadata.outputs.sync_gitcode == 'true'
+    name: Synchronize GitCode
+    if: >-
+      always() &&
+      needs.metadata.outputs.sync_gitcode == 'true' &&
+      needs.build.result == 'success' &&
+      (needs.package-smoke.result == 'success' || needs.package-smoke.result == 'skipped') &&
+      (needs.publish.result == 'success' || needs.publish.result == 'skipped')
     needs:
       - metadata
+      - build
+      - package-smoke
       - publish
     runs-on: ubuntu-latest
     env:
@@ -668,6 +675,7 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ needs.metadata.outputs.version }}
+          IS_RELEASE: ${{ needs.metadata.outputs.is_release }}
         run: |
           set -euo pipefail
 
@@ -675,15 +683,17 @@ jobs:
             '+refs/heads/*:refs/remotes/origin/*' \
             '+refs/tags/*:refs/tags/*'
 
-          release_commit="$(git rev-parse HEAD)"
-          if ! git rev-parse --verify "refs/tags/$VERSION^{commit}" >/dev/null 2>&1; then
-            git tag --annotate "$VERSION" "$release_commit" --message "Release $VERSION"
-          fi
+          if [ "$IS_RELEASE" = "true" ]; then
+            release_commit="$(git rev-parse HEAD)"
+            if ! git rev-parse --verify "refs/tags/$VERSION^{commit}" >/dev/null 2>&1; then
+              git tag --annotate "$VERSION" "$release_commit" --message "Release $VERSION"
+            fi
 
-          tag_commit="$(git rev-parse "refs/tags/$VERSION^{commit}")"
-          if [ "$tag_commit" != "$release_commit" ]; then
-            echo "::error::Release tag $VERSION points to $tag_commit instead of $release_commit."
-            exit 1
+            tag_commit="$(git rev-parse "refs/tags/$VERSION^{commit}")"
+            if [ "$tag_commit" != "$release_commit" ]; then
+              echo "::error::Release tag $VERSION points to $tag_commit instead of $release_commit."
+              exit 1
+            fi
           fi
 
           git remote add gitcode \
@@ -701,9 +711,14 @@ jobs:
           fi
 
           git push gitcode "${branch_refspecs[@]}"
-          git push gitcode '+refs/tags/*:refs/tags/*'
+          if [ "$IS_RELEASE" = "true" ]; then
+            git push gitcode '+refs/tags/*:refs/tags/*'
+          else
+            echo "Release creation is disabled; synchronized branches without pushing tags."
+          fi
 
       - name: Download published GitHub Release
+        if: needs.metadata.outputs.is_release == 'true'
         shell: sh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -734,6 +749,7 @@ jobs:
           (cd dist && sha256sum --check SHA256SUMS.txt)
 
       - name: Create GitCode Release
+        if: needs.metadata.outputs.is_release == 'true'
         shell: bash
         env:
           VERSION: ${{ needs.metadata.outputs.version }}
@@ -795,6 +811,7 @@ jobs:
           rm -f "$response_file"
 
       - name: Upload GitCode Release attachments
+        if: needs.metadata.outputs.is_release == 'true'
         shell: bash
         env:
           VERSION: ${{ needs.metadata.outputs.version }}
