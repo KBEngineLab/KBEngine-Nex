@@ -244,11 +244,25 @@ jobs:
           call install\install_windows.bat %BUILD_CONFIG%
           if errorlevel 1 exit /b %errorlevel%
 
+      - name: Select vcpkg CTest on Ubuntu
+        if: matrix.platform == 'linux-ubuntu'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake_path="$(kbe/vcpkg/vcpkg fetch cmake --x-stderr-status | tail -n 1)"
+          cmake_bin_dir="$(dirname "$cmake_path")"
+          if [[ ! -x "$cmake_bin_dir/ctest" ]]; then
+            echo "[ERROR] CTest was not found next to the vcpkg-managed CMake: $cmake_bin_dir" >&2
+            exit 1
+          fi
+          echo "$cmake_bin_dir" >> "$GITHUB_PATH"
+
       - name: Run CTest on Linux
         if: runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
+          ctest --version
           cd kbe/src
           ctest --preset "${{ matrix.test_preset }}"
 
