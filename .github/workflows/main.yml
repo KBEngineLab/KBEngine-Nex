@@ -482,7 +482,7 @@ jobs:
           retention-days: 14
 
   package-smoke:
-    name: Install ${{ matrix.package }} on ${{ matrix.image }}
+    name: Install ${{ matrix.package }} on ${{ matrix.distro }} ${{ matrix.version }}
     if: needs.metadata.outputs.is_release == 'true'
     needs:
       - metadata
@@ -493,19 +493,45 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - image: ubuntu:22.04
+          - distro: Ubuntu
+            version: "22.04"
+            image: ubuntu:22.04
             package: deb
-          - image: ubuntu:24.04
+          - distro: Ubuntu
+            version: "24.04"
+            image: ubuntu:24.04
             package: deb
-          - image: debian:12
+          - distro: Ubuntu
+            version: "26.04"
+            image: ubuntu:26.04
             package: deb
-          - image: rockylinux:9
+          - distro: Debian
+            version: "12"
+            image: debian:12
+            package: deb
+          - distro: Debian
+            version: "13"
+            image: debian:13
+            package: deb
+          - distro: Rocky Linux
+            version: "9"
+            image: rockylinux:9
             package: rpm
-          - image: quay.io/centos/centos:stream9
+          - distro: Rocky Linux
+            version: "10"
+            image: rockylinux:10
             package: rpm
-          - image: quay.io/centos/centos:stream10
+          - distro: CentOS Stream
+            version: "9"
+            image: quay.io/centos/centos:stream9
             package: rpm
-          - image: registry.access.redhat.com/ubi9/ubi
+          - distro: CentOS Stream
+            version: "10"
+            image: quay.io/centos/centos:stream10
+            package: rpm
+          - distro: RHEL 10 (UBI image)
+            version: "10"
+            image: registry.access.redhat.com/ubi10/ubi
             package: rpm
 
     steps:
