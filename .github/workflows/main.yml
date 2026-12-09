@@ -6,14 +6,29 @@ on:
       - "v*"
   workflow_dispatch:
     inputs:
+      test:
+        description: "Build and test only; do not create a release, tag, or synchronize GitCode"
+        required: true
+        default: false
+        type: boolean
       publish_release:
         description: "Create or update a GitHub Release after CI passes"
         required: true
         default: false
         type: boolean
+      sync_gitcode:
+        description: "Synchronize the release and release notes to GitCode"
+        required: true
+        default: true
+        type: boolean
       tag_name:
         description: "Release tag when publish_release is enabled, for example v2.8.0"
         required: false
+        type: string
+      release_notes:
+        description: "Release notes for the GitHub and GitCode releases"
+        required: false
+        default: "Release binaries for Windows, Linux, and macOS."
         type: string
 
 permissions:
@@ -36,19 +51,38 @@ jobs:
     outputs:
       version: ${{ steps.release.outputs.version }}
       is_release: ${{ steps.release.outputs.is_release }}
+      sync_gitcode: ${{ steps.release.outputs.sync_gitcode }}
 
     steps:
       - name: Resolve version and release mode
         id: release
         shell: pwsh
+        env:
+          TEST_INPUT: ${{ inputs.test }}
+          PUBLISH_RELEASE_INPUT: ${{ inputs.publish_release }}
+          SYNC_GITCODE_INPUT: ${{ inputs.sync_gitcode }}
+          TAG_NAME_INPUT: ${{ inputs.tag_name }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          $manualTag = "${{ inputs.tag_name }}"
+          $manualTag = $env:TAG_NAME_INPUT
           $isTag = "${{ github.ref_type }}" -eq "tag"
           $isManual = "${{ github.event_name }}" -eq "workflow_dispatch"
-          $publishManualRelease = "${{ inputs.publish_release }}" -eq "true"
+          $isTest = $isManual -and $env:TEST_INPUT -eq "true"
+          $publishManualRelease = $isManual -and $env:PUBLISH_RELEASE_INPUT -eq "true"
+          $syncGitCode = if ($isTest) {
+            $false
+          } elseif ($isManual) {
+            $env:SYNC_GITCODE_INPUT -eq "true"
+          } else {
+            $true
+          }
 
-          if ($isTag) {
-            $version = "${{ github.ref_name }}"
+          if ($isTest) {
+            $sha = "${{ github.sha }}"
+            $version = "dev-$($sha.Substring(0, 7))"
+            $isRelease = $false
+          } elseif ($isTag) {
+            $version = $env:REF_NAME
             if ($version -notmatch '^v[0-9A-Za-z][0-9A-Za-z._-]*$') {
               throw "Release tag names must start with v and contain only letters, numbers, dots, underscores, or hyphens."
             }
@@ -67,6 +101,10 @@ jobs:
 
           "version=$version" >> $env:GITHUB_OUTPUT
           "is_release=$($isRelease.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "sync_gitcode=$($syncGitCode.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          if ($isTest -and $publishManualRelease) {
+            Write-Host "::notice::test=true takes precedence over publish_release; this run will only build and test."
+          }
 
   build:
     name: Build ${{ matrix.platform }}
@@ -547,8 +585,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.metadata.outputs.version }}
+          RELEASE_NOTES_INPUT: ${{ inputs.release_notes }}
         run: |
           set -eu
+          release_notes="${RELEASE_NOTES_INPUT:-Release binaries for Windows, Linux, and macOS.}"
           if gh release view "$VERSION" >/dev/null 2>&1; then
             gh release upload "$VERSION" \
               dist/KBEngine-Nex-*.zip \
@@ -557,6 +597,7 @@ jobs:
               dist/KBEngine-Nex-*.rpm \
               dist/SHA256SUMS.txt \
               --clobber
+            gh release edit "$VERSION" --notes "$release_notes"
           else
             gh release create "$VERSION" \
               dist/KBEngine-Nex-*.zip \
@@ -566,12 +607,12 @@ jobs:
               dist/SHA256SUMS.txt \
               --target "$GITHUB_SHA" \
               --title "KBEngine Nex $VERSION" \
-              --notes "Release binaries for Windows, Linux, and macOS."
+              --notes "$release_notes"
           fi
 
   publish-gitcode:
     name: Publish GitCode Release
-    if: needs.metadata.outputs.is_release == 'true'
+    if: needs.metadata.outputs.is_release == 'true' && needs.metadata.outputs.sync_gitcode == 'true'
     needs:
       - metadata
       - publish
@@ -695,7 +736,29 @@ jobs:
               echo "Created GitCode Release $VERSION."
               ;;
             409)
-              echo "GitCode Release $VERSION already exists; its attachments will be refreshed."
+              echo "GitCode Release $VERSION already exists; updating its notes and refreshing attachments."
+              update_payload="$(jq \
+                --arg version "$VERSION" \
+                --arg body "$(jq -r '.body // ""' github-release.json)" \
+                '{
+                  name: (.name // ("KBEngine Nex " + $version)),
+                  body: $body,
+                  release_status: "latest"
+                }' github-release.json)"
+              update_file="$(mktemp)"
+              update_http_code="$(curl --silent --show-error \
+                --output "$update_file" \
+                --write-out '%{http_code}' \
+                --request PATCH \
+                --header 'Content-Type: application/json' \
+                --data "$update_payload" \
+                "https://api.gitcode.com/api/v5/repos/${GITCODE_OWNER}/${GITCODE_REPO}/releases/${VERSION}?access_token=${GITCODE_TOKEN}")"
+              if [ "$update_http_code" != "200" ]; then
+                echo "::error::Updating GitCode Release $VERSION failed with HTTP $update_http_code."
+                cat "$update_file"
+                exit 1
+              fi
+              rm -f "$update_file"
               ;;
             *)
               echo "::error::Creating GitCode Release $VERSION failed with HTTP $http_code."
