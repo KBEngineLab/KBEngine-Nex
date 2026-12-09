@@ -50,18 +50,37 @@ kbe/src/out/build/windows-vs2026
 
 也可以显式使用 POSIX shell：`sh install/install_linux.sh Release`。
 
-脚本会在配置 CMake 前识别 `apt-get`、`dnf`、`yum`、`zypper`、`pacman` 或 `apk`。依赖检测沿用 Nex 已验证的候选包机制：先检查候选包是否已经安装，仅在全部候选都缺失时按顺序尝试对应发行版包名。非 root 用户需要可用的 `sudo`。对于只读 CI 镜像或已经预配依赖的环境，可以设置 `KBE_SKIP_SYSTEM_DEPS=1` 跳过安装，但脚本仍会验证所有必需工具。
+脚本会在配置 CMake 前识别 `apt-get`、`dnf`、`yum`、`zypper`、`pacman` 或 `apk`，交给 `install/linux/` 下对应的脚本安装该包管理器所用的依赖。非 root 用户需要可用的 `sudo`。已预配依赖的环境可以设置 `KBE_SKIP_SYSTEM_DEPS=1`，安装入口仍会检查必需工具。
 
 Arch Linux 为避免部分升级，更新软件包索引时会执行 `pacman -Syu`。由外部流程统一维护系统版本时，请设置 `KBE_SKIP_PACKAGE_UPDATE=1`。
 
 Linux 构建要求 CMake 3.25 或更高版本。如果系统软件源提供的版本过旧，脚本会通过仓库内 vcpkg 获取受管的 CMake，不会替换系统 CMake。
 
-WSL2 使用宿主机代理时，先将代理地址替换为实际网关，例如：
+Linux 构建需要宿主机提供 Python 3.7 或更新版本，供 vcpkg 的 Meson 构建工具编译 `libpq` 时使用。`install_linux.sh` 会在安装其他依赖前检查 `python3` 及其版本；缺失或版本过低时会提示，不会自动安装。引擎运行时使用的 Python 仍由 vcpkg 构建和部署，与这个宿主构建工具相互独立。Python 开发头文件不作为系统依赖安装。CPython 的 vcpkg 移植需要 Autoconf 2.71 或更新版本，系统版本不足时构建脚本会在临时目录准备该版本。
+
+## Linux 发布包
+
+GitHub Release 提供 `.deb`、`.rpm` 和原有 `tar.gz`。DEB/RPM 包将程序安装到 `/opt/kbengine-nex`，保留 `kbe/`、`docs/` 和项目脚本的目录结构。
+
+Ubuntu 22.04 或更新版本、Debian 12 或更新版本：
 
 ```bash
-export https_proxy=http://172.18.16.1:7897
-export http_proxy=http://172.18.16.1:7897
+sudo apt install ./KBEngine-Nex-<版本>-linux-x86_64.deb
 ```
+
+EL 9 及更新版本（包括 RHEL、CentOS Stream、Rocky Linux 和 AlmaLinux）：
+
+```bash
+sudo dnf install ./KBEngine-Nex-<版本>-linux-x86_64.rpm
+```
+
+从自己的工作目录运行项目生成脚本，生成的文件保存在当前目录下的 `server_assets/`：
+
+```bash
+sh /opt/kbengine-nex/new_assets.sh
+```
+
+
 
 ## macOS
 
@@ -82,6 +101,3 @@ macOS 需要先安装 Xcode Command Line Tools 和 Homebrew。脚本会先检查
 
 脚本不会对已有 vcpkg 工作区执行 `reset --hard` 或自动拉取，避免覆盖本地修改；需要升级时请显式操作 `kbe/vcpkg`。
 
-## GitHub Actions
-
-在 GitHub 的 **Actions > Build and release > Run workflow** 中手动运行时，`publish_release` 默认为关闭。保持关闭只会执行三平台构建、CTest 和运行库检查，不会创建标签、产物包或 GitHub Release。需要正式发布时再启用 `publish_release` 并填写 `tag_name`。

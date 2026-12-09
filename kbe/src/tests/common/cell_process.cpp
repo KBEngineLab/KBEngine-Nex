@@ -2,6 +2,9 @@
 #include "server/cell_process_message.h"
 
 #include <cstdio>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 
 namespace
 {
@@ -75,14 +78,22 @@ bool testMessage()
 
 bool testProcessWatch()
 {
-#if KBE_PLATFORM == PLATFORM_WIN32 || defined(__linux__)
+#if KBE_PLATFORM == PLATFORM_WIN32 || (defined(__linux__) && defined(SYS_pidfd_open))
 	const auto self = ProcessIdentity::current();
 	auto wrong = self;
 	++wrong.started;
 	if (!check(!ProcessWatch::open(wrong), "reject_wrong_start"))
 		return false;
 	auto watch = ProcessWatch::open(self);
-	if (!check(watch && !watch->exited() && !watch->terminate(), "watch_running_process"))
+	if (!check(static_cast<bool>(watch), "open_running_process"))
+		std::fprintf(stderr, "CELL_PROCESS_TEST_DIAGNOSTIC pid=%u started=%llu namespace=%llu\n",
+			self.pid, static_cast<unsigned long long>(self.started),
+			static_cast<unsigned long long>(self.pidNamespace));
+	if (!watch)
+		return false;
+	if (!check(!watch->exited(), "running_process_not_exited"))
+		return false;
+	if (!check(!watch->terminate(), "cannot_terminate_unrelated_process"))
 		return false;
 	auto other = ProcessWatch::open(self, true);
 	return check(other && !other->terminate(), "only_cellapp_can_be_terminated");

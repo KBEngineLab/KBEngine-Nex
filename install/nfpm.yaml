@@ -1,0 +1,21 @@
+name: kbengine-nex
+arch: amd64
+platform: linux
+version: ${KBE_PACKAGE_VERSION}
+maintainer: KBEngine Nex contributors
+description: KBEngine Nex game server engine
+vendor: KBEngineLab
+homepage: https://github.com/KBEngineLab/KBEngine-Nex
+license: GPL-3.0-or-later
+contents:
+  - src: ${KBE_PACKAGE_ROOT}/
+    dst: /opt/kbengine-nex
+    type: tree
+    expand: true
+overrides:
+  deb:
+    depends:
+      - libc6 (>= 2.35)
+  rpm:
+    depends:
+      - glibc >= 2.34

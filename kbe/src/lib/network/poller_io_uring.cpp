@@ -848,7 +848,13 @@ bool IoUringPoller::armCancel(uint64 requestId)
 	sqe->opcode = IORING_OP_ASYNC_CANCEL;
 	sqe->fd = -1;
 	sqe->addr = requestId;
+#if defined(IORING_ASYNC_CANCEL_USERDATA)
 	sqe->cancel_flags = IORING_ASYNC_CANCEL_USERDATA;
+#else
+	// Older io_uring UAPI headers define user_data matching as the default.
+	// 较旧的 io_uring UAPI 头文件默认按 user_data 匹配，因此无需设置标志。
+	sqe->cancel_flags = 0;
+#endif
 	// The high bit distinguishes cancel completions while the low bits preserve
 	// the immutable request ID for diagnostics. Request IDs never use this bit.
 	// 最高位区分取消 completion，低位保留不可复用的请求 ID；普通请求永不使用该位。

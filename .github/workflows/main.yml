@@ -49,6 +49,9 @@ jobs:
 
           if ($isTag) {
             $version = "${{ github.ref_name }}"
+            if ($version -notmatch '^v[0-9A-Za-z][0-9A-Za-z._-]*$') {
+              throw "Release tag names must start with v and contain only letters, numbers, dots, underscores, or hyphens."
+            }
             $isRelease = $true
           } elseif ($isManual -and $publishManualRelease) {
             if ($manualTag -notmatch '^v[0-9A-Za-z][0-9A-Za-z._-]*$') {
@@ -69,6 +72,7 @@ jobs:
     name: Build ${{ matrix.platform }}
     needs: metadata
     runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container || null }}
     timeout-minutes: 360
     strategy:
       fail-fast: false
@@ -76,24 +80,60 @@ jobs:
         include:
           - platform: windows-x64
             os: windows-2022
+            cache_os: windows-2022
             test_preset: windows-ninja-release
             archive_ext: zip
-          - platform: linux
+          - platform: linux-ubuntu
             os: ubuntu-24.04
+            container: ubuntu:22.04
+            cache_os: ubuntu-22.04
+            package_format: deb
+            include_tarball: true
+            test_preset: linux-release
+            archive_ext: tar.gz
+          - platform: linux-rocky
+            os: ubuntu-24.04
+            container: rockylinux:9
+            cache_os: rockylinux-9
+            package_format: rpm
+            include_tarball: false
             test_preset: linux-release
             archive_ext: tar.gz
           - platform: macos
             os: macos-latest
+            cache_os: macos
             test_preset: macos-release
             archive_ext: tar.gz
 
     steps:
+      - name: Prepare Ubuntu Linux container
+        if: runner.os == 'Linux' && matrix.container == 'ubuntu:22.04'
+        shell: bash
+        run: |
+          set -euo pipefail
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y git curl jq zstd
+
+      - name: Prepare Rocky Linux 9 container
+        if: runner.os == 'Linux' && matrix.container == 'rockylinux:9'
+        shell: bash
+        run: dnf install -y git curl jq zstd
+
       - name: Checkout
         uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - name: Resolve pinned vcpkg revision
+      - name: Resolve pinned vcpkg revision on Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          baseline="$(jq -er '."builtin-baseline"' kbe/src/vcpkg.json)"
+          echo "KBE_VCPKG_REF=$baseline" >> "$GITHUB_ENV"
+
+      - name: Resolve pinned vcpkg revision on Windows and macOS
+        if: runner.os != 'Linux'
         shell: pwsh
         run: |
           $mainManifest = Get-Content "kbe/src/vcpkg.json" -Raw | ConvertFrom-Json
@@ -109,11 +149,23 @@ jobs:
           path: |
             .cache/vcpkg-binaries
             .cache/vcpkg-downloads
-          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('kbe/src/vcpkg.json', 'kbe/src/cmake/vcpkg-triplets/*.cmake') }}
+          key: vcpkg-${{ matrix.cache_os }}-${{ runner.arch }}-${{ hashFiles('kbe/src/vcpkg.json', 'kbe/src/cmake/vcpkg-triplets/*.cmake') }}
           restore-keys: |
-            vcpkg-${{ runner.os }}-${{ runner.arch }}-
+            vcpkg-${{ matrix.cache_os }}-${{ runner.arch }}-
 
-      - name: Prepare vcpkg cache directories
+      - name: Prepare vcpkg cache directories on Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          downloads="${GITHUB_WORKSPACE}/.cache/vcpkg-downloads"
+          binary_cache="${GITHUB_WORKSPACE}/.cache/vcpkg-binaries"
+          mkdir -p "$downloads" "$binary_cache"
+          echo "VCPKG_DOWNLOADS=$downloads" >> "$GITHUB_ENV"
+          echo "VCPKG_BINARY_SOURCES=clear;files,$binary_cache,readwrite" >> "$GITHUB_ENV"
+
+      - name: Prepare vcpkg cache directories on Windows and macOS
+        if: runner.os != 'Linux'
         shell: pwsh
         run: |
           $binaryCache = Join-Path $env:GITHUB_WORKSPACE ".cache/vcpkg-binaries"
@@ -150,7 +202,16 @@ jobs:
           call install\install_windows.bat %BUILD_CONFIG%
           if errorlevel 1 exit /b %errorlevel%
 
-      - name: Run CTest
+      - name: Run CTest on Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd kbe/src
+          ctest --preset "${{ matrix.test_preset }}"
+
+      - name: Run CTest on Windows and macOS
+        if: runner.os != 'Linux'
         shell: pwsh
         run: |
           Push-Location "kbe/src"
@@ -174,7 +235,21 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      - name: Verify server binaries
+      - name: Verify Linux server binaries
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in machine baseappmgr cellappmgr dbmgr loginapp baseapp cellapp bots logger interfaces kbcmd; do
+            test -f "kbe/bin/server/$name" || {
+              echo "[ERROR] Missing server binary: kbe/bin/server/$name" >&2
+              exit 1
+            }
+          done
+          find kbe/bin/server -maxdepth 1 -type f -printf '%f %s bytes\n' | sort
+
+      - name: Verify Windows and macOS server binaries
+        if: runner.os != 'Linux'
         shell: pwsh
         run: |
           $suffix = if ("${{ runner.os }}" -eq "Windows") { ".exe" } else { "" }
@@ -215,7 +290,8 @@ jobs:
               case "$(basename "$binary")" in
                 libpython3*.so*) ;;
                 *)
-                  if ! printf '%s\n' "$dynamic_tags" | grep -E '(RPATH|RUNPATH)' | grep -Fq '$ORIGIN'; then
+                  origin_token="$(printf '\044ORIGIN')"
+                  if ! printf '%s\n' "$dynamic_tags" | grep -E '(RPATH|RUNPATH)' | grep -Fq "$origin_token"; then
                     echo "[ERROR] Missing relocatable \$ORIGIN runtime path in $binary" >&2
                     exit 1
                   fi
@@ -224,52 +300,30 @@ jobs:
             fi
           done
 
-      - name: Bundle Linux runtime libraries
+      - name: Install Linux packaging tools
         if: runner.os == 'Linux' && needs.metadata.outputs.is_release == 'true'
-        shell: sh
+        shell: bash
         run: |
-          set -eu
-          sudo apt-get update
-          sudo apt-get install -y patchelf
-          lib_dir="kbe/bin/server/lib"
-          mkdir -p "$lib_dir"
-          : > /tmp/kbe-runtime-libs.txt
-
-          for binary in kbe/bin/server/*; do
-            if [ -f "$binary" ] && file "$binary" | grep -q "ELF"; then
-              ldd "$binary" | awk '
-                /=> \// { print $3 }
-                /^[[:space:]]*\// { print $1 }
-              ' >> /tmp/kbe-runtime-libs.txt
-            fi
-          done
-
-          sort -u /tmp/kbe-runtime-libs.txt | while IFS= read -r library; do
-            [ -n "$library" ] || continue
-            [ -f "$library" ] || continue
-            base="$(basename "$library")"
-            case "$base" in
-              libpython3*.so*)
-                # Python 已由构建部署到可执行文件同目录，不在 server/lib 中保留重复副本。
-                # Python is already deployed beside the executables; do not duplicate it in server/lib.
-                continue
-                ;;
-              ld-linux*.so.*|libc.so.*|libm.so.*|libdl.so.*|libpthread.so.*|librt.so.*|libresolv.so.*|linux-vdso*.so.*)
-                continue
-                ;;
-            esac
-            cp -L "$library" "$lib_dir/"
-          done
-
-          for binary in kbe/bin/server/*; do
-            if [ -f "$binary" ] && file "$binary" | grep -q "ELF"; then
-              patchelf --set-rpath '$ORIGIN/lib:$ORIGIN' "$binary"
-            fi
-          done
-
-          echo "::group::Bundled Linux runtime libraries"
-          find "$lib_dir" -maxdepth 1 -type f -printf '%f\n' | sort
-          echo "::endgroup::"
+          set -euo pipefail
+          if command -v dnf >/dev/null 2>&1; then
+            dnf install -y epel-release
+            dnf install -y patchelf
+          elif command -v apt-get >/dev/null 2>&1; then
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y patchelf
+          else
+            echo "[ERROR] Unsupported Linux package manager for packaging tools." >&2
+            exit 1
+          fi
+          version="2.49.0"
+          archive="nfpm_${version}_Linux_x86_64.tar.gz"
+          base_url="https://github.com/goreleaser/nfpm/releases/download/v${version}"
+          curl --fail --location --retry 3 --output "$archive" "$base_url/$archive"
+          curl --fail --location --retry 3 --output checksums.txt "$base_url/checksums.txt"
+          sha256sum --ignore-missing --check checksums.txt
+          tar -xzf "$archive" nfpm
+          install -m 0755 nfpm "$RUNNER_TEMP/nfpm"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
 
       - name: Audit macOS runtime dependencies
         if: runner.os == 'macOS'
@@ -290,7 +344,7 @@ jobs:
           done
 
       - name: Package release
-        if: needs.metadata.outputs.is_release == 'true'
+        if: needs.metadata.outputs.is_release == 'true' && runner.os != 'Linux'
         id: package
         shell: pwsh
         run: |
@@ -341,7 +395,7 @@ jobs:
           "archive_name=$(Split-Path $archivePath -Leaf)" >> $env:GITHUB_OUTPUT
 
       - name: Upload release artifact
-        if: needs.metadata.outputs.is_release == 'true'
+        if: needs.metadata.outputs.is_release == 'true' && runner.os != 'Linux'
         uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.package.outputs.archive_name }}
@@ -350,12 +404,112 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Package Linux release
+        if: runner.os == 'Linux' && needs.metadata.outputs.is_release == 'true'
+        shell: bash
+        env:
+          VERSION: ${{ needs.metadata.outputs.version }}
+        run: |
+          set -euo pipefail
+          sh ./install/package_linux.sh "$VERSION" "$GITHUB_WORKSPACE/dist" "${{ matrix.package_format }}"
+
+      - name: Upload Linux tarball
+        if: runner.os == 'Linux' && matrix.include_tarball && needs.metadata.outputs.is_release == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: KBEngine-Nex-${{ needs.metadata.outputs.version }}-linux-x86_64.tar.gz
+          path: dist/KBEngine-Nex-${{ needs.metadata.outputs.version }}-linux-x86_64.tar.gz
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Linux DEB
+        if: runner.os == 'Linux' && matrix.package_format == 'deb' && needs.metadata.outputs.is_release == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: KBEngine-Nex-${{ needs.metadata.outputs.version }}-linux-x86_64.deb
+          path: dist/KBEngine-Nex-${{ needs.metadata.outputs.version }}-linux-x86_64.deb
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Linux RPM
+        if: runner.os == 'Linux' && matrix.package_format == 'rpm' && needs.metadata.outputs.is_release == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: KBEngine-Nex-${{ needs.metadata.outputs.version }}-linux-x86_64.rpm
+          path: dist/KBEngine-Nex-${{ needs.metadata.outputs.version }}-linux-x86_64.rpm
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+
+  package-smoke:
+    name: Install ${{ matrix.package }} on ${{ matrix.image }}
+    if: needs.metadata.outputs.is_release == 'true'
+    needs:
+      - metadata
+      - build
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: ubuntu:22.04
+            package: deb
+          - image: ubuntu:24.04
+            package: deb
+          - image: debian:12
+            package: deb
+          - image: rockylinux:9
+            package: rpm
+          - image: quay.io/centos/centos:stream9
+            package: rpm
+          - image: quay.io/centos/centos:stream10
+            package: rpm
+          - image: registry.access.redhat.com/ubi9/ubi
+            package: rpm
+
+    steps:
+      - name: Prepare Debian package verification container
+        if: matrix.package == 'deb'
+        shell: sh
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y git
+
+      - name: Prepare RPM package verification container
+        if: matrix.package == 'rpm'
+        shell: sh
+        run: dnf install -y git
+
+      - name: Checkout verification script
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download Linux package artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: KBEngine-Nex-${{ needs.metadata.outputs.version }}-linux-x86_64.${{ matrix.package }}
+          path: dist
+          skip-decompress: true
+
+      - name: Install and inspect Linux package
+        shell: sh
+        env:
+          VERSION: ${{ needs.metadata.outputs.version }}
+          PACKAGE: ${{ matrix.package }}
+        run: |
+          sh ./install/linux/verify_package.sh "./dist/KBEngine-Nex-$VERSION-linux-x86_64.$PACKAGE"
+
   publish:
     name: Publish GitHub Release
     if: needs.metadata.outputs.is_release == 'true'
     needs:
       - metadata
       - build
+      - package-smoke
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -374,11 +528,12 @@ jobs:
           set -eu
           cd dist
           find . -maxdepth 1 -type f \
-            \( -name 'KBEngine-Nex-*.zip' -o -name 'KBEngine-Nex-*.tar.gz' \) \
+            \( -name 'KBEngine-Nex-*.zip' -o -name 'KBEngine-Nex-*.tar.gz' \
+              -o -name 'KBEngine-Nex-*.deb' -o -name 'KBEngine-Nex-*.rpm' \) \
             -printf '%f\n' | sort > release-archives.txt
           archive_count="$(wc -l < release-archives.txt | tr -d '[:space:]')"
-          if [ "$archive_count" -ne 3 ]; then
-            echo "[ERROR] Expected 3 release archives, found $archive_count." >&2
+          if [ "$archive_count" -ne 5 ]; then
+            echo "[ERROR] Expected 5 release packages (Windows, macOS, Linux tar.gz, DEB, RPM), found $archive_count." >&2
             find . -maxdepth 2 -print >&2
             exit 1
           fi
@@ -398,12 +553,16 @@ jobs:
             gh release upload "$VERSION" \
               dist/KBEngine-Nex-*.zip \
               dist/KBEngine-Nex-*.tar.gz \
+              dist/KBEngine-Nex-*.deb \
+              dist/KBEngine-Nex-*.rpm \
               dist/SHA256SUMS.txt \
               --clobber
           else
             gh release create "$VERSION" \
               dist/KBEngine-Nex-*.zip \
               dist/KBEngine-Nex-*.tar.gz \
+              dist/KBEngine-Nex-*.deb \
+              dist/KBEngine-Nex-*.rpm \
               dist/SHA256SUMS.txt \
               --target "$GITHUB_SHA" \
               --title "KBEngine Nex $VERSION" \
@@ -490,14 +649,17 @@ jobs:
             --dir dist \
             --pattern 'KBEngine-Nex-*.zip' \
             --pattern 'KBEngine-Nex-*.tar.gz' \
+            --pattern 'KBEngine-Nex-*.deb' \
+            --pattern 'KBEngine-Nex-*.rpm' \
             --pattern 'SHA256SUMS.txt'
           gh release view "$VERSION" --json name,body > github-release.json
 
           archive_count="$(find dist -maxdepth 1 -type f \
-            \( -name 'KBEngine-Nex-*.zip' -o -name 'KBEngine-Nex-*.tar.gz' \) \
+            \( -name 'KBEngine-Nex-*.zip' -o -name 'KBEngine-Nex-*.tar.gz' \
+              -o -name 'KBEngine-Nex-*.deb' -o -name 'KBEngine-Nex-*.rpm' \) \
             -printf '.' | wc -c | tr -d '[:space:]')"
-          if [ "$archive_count" -ne 3 ] || [ ! -f dist/SHA256SUMS.txt ]; then
-            echo "::error::Expected three archives and SHA256SUMS.txt from the GitHub Release."
+          if [ "$archive_count" -ne 5 ] || [ ! -f dist/SHA256SUMS.txt ]; then
+            echo "::error::Expected five release packages and SHA256SUMS.txt from the GitHub Release."
             find dist -maxdepth 1 -type f -printf '%f\n' | sort
             exit 1
           fi
@@ -565,8 +727,8 @@ jobs:
           fi
 
           mapfile -d '' release_files < <(find dist -maxdepth 1 -type f -print0 | sort -z)
-          if [ "${#release_files[@]}" -ne 4 ]; then
-            echo "::error::Expected exactly four GitCode Release attachments."
+          if [ "${#release_files[@]}" -ne 6 ]; then
+            echo "::error::Expected exactly six GitCode Release attachments."
             exit 1
           fi
 
