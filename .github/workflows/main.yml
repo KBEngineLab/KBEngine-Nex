@@ -16,17 +16,22 @@ on:
         required: true
         default: false
         type: boolean
+      skip_dockerhub:
+        description: "Skip building and pushing the Docker Hub image"
+        required: true
+        default: false
+        type: boolean
       skip_gitcode:
         description: "Skip all GitCode synchronization"
         required: true
         default: false
         type: boolean
       tag_name:
-        description: "Required for a manual release unless test or skip_release is enabled, for example v2.8.0"
+        description: "Required for a manual release unless test or skip_release is enabled, for example 3.0.8"
         required: false
         type: string
       release_notes:
-        description: "Release notes for the GitHub and GitCode releases"
+        description: "Fallback notes when UPDATE.md has no non-empty section for the selected version"
         required: false
         default: "Release binaries for Windows, Linux, and macOS."
         type: string
@@ -52,6 +57,7 @@ jobs:
       version: ${{ steps.release.outputs.version }}
       is_release: ${{ steps.release.outputs.is_release }}
       should_package: ${{ steps.release.outputs.should_package }}
+      skip_dockerhub: ${{ steps.release.outputs.skip_dockerhub }}
       sync_gitcode: ${{ steps.release.outputs.sync_gitcode }}
 
     steps:
@@ -61,15 +67,17 @@ jobs:
         env:
           TEST_INPUT: ${{ inputs.test }}
           SKIP_RELEASE_INPUT: ${{ inputs.skip_release }}
+          SKIP_DOCKERHUB_INPUT: ${{ inputs.skip_dockerhub }}
           SKIP_GITCODE_INPUT: ${{ inputs.skip_gitcode }}
           TAG_NAME_INPUT: ${{ inputs.tag_name }}
           REF_NAME: ${{ github.ref_name }}
         run: |
-          $manualTag = $env:TAG_NAME_INPUT
+          $manualTag = if ($env:TAG_NAME_INPUT) { $env:TAG_NAME_INPUT.Trim() } else { "" }
           $isTag = "${{ github.ref_type }}" -eq "tag"
           $isManual = "${{ github.event_name }}" -eq "workflow_dispatch"
           $isTest = $isManual -and $env:TEST_INPUT -eq "true"
           $skipRelease = $isManual -and $env:SKIP_RELEASE_INPUT -eq "true"
+          $skipDockerHub = $isManual -and $env:SKIP_DOCKERHUB_INPUT -eq "true"
           $skipGitCode = $isManual -and $env:SKIP_GITCODE_INPUT -eq "true"
           $shouldPackage = -not $isTest
           $syncGitCode = -not $isTest -and -not $skipGitCode
@@ -89,10 +97,10 @@ jobs:
             }
             $isRelease = $true
           } elseif ($isManual) {
-            if ($manualTag -notmatch '^v[0-9A-Za-z][0-9A-Za-z._-]*$') {
-              throw "tag_name is required for a manual release unless skip_release is enabled; it must start with v and contain only letters, numbers, dots, underscores, or hyphens."
+            if ($manualTag -notmatch '^v?[0-9A-Za-z][0-9A-Za-z._-]*$') {
+              throw "tag_name is required for a manual release unless test or skip_release is enabled; enter a version such as 3.0.8."
             }
-            $version = $manualTag
+            $version = if ($manualTag.StartsWith('v')) { $manualTag } else { "v$manualTag" }
             $isRelease = $true
           } else {
             $sha = "${{ github.sha }}"
@@ -103,6 +111,7 @@ jobs:
           "version=$version" >> $env:GITHUB_OUTPUT
           "is_release=$($isRelease.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           "should_package=$($shouldPackage.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "skip_dockerhub=$($skipDockerHub.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           "sync_gitcode=$($syncGitCode.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           if ($isTest) { Write-Host "::notice::Test mode enabled; packaging, releases, tags, and GitCode synchronization are disabled." }
 
@@ -585,18 +594,273 @@ jobs:
         run: |
           sh ./install/linux/verify_package.sh "./dist/KBEngine-Nex-$VERSION-linux-x86_64.$PACKAGE"
 
-  publish:
-    name: Publish GitHub Release
-    if: needs.metadata.outputs.is_release == 'true'
+  docker-build:
+    name: Build Docker image (${{ matrix.arch }})
+    if: needs.metadata.outputs.is_release == 'true' && needs.metadata.outputs.skip_dockerhub == 'false'
     needs:
       - metadata
       - build
       - package-smoke
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    env:
+      DOCKERHUB_IMAGE: kbenginelab/kbengine-nex
+
+    steps:
+      - name: Checkout release source
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Validate Docker Hub credentials
+        shell: bash
+        env:
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -eu
+          if [ -z "$DOCKERHUB_USERNAME" ]; then
+            echo "::error::Repository variable DOCKERHUB_USERNAME is required to publish to Docker Hub."
+            exit 1
+          fi
+          if [ -z "$DOCKERHUB_TOKEN" ]; then
+            echo "::error::Repository secret DOCKERHUB_TOKEN is required to publish to Docker Hub."
+            exit 1
+          fi
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Prepare vcpkg archive cache
+        shell: bash
+        run: mkdir -p .cache/docker-vcpkg-archives
+
+      - name: Cache vcpkg archives
+        uses: actions/cache@v6
+        with:
+          path: .cache/docker-vcpkg-archives
+          key: docker-vcpkg-${{ matrix.arch }}-${{ hashFiles('kbe/src/vcpkg.json') }}
+          restore-keys: |
+            docker-vcpkg-${{ matrix.arch }}-
+
+      - name: Restore BuildKit vcpkg cache mount
+        uses: reproducible-containers/buildkit-cache-dance@4b2444fec0c0fb9dbf175a96c094720a692ef810 # v2.1.4
+        with:
+          cache-source: .cache/docker-vcpkg-archives
+          cache-target: /root/.cache/vcpkg/archives
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v4
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push image by digest
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=${{ env.DOCKERHUB_IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=kbengine-nex-docker-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=kbengine-nex-docker-${{ matrix.arch }}
+
+      - name: Save image digest
+        shell: bash
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          digest="${DIGEST#sha256:}"
+          if [[ ! "$digest" =~ ^[a-f0-9]{64}$ ]]; then
+            echo "[ERROR] Buildx returned an invalid image digest." >&2
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/digests"
+          touch "$RUNNER_TEMP/digests/$digest"
+
+      - name: Upload image digest
+        uses: actions/upload-artifact@v7
+        with:
+          name: image-digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  docker-publish:
+    name: Publish multi-platform Docker Hub image
+    if: needs.metadata.outputs.is_release == 'true' && needs.metadata.outputs.skip_dockerhub == 'false'
+    needs:
+      - metadata
+      - build
+      - package-smoke
+      - docker-build
+    runs-on: ubuntu-24.04
+    env:
+      DOCKERHUB_IMAGE: kbenginelab/kbengine-nex
+
+    steps:
+      - name: Download image digests
+        uses: actions/download-artifact@v8
+        with:
+          pattern: image-digest-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v4
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Publish multi-platform tags
+        shell: bash
+        env:
+          VERSION: ${{ needs.metadata.outputs.version }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          digest_files=("$RUNNER_TEMP"/digests/*)
+          if [ "${#digest_files[@]}" -ne 2 ]; then
+            echo "::error::Expected image digests for amd64 and arm64."
+            exit 1
+          fi
+
+          image_refs=()
+          for digest_file in "${digest_files[@]}"; do
+            digest="$(basename "$digest_file")"
+            if [[ ! "$digest" =~ ^[a-f0-9]{64}$ ]]; then
+              echo "::error::Invalid image digest artifact: $digest"
+              exit 1
+            fi
+            image_refs+=("$DOCKERHUB_IMAGE@sha256:$digest")
+          done
+
+          docker buildx imagetools create \
+            --tag "$DOCKERHUB_IMAGE:$VERSION" \
+            --tag "$DOCKERHUB_IMAGE:latest" \
+            "${image_refs[@]}"
+
+      - name: Verify published platforms
+        shell: bash
+        env:
+          VERSION: ${{ needs.metadata.outputs.version }}
+        run: |
+          set -euo pipefail
+          manifest="$(docker buildx imagetools inspect "$DOCKERHUB_IMAGE:$VERSION")"
+          printf '%s\n' "$manifest"
+          for platform in linux/amd64 linux/arm64; do
+            if ! printf '%s\n' "$manifest" | grep -Fq "$platform"; then
+              echo "::error::Published image is missing platform $platform."
+              exit 1
+            fi
+          done
+
+  publish:
+    name: Publish GitHub Release
+    if: >-
+      always() &&
+      needs.metadata.outputs.is_release == 'true' &&
+      needs.build.result == 'success' &&
+      needs.package-smoke.result == 'success' &&
+      (
+        needs.docker-publish.result == 'success' ||
+        (
+          needs.docker-publish.result == 'skipped' &&
+          needs.metadata.outputs.skip_dockerhub == 'true'
+        )
+      )
+    needs:
+      - metadata
+      - build
+      - package-smoke
+      - docker-publish
     runs-on: ubuntu-latest
     permissions:
       contents: write
 
     steps:
+      - name: Checkout release source
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Resolve release notes from UPDATE.md
+        id: resolved_notes
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.metadata.outputs.version }}
+          RELEASE_NOTES_INPUT: ${{ inputs.release_notes }}
+        run: |
+          $versionKey = $env:VERSION -creplace '^v', ''
+          $fallbackNotes = $env:RELEASE_NOTES_INPUT
+          if ([string]::IsNullOrWhiteSpace($fallbackNotes)) {
+            $fallbackNotes = "Release binaries for Windows, Linux, and macOS."
+          }
+
+          $releaseNotes = $null
+          $updatePath = Join-Path $env:GITHUB_WORKSPACE "UPDATE.md"
+          if (Test-Path -LiteralPath $updatePath) {
+            $lines = [System.IO.File]::ReadAllLines($updatePath, [System.Text.Encoding]::UTF8)
+            $headingPattern = '^##[ \t]+(?<version>v?[0-9A-Za-z][0-9A-Za-z._-]*)[ \t]*$'
+            $sectionStart = -1
+
+            for ($index = 0; $index -lt $lines.Length; $index++) {
+              if ($lines[$index] -cmatch $headingPattern) {
+                $headingVersion = $Matches.version -creplace '^v', ''
+                if ($headingVersion -ceq $versionKey) {
+                  $sectionStart = $index + 1
+                  break
+                }
+              }
+            }
+
+            if ($sectionStart -ge 0) {
+              $sectionLines = [System.Collections.Generic.List[string]]::new()
+              for ($index = $sectionStart; $index -lt $lines.Length; $index++) {
+                if ($lines[$index] -cmatch '^##[ \t]+') {
+                  break
+                }
+                $sectionLines.Add($lines[$index])
+              }
+              $candidateNotes = ($sectionLines -join "`n").Trim()
+              if (-not [string]::IsNullOrWhiteSpace($candidateNotes)) {
+                $releaseNotes = $candidateNotes
+                Write-Host "::notice::Using UPDATE.md notes for $versionKey."
+              }
+            }
+          }
+
+          if ([string]::IsNullOrWhiteSpace($releaseNotes)) {
+            $releaseNotes = $fallbackNotes
+            Write-Host "::notice::No non-empty UPDATE.md section found for $versionKey; using the Release notes input."
+          }
+
+          $delimiter = "RELEASE_NOTES_$([guid]::NewGuid().ToString('N'))"
+          while (($releaseNotes -split "`n") -contains $delimiter) {
+            $delimiter = "RELEASE_NOTES_$([guid]::NewGuid().ToString('N'))"
+          }
+          $output = "body<<$delimiter`n$releaseNotes`n$delimiter`n"
+          [System.IO.File]::AppendAllText(
+            $env:GITHUB_OUTPUT,
+            $output,
+            [System.Text.UTF8Encoding]::new($false)
+          )
+
       - name: Download release artifacts
         uses: actions/download-artifact@v8
         with:
@@ -629,10 +893,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.metadata.outputs.version }}
-          RELEASE_NOTES_INPUT: ${{ inputs.release_notes }}
+          RELEASE_NOTES: ${{ steps.resolved_notes.outputs.body }}
         run: |
           set -eu
-          release_notes="${RELEASE_NOTES_INPUT:-Release binaries for Windows, Linux, and macOS.}"
+          release_notes="${RELEASE_NOTES:-Release binaries for Windows, Linux, and macOS.}"
           if gh release view "$VERSION" >/dev/null 2>&1; then
             gh release upload "$VERSION" \
               dist/KBEngine-Nex-*.zip \

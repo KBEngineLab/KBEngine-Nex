@@ -1,6 +1,42 @@
 
 # 更新日志
 
+## 3.1.0.test
+
+### Space 分区与负载
+
+- 支持固定布局、手动调整分区，并可根据负载自动扩容。（`0de4695`、`b8933d8`、`212e133`、`49e15d1`、`661106c`、`d0a5d5c`）
+- 新增配置开关：`cellappmgr/spacePartitioning/enabled` 启用分区，`cellappmgr/spacePartitioning/autoHandoff` 启用自动交接，`cellappmgr/spacePartitioning/dynamic/enabled` 启用负载扩容；默认均关闭，负载扩容需要同时开启前两项。可用 `cellappmgr/spacePartitioning/handoffMargin` 和 `cellappmgr/spacePartitioning/dynamic/loadThreshold` 调整触发参数。（`0de4695`、`ac2e54f`、`d0a5d5c`）
+- 支持跨 Cell 实体交接和无 Base 实体迁移，优化边界 Ghost、AOI 同步。（`ac2e54f`、`4bf0331`、`4179b97`、`f865992`、`523583c`）
+- 完善分区故障接管、备份恢复和迁移流程。（`c9cee38`、`6db12c9`、`4760906`、`f098fa3`、`022f7b1`、`70d8c50`、`07549e2`、`dfcddaf`、`2ccbc22`、`c0401e8`、`fab4222`、`2c9f5de`、`7429382`）
+- 新增 `machine/cellRecoveryKey`，填写后可通过 Machine 检查远端 CellApp 进程；配置 `machine/cellRecoveryTerminate` 控制是否允许 Machine 结束仍在运行的远端进程，默认关闭。（`4760906`、`f098fa3`）
+
+### AOI 过滤
+
+- 支持按实体类型过滤 AOI，可在实体定义中配置，也可通过 `setAOIFilter()` 在运行时调整。（`4c1d473`）
+
+### 导航
+
+- 导航支持 TileCache 动态障碍、Entity 避让和 ZIP 格式资源包，原有 BIN 资源仍可使用。（`891bc07`）
+- 没有可选导航 BIN 时，Space Geometry Mapping 仍可正常完成。（`e64d1a2`）
+
+### 网络与配置
+
+- Linux 上 io_uring 不可用时自动回退到 epoll。（`ee2d2f4`）
+- 支持通过 `--config=<配置项>=<值>` 覆盖 XML 中的配置，可用于调整端口、监听地址等。（`4f6edb4`）
+- 新增 `credentialEncryption/publicKeyPath` 和 `credentialEncryption/privateKeyPath`，用于指定数据库和 SMTP 密码加密使用的 RSA 密钥路径。（`18ba695`）
+
+### 部署与构建
+
+- 新增 Dockerfile 和 Docker Compose 集群示例。（`ac6b8cc`）
+- Linux 安装脚本支持主流包管理器，发布包提供 DEB、RPM 和 `.tar.gz`。（`a0bebd6`）
+- 完善 GitHub Actions 构建、发布和 Linux 安装包测试，并支持同步 Release notes 到 GitCode。（`1c7fd16`、`2a8bb50`、`d022832`、`d114da7`）
+
+### 其他修复
+
+- 修复 DBMgr 崩溃和 SDK 组件属性解包问题。（`25a429f`、`0745dc3`）
+- 改进控制台退出处理，并修复 Windows 测试依赖问题。（`f1c6a7f`、`a8a9c5f`）
+
 ## 3.0.8
 
 - CXX SDK支持UE5.8
