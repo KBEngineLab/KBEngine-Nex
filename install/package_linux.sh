@@ -3,7 +3,8 @@ set -eu
 
 VERSION="${1:?Usage: package_linux.sh VERSION OUTPUT_DIR}"
 OUTPUT_DIR="${2:?Usage: package_linux.sh VERSION OUTPUT_DIR}"
-PACKAGE_FORMAT="${3:?Usage: package_linux.sh VERSION OUTPUT_DIR deb|rpm|tar.gz}"
+PACKAGE_FORMAT="${3:?Usage: package_linux.sh VERSION OUTPUT_DIR deb|rpm|tar.gz [include_tarball]}"
+INCLUDE_TARBALL="${4:-false}"
 ROOT_DIR="$(CDPATH= cd "$(dirname "$0")/.." && pwd)"
 STAGE_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/kbengine-nex-package.XXXXXX")"
 PACKAGE_ROOT="$STAGE_ROOT/KBEngine-Nex-$VERSION-linux-x86_64"
@@ -20,6 +21,11 @@ cleanup() {
     rm -rf "$STAGE_ROOT"
 }
 trap cleanup EXIT HUP INT TERM
+
+case "$INCLUDE_TARBALL" in
+    true|false) ;;
+    *) error "include_tarball must be true or false." ;;
+esac
 
 case "$VERSION" in
     v[0-9A-Za-z]*)
@@ -127,5 +133,11 @@ case "$PACKAGE_FORMAT" in
             -C "$STAGE_ROOT" "KBEngine-Nex-$VERSION-linux-x86_64"
         ;;
 esac
+
+if [ "$INCLUDE_TARBALL" = "true" ] && [ "$PACKAGE_FORMAT" != "tar.gz" ]; then
+    tar -czf "$OUTPUT_DIR/KBEngine-Nex-$VERSION-linux-x86_64.tar.gz" \
+        -C "$STAGE_ROOT" "KBEngine-Nex-$VERSION-linux-x86_64"
+    echo "[SUCCESS] Linux tarball created in $OUTPUT_DIR"
+fi
 
 echo "[SUCCESS] Linux $PACKAGE_FORMAT package created in $OUTPUT_DIR"

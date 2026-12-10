@@ -387,8 +387,8 @@ jobs:
           curl --fail --location --retry 3 --output checksums.txt "$base_url/checksums.txt"
           sha256sum --ignore-missing --check checksums.txt
           tar -xzf "$archive" nfpm
-          install -m 0755 nfpm "$RUNNER_TEMP/nfpm"
-          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          install -m 0755 nfpm /usr/local/bin/nfpm
+          command -v nfpm
 
       - name: Audit macOS runtime dependencies
         if: runner.os == 'macOS'
@@ -471,12 +471,18 @@ jobs:
 
       - name: Package Linux distribution
         if: runner.os == 'Linux' && needs.metadata.outputs.should_package == 'true'
-        shell: bash
+        shell: sh
         env:
           VERSION: ${{ needs.metadata.outputs.version }}
+          PACKAGE_FORMAT: ${{ matrix.package_format }}
+          INCLUDE_TARBALL: ${{ matrix.include_tarball }}
         run: |
-          set -euo pipefail
-          sh ./install/package_linux.sh "$VERSION" "$GITHUB_WORKSPACE/dist" "${{ matrix.package_format }}"
+          set -eu
+          sh ./install/package_linux.sh "$VERSION" "$GITHUB_WORKSPACE/dist" "$PACKAGE_FORMAT" "$INCLUDE_TARBALL"
+          test -s "$GITHUB_WORKSPACE/dist/KBEngine-Nex-$VERSION-linux-x86_64.$PACKAGE_FORMAT"
+          if [ "$INCLUDE_TARBALL" = "true" ]; then
+            test -s "$GITHUB_WORKSPACE/dist/KBEngine-Nex-$VERSION-linux-x86_64.tar.gz"
+          fi
 
       - name: Upload Linux tarball artifact
         if: runner.os == 'Linux' && matrix.include_tarball && needs.metadata.outputs.should_package == 'true'
