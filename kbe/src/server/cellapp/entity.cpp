@@ -73,8 +73,8 @@ ENTITY_METHOD_DECLARE_BEGIN(Cellapp, Entity)
 SCRIPT_METHOD_DECLARE("setViewRadius",				pySetViewRadius,				METH_VARARGS,				0)
 SCRIPT_METHOD_DECLARE("getViewRadius",				pyGetViewRadius,				METH_VARARGS,				0)
 SCRIPT_METHOD_DECLARE("getViewHystArea",			pyGetViewHystArea,				METH_VARARGS,				0)
-SCRIPT_METHOD_DECLARE("setAOIFilter",				pySetAOIFilter,					METH_VARARGS,				0)
-SCRIPT_METHOD_DECLARE("getAOIFilter",				pyGetAOIFilter,					METH_VARARGS,				0)
+SCRIPT_METHOD_DECLARE("setViewFilter",				pySetViewFilter,				METH_VARARGS,				0)
+SCRIPT_METHOD_DECLARE("getViewFilter",				pyGetViewFilter,				METH_VARARGS,				0)
 SCRIPT_METHOD_DECLARE("isReal",						pyIsReal,						METH_VARARGS,				0)	
 SCRIPT_METHOD_DECLARE("addProximity",				pyAddProximity,					METH_VARARGS,				0)
 SCRIPT_METHOD_DECLARE("addYawRotator",				pyAddYawRotator,				METH_VARARGS,				0)
@@ -3262,9 +3262,9 @@ PyObject* Entity::pySetViewRadius(float radius, float hyst)
 	return PyLong_FromLong(setViewRadius(radius, hyst));
 }
 
-PyObject* Entity::__py_pyGetAOIFilter(PyObject* self, PyObject* args)
+PyObject* Entity::__py_pyGetViewFilter(PyObject* self, PyObject* args)
 {
-	if (!PyArg_ParseTuple(args, ":getAOIFilter"))
+	if (!PyArg_ParseTuple(args, ":getViewFilter"))
 		return nullptr;
 
 	const auto& filter = static_cast<Entity*>(self)->aoiFilter();
@@ -3286,15 +3286,15 @@ PyObject* Entity::__py_pyGetAOIFilter(PyObject* self, PyObject* args)
 	return result.get();
 }
 
-PyObject* Entity::__py_pySetAOIFilter(PyObject* self, PyObject* args)
+PyObject* Entity::__py_pySetViewFilter(PyObject* self, PyObject* args)
 {
 	auto* entity = static_cast<Entity*>(self);
 	PyObject* value;
-	if (!PyArg_ParseTuple(args, "O:setAOIFilter", &value))
+	if (!PyArg_ParseTuple(args, "O:setViewFilter", &value))
 		return nullptr;
 	if (!entity->isReal() || entity->isDestroyed())
 	{
-		PyErr_SetString(PyExc_RuntimeError, "setAOIFilter requires a live real Cell entity");
+		PyErr_SetString(PyExc_RuntimeError, "setViewFilter requires a live real Cell entity");
 		return nullptr;
 	}
 
@@ -3307,7 +3307,7 @@ PyObject* Entity::__py_pySetAOIFilter(PyObject* self, PyObject* args)
 			next.emplace(AOIFilter::Types{});
 		else
 		{
-			PyErr_SetString(PyExc_ValueError, "setAOIFilter: expected 'all', 'none' or a list/tuple of entity types");
+			PyErr_SetString(PyExc_ValueError, "setViewFilter: expected 'all', 'none' or a list/tuple of entity types");
 			return nullptr;
 		}
 	}
@@ -3316,7 +3316,7 @@ PyObject* Entity::__py_pySetAOIFilter(PyObject* self, PyObject* args)
 		const auto count = PySequence_Fast_GET_SIZE(value);
 		if (!count)
 		{
-			PyErr_SetString(PyExc_ValueError, "setAOIFilter: use 'none' instead of an empty whitelist");
+			PyErr_SetString(PyExc_ValueError, "setViewFilter: use 'none' instead of an empty whitelist");
 			return nullptr;
 		}
 		AOIFilter::Types types;
@@ -3326,7 +3326,7 @@ PyObject* Entity::__py_pySetAOIFilter(PyObject* self, PyObject* args)
 			auto* item = PySequence_Fast_GET_ITEM(value, i);
 			if (!PyUnicode_Check(item))
 			{
-				PyErr_SetString(PyExc_TypeError, "setAOIFilter: entity type names must be strings");
+				PyErr_SetString(PyExc_TypeError, "setViewFilter: entity type names must be strings");
 				return nullptr;
 			}
 			Py_ssize_t length;
@@ -3337,7 +3337,7 @@ PyObject* Entity::__py_pySetAOIFilter(PyObject* self, PyObject* args)
 				EntityDef::findScriptModule(name) : nullptr;
 			if (!module || module->isComponentModule())
 			{
-				PyErr_Format(PyExc_ValueError, "setAOIFilter: unknown entity type %R", item);
+				PyErr_Format(PyExc_ValueError, "setViewFilter: unknown entity type %R", item);
 				return nullptr;
 			}
 			types.push_back(module->getUType());
@@ -3346,7 +3346,7 @@ PyObject* Entity::__py_pySetAOIFilter(PyObject* self, PyObject* args)
 	}
 	else if (value != Py_None)
 	{
-		PyErr_SetString(PyExc_TypeError, "setAOIFilter: expected None, a mode string, or a list/tuple");
+		PyErr_SetString(PyExc_TypeError, "setViewFilter: expected None, a mode string, or a list/tuple");
 		return nullptr;
 	}
 

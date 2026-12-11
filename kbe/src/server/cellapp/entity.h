@@ -332,8 +332,8 @@ public:
 	DECLARE_PY_MOTHOD_ARG2(pySetViewRadius, float, float);
 	DECLARE_PY_MOTHOD_ARG0(pyGetViewRadius);
 	DECLARE_PY_MOTHOD_ARG0(pyGetViewHystArea);
-	static PyObject* __py_pySetAOIFilter(PyObject* self, PyObject* args);
-	static PyObject* __py_pyGetAOIFilter(PyObject* self, PyObject* args);
+	static PyObject* __py_pySetViewFilter(PyObject* self, PyObject* args);
+	static PyObject* __py_pyGetViewFilter(PyObject* self, PyObject* args);
 	const AOIFilter& aoiFilter() const
 	{
 		return aoiFilterOverride_ ? *aoiFilterOverride_ : pScriptModule()->aoiFilter();
