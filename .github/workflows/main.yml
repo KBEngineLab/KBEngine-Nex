@@ -692,12 +692,12 @@ jobs:
       - name: Validate Docker Hub credentials
         shell: bash
         env:
-          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
           set -eu
           if [ -z "$DOCKERHUB_USERNAME" ]; then
-            echo "::error::Repository variable DOCKERHUB_USERNAME is required to publish to Docker Hub."
+            echo "::error::Set DOCKERHUB_USERNAME as a GitHub Actions secret or variable to publish to Docker Hub."
             exit 1
           fi
           if [ -z "$DOCKERHUB_TOKEN" ]; then
@@ -729,7 +729,7 @@ jobs:
       - name: Log in to Docker Hub
         uses: docker/login-action@v4
         with:
-          username: ${{ vars.DOCKERHUB_USERNAME }}
+          username: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Build and push image by digest
@@ -829,7 +829,7 @@ jobs:
       - name: Log in to Docker Hub
         uses: docker/login-action@v4
         with:
-          username: ${{ vars.DOCKERHUB_USERNAME }}
+          username: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Set up Docker Buildx

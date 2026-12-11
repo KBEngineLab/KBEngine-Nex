@@ -82,7 +82,11 @@ uint64 mainThreadAllocatedBytes()
 	// Watcher 在 CellApp 主线程读取，避免在每次移动时采样分配器。
 	uint64 allocated = 0;
 	size_t size = sizeof(allocated);
+#if defined(HAVE_DARWIN)
+	je_mallctl("thread.allocated", &allocated, &size, nullptr, 0);
+#else
 	mallctl("thread.allocated", &allocated, &size, nullptr, 0);
+#endif
 	return allocated;
 }
 #endif
