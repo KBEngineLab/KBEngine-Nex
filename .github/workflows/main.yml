@@ -21,6 +21,21 @@ on:
         required: true
         default: false
         type: boolean
+      skip_win:
+        description: "Skip the Windows build and package"
+        required: true
+        default: false
+        type: boolean
+      skip_linux:
+        description: "Skip Linux builds, packages, and package smoke tests"
+        required: true
+        default: false
+        type: boolean
+      skip_macos:
+        description: "Skip the macOS build and package"
+        required: true
+        default: false
+        type: boolean
       skip_gitcode:
         description: "Skip all GitCode synchronization"
         required: true
@@ -33,7 +48,7 @@ on:
       release_notes:
         description: "Fallback notes when UPDATE.md has no non-empty section for the selected version"
         required: false
-        default: "Release binaries for Windows, Linux, and macOS."
+        default: "Release artifacts for the selected targets."
         type: string
 
 permissions:
@@ -58,6 +73,12 @@ jobs:
       is_release: ${{ steps.release.outputs.is_release }}
       should_package: ${{ steps.release.outputs.should_package }}
       skip_dockerhub: ${{ steps.release.outputs.skip_dockerhub }}
+      skip_win: ${{ steps.release.outputs.skip_win }}
+      skip_linux: ${{ steps.release.outputs.skip_linux }}
+      skip_macos: ${{ steps.release.outputs.skip_macos }}
+      expected_package_count: ${{ steps.release.outputs.expected_package_count }}
+      has_platform_builds: ${{ steps.release.outputs.has_platform_builds }}
+      build_matrix: ${{ steps.release.outputs.build_matrix }}
       sync_gitcode: ${{ steps.release.outputs.sync_gitcode }}
 
     steps:
@@ -68,6 +89,9 @@ jobs:
           TEST_INPUT: ${{ inputs.test }}
           SKIP_RELEASE_INPUT: ${{ inputs.skip_release }}
           SKIP_DOCKERHUB_INPUT: ${{ inputs.skip_dockerhub }}
+          SKIP_WIN_INPUT: ${{ inputs.skip_win }}
+          SKIP_LINUX_INPUT: ${{ inputs.skip_linux }}
+          SKIP_MACOS_INPUT: ${{ inputs.skip_macos }}
           SKIP_GITCODE_INPUT: ${{ inputs.skip_gitcode }}
           TAG_NAME_INPUT: ${{ inputs.tag_name }}
           REF_NAME: ${{ github.ref_name }}
@@ -78,9 +102,63 @@ jobs:
           $isTest = $isManual -and $env:TEST_INPUT -eq "true"
           $skipRelease = $isManual -and $env:SKIP_RELEASE_INPUT -eq "true"
           $skipDockerHub = $isManual -and $env:SKIP_DOCKERHUB_INPUT -eq "true"
+          $skipWin = $isManual -and $env:SKIP_WIN_INPUT -eq "true"
+          $skipLinux = $isManual -and $env:SKIP_LINUX_INPUT -eq "true"
+          $skipMacOS = $isManual -and $env:SKIP_MACOS_INPUT -eq "true"
           $skipGitCode = $isManual -and $env:SKIP_GITCODE_INPUT -eq "true"
           $shouldPackage = -not $isTest
           $syncGitCode = -not $isTest -and -not $skipGitCode
+
+          $buildEntries = @(
+            [pscustomobject]@{
+              platform = "windows-x64"
+              os = "windows-2022"
+              cache_os = "windows-2022"
+              test_preset = "windows-ninja-release"
+              archive_ext = "zip"
+            }
+            [pscustomobject]@{
+              platform = "linux-ubuntu"
+              os = "ubuntu-24.04"
+              container = "ubuntu:22.04"
+              cache_os = "ubuntu-22.04"
+              package_format = "deb"
+              include_tarball = $true
+              test_preset = "linux-release"
+              archive_ext = "tar.gz"
+            }
+            [pscustomobject]@{
+              platform = "linux-rocky"
+              os = "ubuntu-24.04"
+              container = "rockylinux:9"
+              cache_os = "rockylinux-9"
+              package_format = "rpm"
+              include_tarball = $false
+              test_preset = "linux-release"
+              archive_ext = "tar.gz"
+            }
+            [pscustomobject]@{
+              platform = "macos"
+              os = "macos-latest"
+              cache_os = "macos"
+              test_preset = "macos-release"
+              archive_ext = "tar.gz"
+            }
+          )
+          $selectedBuildEntries = @()
+          if (-not $skipWin) { $selectedBuildEntries += $buildEntries[0] }
+          if (-not $skipLinux) {
+            $selectedBuildEntries += $buildEntries[1]
+            $selectedBuildEntries += $buildEntries[2]
+          }
+          if (-not $skipMacOS) { $selectedBuildEntries += $buildEntries[3] }
+          $buildMatrix = ConvertTo-Json -InputObject $selectedBuildEntries -Depth 5 -Compress
+          $hasPlatformBuilds = $selectedBuildEntries.Count -gt 0
+
+          $expectedPackageCount = 0
+          if (-not $skipWin) { $expectedPackageCount += 1 }
+          if (-not $skipLinux) { $expectedPackageCount += 3 }
+          if (-not $skipMacOS) { $expectedPackageCount += 1 }
 
           if ($isTest) {
             $sha = "${{ github.sha }}"
@@ -108,15 +186,27 @@ jobs:
             $isRelease = $false
           }
 
+          $willPublishDocker = $isRelease -and -not $skipDockerHub
+          if ($isRelease -and $skipWin -and $skipLinux -and $skipMacOS -and $skipDockerHub) {
+            throw "All platform builds and Docker Hub publishing are skipped; enable at least one release target."
+          }
+
           "version=$version" >> $env:GITHUB_OUTPUT
           "is_release=$($isRelease.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           "should_package=$($shouldPackage.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           "skip_dockerhub=$($skipDockerHub.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "skip_win=$($skipWin.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "skip_linux=$($skipLinux.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "skip_macos=$($skipMacOS.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "expected_package_count=$expectedPackageCount" >> $env:GITHUB_OUTPUT
+          "has_platform_builds=$($hasPlatformBuilds.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "build_matrix=$buildMatrix" >> $env:GITHUB_OUTPUT
           "sync_gitcode=$($syncGitCode.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           if ($isTest) { Write-Host "::notice::Test mode enabled; packaging, releases, tags, and GitCode synchronization are disabled." }
 
   build:
     name: Build ${{ matrix.platform }}
+    if: needs.metadata.outputs.has_platform_builds == 'true'
     needs: metadata
     runs-on: ${{ matrix.os }}
     container: ${{ matrix.container || null }}
@@ -124,33 +214,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: windows-x64
-            os: windows-2022
-            cache_os: windows-2022
-            test_preset: windows-ninja-release
-            archive_ext: zip
-          - platform: linux-ubuntu
-            os: ubuntu-24.04
-            container: ubuntu:22.04
-            cache_os: ubuntu-22.04
-            package_format: deb
-            include_tarball: true
-            test_preset: linux-release
-            archive_ext: tar.gz
-          - platform: linux-rocky
-            os: ubuntu-24.04
-            container: rockylinux:9
-            cache_os: rockylinux-9
-            package_format: rpm
-            include_tarball: false
-            test_preset: linux-release
-            archive_ext: tar.gz
-          - platform: macos
-            os: macos-latest
-            cache_os: macos
-            test_preset: macos-release
-            archive_ext: tar.gz
+        include: ${{ fromJSON(needs.metadata.outputs.build_matrix) }}
 
     steps:
       - name: Prepare Ubuntu Linux container
@@ -516,7 +580,7 @@ jobs:
 
   package-smoke:
     name: Install ${{ matrix.package }} on ${{ matrix.distro }} ${{ matrix.version }}
-    if: needs.metadata.outputs.should_package == 'true'
+    if: needs.metadata.outputs.should_package == 'true' && needs.metadata.outputs.skip_linux != 'true'
     needs:
       - metadata
       - build
@@ -603,10 +667,7 @@ jobs:
   docker-build:
     name: Build Docker image (${{ matrix.arch }})
     if: needs.metadata.outputs.is_release == 'true' && needs.metadata.outputs.skip_dockerhub == 'false'
-    needs:
-      - metadata
-      - build
-      - package-smoke
+    needs: metadata
     strategy:
       fail-fast: false
       matrix:
@@ -678,9 +739,30 @@ jobs:
           context: .
           file: Dockerfile
           platforms: ${{ matrix.platform }}
-          outputs: type=image,name=${{ env.DOCKERHUB_IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          outputs: |
+            type=image,name=${{ env.DOCKERHUB_IMAGE }},push-by-digest=true,name-canonical=true,push=true
+            type=docker,name=${{ env.DOCKERHUB_IMAGE }}:${{ needs.metadata.outputs.version }}-linux-${{ matrix.arch }},dest=${{ runner.temp }}/KBEngine-Nex-${{ needs.metadata.outputs.version }}-docker-linux-${{ matrix.arch }}.tar
           cache-from: type=gha,scope=kbengine-nex-docker-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=kbengine-nex-docker-${{ matrix.arch }}
+
+      - name: Compress Docker image archive
+        shell: bash
+        env:
+          IMAGE_ARCHIVE: ${{ runner.temp }}/KBEngine-Nex-${{ needs.metadata.outputs.version }}-docker-linux-${{ matrix.arch }}.tar
+        run: |
+          set -euo pipefail
+          test -s "$IMAGE_ARCHIVE"
+          gzip -1 "$IMAGE_ARCHIVE"
+          gzip -t "$IMAGE_ARCHIVE.gz"
+
+      - name: Upload Docker image archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: KBEngine-Nex-${{ needs.metadata.outputs.version }}-docker-linux-${{ matrix.arch }}.tar.gz
+          path: ${{ runner.temp }}/KBEngine-Nex-${{ needs.metadata.outputs.version }}-docker-linux-${{ matrix.arch }}.tar.gz
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Save image digest
         shell: bash
@@ -706,7 +788,27 @@ jobs:
 
   docker-publish:
     name: Publish multi-platform Docker Hub image
-    if: needs.metadata.outputs.is_release == 'true' && needs.metadata.outputs.skip_dockerhub == 'false'
+    if: >-
+      always() &&
+      needs.metadata.outputs.is_release == 'true' &&
+      needs.metadata.outputs.skip_dockerhub == 'false' &&
+      (
+        needs.build.result == 'success' ||
+        (
+          needs.build.result == 'skipped' &&
+          needs.metadata.outputs.skip_win == 'true' &&
+          needs.metadata.outputs.skip_linux == 'true' &&
+          needs.metadata.outputs.skip_macos == 'true'
+        )
+      ) &&
+      (
+        needs.package-smoke.result == 'success' ||
+        (
+          needs.package-smoke.result == 'skipped' &&
+          needs.metadata.outputs.skip_linux == 'true'
+        )
+      ) &&
+      needs.docker-build.result == 'success'
     needs:
       - metadata
       - build
@@ -781,8 +883,22 @@ jobs:
     if: >-
       always() &&
       needs.metadata.outputs.is_release == 'true' &&
-      needs.build.result == 'success' &&
-      needs.package-smoke.result == 'success' &&
+      (
+        needs.build.result == 'success' ||
+        (
+          needs.build.result == 'skipped' &&
+          needs.metadata.outputs.skip_win == 'true' &&
+          needs.metadata.outputs.skip_linux == 'true' &&
+          needs.metadata.outputs.skip_macos == 'true'
+        )
+      ) &&
+      (
+        needs.package-smoke.result == 'success' ||
+        (
+          needs.package-smoke.result == 'skipped' &&
+          needs.metadata.outputs.skip_linux == 'true'
+        )
+      ) &&
       (
         needs.docker-publish.result == 'success' ||
         (
@@ -815,7 +931,7 @@ jobs:
           $versionKey = $env:VERSION -creplace '^v', ''
           $fallbackNotes = $env:RELEASE_NOTES_INPUT
           if ([string]::IsNullOrWhiteSpace($fallbackNotes)) {
-            $fallbackNotes = "Release binaries for Windows, Linux, and macOS."
+            $fallbackNotes = "Release artifacts for the selected targets."
           }
 
           $releaseNotes = $null
@@ -870,55 +986,116 @@ jobs:
       - name: Download release artifacts
         uses: actions/download-artifact@v8
         with:
+          pattern: KBEngine-Nex-*
           path: dist
           merge-multiple: true
           skip-decompress: true
 
       - name: Generate checksums
         shell: sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.metadata.outputs.version }}
+          SKIP_DOCKERHUB: ${{ needs.metadata.outputs.skip_dockerhub }}
+          EXPECTED_PACKAGE_COUNT: ${{ needs.metadata.outputs.expected_package_count }}
         run: |
           set -eu
           cd dist
+          if [ "$SKIP_DOCKERHUB" = "true" ] && gh release view "$VERSION" >/dev/null 2>&1; then
+            existing_docker_assets="$(gh release view "$VERSION" --json assets --jq '.assets[].name' |
+              grep -E '^KBEngine-Nex-[^/]+-docker-linux-(amd64|arm64)\.tar\.gz$' || true)"
+            if [ -n "$existing_docker_assets" ]; then
+              while IFS= read -r asset; do
+                [ -n "$asset" ] || continue
+                gh release download "$VERSION" --dir . --pattern "$asset"
+              done <<EOF
+          $existing_docker_assets
+          EOF
+            fi
+          fi
+
           find . -maxdepth 1 -type f \
             \( -name 'KBEngine-Nex-*.zip' -o -name 'KBEngine-Nex-*.tar.gz' \
               -o -name 'KBEngine-Nex-*.deb' -o -name 'KBEngine-Nex-*.rpm' \) \
+            ! -name 'KBEngine-Nex-*-docker-linux-*.tar.gz' \
             -printf '%f\n' | sort > release-archives.txt
           archive_count="$(wc -l < release-archives.txt | tr -d '[:space:]')"
-          if [ "$archive_count" -ne 5 ]; then
-            echo "[ERROR] Expected 5 release packages (Windows, macOS, Linux tar.gz, DEB, RPM), found $archive_count." >&2
+          if [ "$archive_count" -ne "$EXPECTED_PACKAGE_COUNT" ]; then
+            echo "[ERROR] Expected $EXPECTED_PACKAGE_COUNT release packages for the selected platforms, found $archive_count." >&2
             find . -maxdepth 2 -print >&2
             exit 1
           fi
-          xargs sha256sum < release-archives.txt > SHA256SUMS.txt
-          rm release-archives.txt
+
+          find . -maxdepth 1 -type f -name 'KBEngine-Nex-*-docker-linux-*.tar.gz' \
+            -printf '%f\n' | sort > docker-archives.txt
+          docker_archive_count="$(wc -l < docker-archives.txt | tr -d '[:space:]')"
+          if [ "$SKIP_DOCKERHUB" = "true" ]; then
+            if [ "$docker_archive_count" -ne 0 ] && [ "$docker_archive_count" -ne 2 ]; then
+              echo "[ERROR] Expected either zero or two preserved Docker image archives, found $docker_archive_count." >&2
+              find . -maxdepth 1 -type f -printf '%f\n' | sort >&2
+              exit 1
+            fi
+          else
+            if [ "$docker_archive_count" -ne 2 ]; then
+              echo "[ERROR] Expected 2 Docker image archives, found $docker_archive_count." >&2
+              find . -maxdepth 1 -type f -printf '%f\n' | sort >&2
+              exit 1
+            fi
+          fi
+
+          cat release-archives.txt docker-archives.txt | sort -u > release-files.txt
+          while IFS= read -r file; do
+            size_bytes="$(stat -c '%s' "$file")"
+            if [ "$size_bytes" -ge 2147483648 ]; then
+              echo "[ERROR] Release asset exceeds GitHub's 2 GiB per-file limit: $file ($size_bytes bytes)." >&2
+              exit 1
+            fi
+          done < release-files.txt
+          xargs sha256sum < release-files.txt > SHA256SUMS.txt
+          rm release-archives.txt docker-archives.txt
           cat SHA256SUMS.txt
 
       - name: Create or update GitHub Release
-        shell: sh
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.metadata.outputs.version }}
           RELEASE_NOTES: ${{ steps.resolved_notes.outputs.body }}
         run: |
-          set -eu
-          release_notes="${RELEASE_NOTES:-Release binaries for Windows, Linux, and macOS.}"
+          set -euo pipefail
+          release_notes="${RELEASE_NOTES:-Release artifacts for the selected targets.}"
+          mapfile -t release_files < dist/release-files.txt
+          if [ "${#release_files[@]}" -eq 0 ]; then
+            echo "::error::No release packages or Docker image archives were produced."
+            exit 1
+          fi
+          release_assets=()
+          for file in "${release_files[@]}"; do
+            release_assets+=("dist/$file")
+          done
+          release_assets+=("dist/SHA256SUMS.txt")
+
           if gh release view "$VERSION" >/dev/null 2>&1; then
-            gh release upload "$VERSION" \
-              dist/KBEngine-Nex-*.zip \
-              dist/KBEngine-Nex-*.tar.gz \
-              dist/KBEngine-Nex-*.deb \
-              dist/KBEngine-Nex-*.rpm \
-              dist/SHA256SUMS.txt \
-              --clobber
+            existing_assets="$(gh release view "$VERSION" --json assets --jq '.assets[].name')"
+            while IFS= read -r asset; do
+              case "$asset" in
+                "KBEngine-Nex-$VERSION-"*.zip | \
+                "KBEngine-Nex-$VERSION-"*.tar.gz | \
+                "KBEngine-Nex-$VERSION-"*.deb | \
+                "KBEngine-Nex-$VERSION-"*.rpm)
+                  if ! grep -Fxq "$asset" dist/release-files.txt; then
+                    gh release delete-asset "$VERSION" "$asset" --yes
+                  fi
+                  ;;
+              esac
+            done <<< "$existing_assets"
+            gh release upload "$VERSION" "${release_assets[@]}" --clobber
             gh release edit "$VERSION" --notes "$release_notes"
           else
             gh release create "$VERSION" \
-              dist/KBEngine-Nex-*.zip \
-              dist/KBEngine-Nex-*.tar.gz \
-              dist/KBEngine-Nex-*.deb \
-              dist/KBEngine-Nex-*.rpm \
-              dist/SHA256SUMS.txt \
+              "${release_assets[@]}" \
               --target "$GITHUB_SHA" \
               --title "KBEngine Nex $VERSION" \
               --notes "$release_notes"
@@ -929,9 +1106,26 @@ jobs:
     if: >-
       always() &&
       needs.metadata.outputs.sync_gitcode == 'true' &&
-      needs.build.result == 'success' &&
-      (needs.package-smoke.result == 'success' || needs.package-smoke.result == 'skipped') &&
-      (needs.publish.result == 'success' || needs.publish.result == 'skipped')
+      (
+        needs.build.result == 'success' ||
+        (
+          needs.build.result == 'skipped' &&
+          needs.metadata.outputs.skip_win == 'true' &&
+          needs.metadata.outputs.skip_linux == 'true' &&
+          needs.metadata.outputs.skip_macos == 'true'
+        )
+      ) &&
+      (
+        needs.package-smoke.result == 'success' ||
+        (
+          needs.package-smoke.result == 'skipped' &&
+          needs.metadata.outputs.skip_linux == 'true'
+        )
+      ) &&
+      (
+        needs.metadata.outputs.is_release != 'true' ||
+        needs.publish.result == 'success'
+      )
     needs:
       - metadata
       - build
@@ -1012,24 +1206,41 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.metadata.outputs.version }}
+          SKIP_DOCKERHUB: ${{ needs.metadata.outputs.skip_dockerhub }}
+          EXPECTED_PACKAGE_COUNT: ${{ needs.metadata.outputs.expected_package_count }}
         run: |
           set -eu
           mkdir -p dist
-          gh release download "$VERSION" \
-            --dir dist \
-            --pattern 'KBEngine-Nex-*.zip' \
-            --pattern 'KBEngine-Nex-*.tar.gz' \
-            --pattern 'KBEngine-Nex-*.deb' \
-            --pattern 'KBEngine-Nex-*.rpm' \
-            --pattern 'SHA256SUMS.txt'
+          gh release download "$VERSION" --dir dist --pattern 'SHA256SUMS.txt'
+          while read -r checksum asset; do
+            [ -n "$asset" ] || continue
+            gh release download "$VERSION" --dir dist --pattern "$asset"
+          done < dist/SHA256SUMS.txt
           gh release view "$VERSION" --json name,body > github-release.json
 
           archive_count="$(find dist -maxdepth 1 -type f \
             \( -name 'KBEngine-Nex-*.zip' -o -name 'KBEngine-Nex-*.tar.gz' \
               -o -name 'KBEngine-Nex-*.deb' -o -name 'KBEngine-Nex-*.rpm' \) \
+            ! -name 'KBEngine-Nex-*-docker-linux-*.tar.gz' \
             -printf '.' | wc -c | tr -d '[:space:]')"
-          if [ "$archive_count" -ne 5 ] || [ ! -f dist/SHA256SUMS.txt ]; then
-            echo "::error::Expected five release packages and SHA256SUMS.txt from the GitHub Release."
+          docker_archive_count="$(find dist -maxdepth 1 -type f \
+            -name 'KBEngine-Nex-*-docker-linux-*.tar.gz' \
+            -printf '.' | wc -c | tr -d '[:space:]')"
+          if [ "$SKIP_DOCKERHUB" = "true" ]; then
+            if [ "$docker_archive_count" -ne 0 ] && [ "$docker_archive_count" -ne 2 ]; then
+              echo "::error::Expected zero or two preserved Docker image archives from the GitHub Release."
+              find dist -maxdepth 1 -type f -printf '%f\n' | sort
+              exit 1
+            fi
+          else
+            if [ "$docker_archive_count" -ne 2 ]; then
+              echo "::error::Expected two Docker image archives from the GitHub Release."
+              find dist -maxdepth 1 -type f -printf '%f\n' | sort
+              exit 1
+            fi
+          fi
+          if [ "$archive_count" -ne "$EXPECTED_PACKAGE_COUNT" ] || [ ! -f dist/SHA256SUMS.txt ]; then
+            echo "::error::Expected $EXPECTED_PACKAGE_COUNT release packages and SHA256SUMS.txt from the GitHub Release."
             find dist -maxdepth 1 -type f -printf '%f\n' | sort
             exit 1
           fi
@@ -1121,8 +1332,16 @@ jobs:
           fi
 
           mapfile -d '' release_files < <(find dist -maxdepth 1 -type f -print0 | sort -z)
-          if [ "${#release_files[@]}" -ne 6 ]; then
-            echo "::error::Expected exactly six GitCode Release attachments."
+          docker_archive_count="$(find dist -maxdepth 1 -type f \
+            -name 'KBEngine-Nex-*-docker-linux-*.tar.gz' \
+            -printf '.' | wc -c | tr -d '[:space:]')"
+          if [ "$docker_archive_count" -ne 0 ] && [ "$docker_archive_count" -ne 2 ]; then
+            echo "::error::Expected zero or two Docker image archives in the GitCode Release."
+            exit 1
+          fi
+          expected_attachment_count=$((EXPECTED_PACKAGE_COUNT + 1 + docker_archive_count))
+          if [ "${#release_files[@]}" -ne "$expected_attachment_count" ]; then
+            echo "::error::Expected exactly $expected_attachment_count GitCode Release attachments."
             exit 1
           fi
 
