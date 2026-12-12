@@ -1108,8 +1108,7 @@ public:																										\
 			isDestroyed_ = true;																			\
 			addFlags(ENTITY_FLAGS_DESTROYING);																\
 			callScript = callScript && !hasFlags(ENTITY_FLAGS_BOUNDARY_GHOST);								\
-			/* 组件先执行 onDetached，但必须暂时保留 owner，保证实体 onDestroy 期间组件仍可访问所属实体。 */ \
-			/* Components run onDetached first while retaining owner access throughout the entity onDestroy callback. */ \
+			/* 销毁实体时，先调用组件的 onDetached 和 onDestroy；实体的 onDestroy 执行完后，再释放组件对实体的引用。 */ \
 			EntityComponent::onEntityDestroy(this, pScriptModule_, callScript, true); \
 			onDestroy(callScript);																			\
 			scriptTimers_.cancelAll();																		\

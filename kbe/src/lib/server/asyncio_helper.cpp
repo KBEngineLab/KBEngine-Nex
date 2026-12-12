@@ -289,6 +289,27 @@ PyObject* AsyncioHelper::submitCoroutine(PyObject* pyObject)
 	return NULL;
 }
 
+bool AsyncioHelper::rejectAwaitable(PyObject* pyObject, const char* callbackName)
+{
+	if (pyObject == NULL)
+		return false;
+
+	const int isAwaitable = PyObject_HasAttrString(pyObject, "__await__");
+	if (isAwaitable < 0)
+	{
+		SCRIPT_ERROR_CHECK();
+		return true;
+	}
+
+	if (isAwaitable == 0)
+		return false;
+
+	closeAwaitable(pyObject);
+	ERROR_MSG(fmt::format("{} returned an awaitable, but this callback must be synchronous.\n",
+		callbackName ? callbackName : "Callback"));
+	return true;
+}
+
 bool AsyncioHelper::installTimer(Network::EventDispatcher& dispatcher)
 {
 	if (g_kbeSrvConfig.asyncioRepeatOffset() <= 0.f)

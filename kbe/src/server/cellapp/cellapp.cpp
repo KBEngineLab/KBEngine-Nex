@@ -4357,7 +4357,7 @@ void Cellapp::onCellHandoffCopies(Network::Channel* channel, MemoryStream& strea
 
 	auto* space = Spaces::findSpace(route.space);
 	const auto* source = space && space->hasManagedCell() ? space->layout().cellForApp(route.source) : nullptr;
-	// autoHandoff 只控制源端自动发起；目标不能据此拒绝源端显式请求的无 Base 交接。
+	// autoHandoff 只决定本 Cell 会不会自动发起交接；其他 Cell 明确请求交接时，不会因为实体没有 Base 而拒绝。
 	const bool validGhost = source && space->canAcceptNewEntities() && space->layoutState() == SpaceLayout::ACTIVE &&
 		space->layoutVersion() == route.layoutVersion &&
 		entity && entity->isBoundaryGhost() && entity->spaceID() == route.space && entity->realCell() == route.source &&

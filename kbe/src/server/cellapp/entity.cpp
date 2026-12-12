@@ -529,7 +529,8 @@ void Entity::destroySpace()
 void Entity::onSpaceGone()
 {
 	SCOPED_PROFILE(SCRIPTCALL_PROFILE);
-	SCRIPT_OBJECT_CALL_ARGS0(this, const_cast<char*>("onSpaceGone"), false);
+	CALL_ENTITY_AND_COMPONENTS_METHOD(this,
+		SCRIPT_OBJECT_CALL_ARGS0(pyTempObj, const_cast<char*>("onSpaceGone"), false));
 }
 
 //-------------------------------------------------------------------------------------
@@ -1704,7 +1705,8 @@ bool Entity::bufferOrExeCallback(const char* funcName, PyObject* funcArgs,
 	const uint64 componentCallbackStart = recordMigrationDispatchStages ? timestamp() : 0;
 	ScriptDefModule::COMPONENTDESCRIPTION_MAP& componentDescrs = pScriptModule_->getComponentDescrs();
 	for (ScriptDefModule::COMPONENTDESCRIPTION_MAP::iterator iter = componentDescrs.begin();
-		iter != componentDescrs.end(); ++iter)
+		!isDestroyed() && iter != componentDescrs.end();
+		++iter)
 	{
 		if (!iter->second->hasCell())
 			continue;
@@ -1803,7 +1805,7 @@ void Entity::bufferCallback(bool enable)
 				ScriptDefModule::COMPONENTDESCRIPTION_MAP& componentDescrs =
 					pBufferedScriptCall->entityPtr->pScriptModule()->getComponentDescrs();
 				for (ScriptDefModule::COMPONENTDESCRIPTION_MAP::iterator iter = componentDescrs.begin();
-					iter != componentDescrs.end(); ++iter)
+					!pBufferedScriptCall->entityPtr->isDestroyed() && iter != componentDescrs.end(); ++iter)
 				{
 					if (!iter->second->hasCell())
 						continue;
@@ -1984,8 +1986,9 @@ void Entity::delWitnessed(Entity* entity)
 
 		SCOPED_PROFILE(SCRIPTCALL_PROFILE);
 
-		SCRIPT_OBJECT_CALL_ARGS1(this, const_cast<char*>("onLoseControlledBy"),
-			const_cast<char*>("i"), entity->id(), false);
+		CALL_ENTITY_AND_COMPONENTS_METHOD(this,
+			SCRIPT_OBJECT_CALL_ARGS1(pyTempObj, const_cast<char*>("onLoseControlledBy"),
+				const_cast<char*>("i"), entity->id(), false));
 	}
 
 	if (isBoundaryGhost())
@@ -2798,7 +2801,8 @@ void Entity::onGetWitness(bool fromBase)
 	
 	{
 		SCOPED_PROFILE(SCRIPTCALL_PROFILE);
-		SCRIPT_OBJECT_CALL_ARGS0(this, const_cast<char*>("onGetWitness"), false);
+		CALL_ENTITY_AND_COMPONENTS_METHOD(this,
+			SCRIPT_OBJECT_CALL_ARGS0(pyTempObj, const_cast<char*>("onGetWitness"), false));
 	}
 
 	Py_DECREF(this);
@@ -2837,7 +2841,8 @@ void Entity::onLoseWitness(Network::Channel* pChannel)
 
 	SCOPED_PROFILE(SCRIPTCALL_PROFILE);
 
-	SCRIPT_OBJECT_CALL_ARGS0(this, const_cast<char*>("onLoseWitness"), false);
+	CALL_ENTITY_AND_COMPONENTS_METHOD(this,
+		SCRIPT_OBJECT_CALL_ARGS0(pyTempObj, const_cast<char*>("onLoseWitness"), false));
 }
 
 //-------------------------------------------------------------------------------------

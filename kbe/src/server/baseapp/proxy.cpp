@@ -23,6 +23,8 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "proxy_forwarder.h"
 #include "profile.h"
 #include "data_download.h"
+#include "entitydef/entity_component.h"
+#include "server/asyncio_helper.h"
 #include "client_lib/client_interface.h"
 #include "network/fixed_messages.h"
 #include "network/channel.h"
@@ -193,32 +195,47 @@ void Proxy::onClientEnabled(void)
 {
 	SCOPED_PROFILE(SCRIPTCALL_PROFILE);
 	clientEnabled_ = true;
-	SCRIPT_OBJECT_CALL_ARGS0(this, const_cast<char*>("onClientEnabled"), false);
+	CALL_ENTITY_AND_COMPONENTS_METHOD(this,
+		SCRIPT_OBJECT_CALL_ARGS0(pyTempObj, const_cast<char*>("onClientEnabled"), false));
 }
 
 //-------------------------------------------------------------------------------------
 int32 Proxy::onLogOnAttempt(const char* addr, uint32 port, const char* password)
 {
 	SCOPED_PROFILE(SCRIPTCALL_PROFILE);
+	Py_INCREF(this);
 
-	PyObject* pyResult = PyObject_CallMethod(this, 
-		const_cast<char*>("onLogOnAttempt"), const_cast<char*>("sks"), 
-		addr, 
-		port,
-		password,
-		false
-	);
-	
 	int32 ret = LOG_ON_REJECT;
+	PyObject* callbackArgs = Py_BuildValue("(sks)", addr,
+		static_cast<unsigned long>(port), password);
+	if (callbackArgs == NULL)
+	{
+		PyErr_PrintEx(0);
+		Py_DECREF(this);
+		return ret;
+	}
+
+	PyObject* method = PyObject_GetAttrString(this, "onLogOnAttempt");
+	PyObject* pyResult = method ? PyObject_CallObject(method, callbackArgs) : NULL;
+	Py_XDECREF(method);
 	if(pyResult != NULL)
 	{
-		ret = PyLong_AsLong(pyResult);
-		SCRIPT_ERROR_CHECK();
+		if (!AsyncioHelper::rejectAwaitable(pyResult, "Proxy.onLogOnAttempt"))
+		{
+			ret = static_cast<int32>(PyLong_AsLong(pyResult));
+			SCRIPT_ERROR_CHECK();
+		}
 		Py_DECREF(pyResult);
 	}
 	else
 		SCRIPT_ERROR_CHECK();
 
+	// 登录是否允许，只看实体的 onLogOnAttempt 返回值；组件收到回调作通知，不参与登录判断。
+	if (!isDestroyed())
+		EntityComponent::callSyncComponents(this, pScriptModule_, "onLogOnAttempt", callbackArgs);
+
+	Py_DECREF(callbackArgs);
+	Py_DECREF(this);
 	return ret;
 }
 
@@ -243,7 +260,8 @@ void Proxy::onClientDeath(void)
 	addr(Network::Address::NONE);
 
 	clientEnabled_ = false;
-	SCRIPT_OBJECT_CALL_ARGS0(this, const_cast<char*>("onClientDeath"), false);
+	CALL_ENTITY_AND_COMPONENTS_METHOD(this,
+		SCRIPT_OBJECT_CALL_ARGS0(pyTempObj, const_cast<char*>("onClientDeath"), false));
 }
 
 //-------------------------------------------------------------------------------------
@@ -255,7 +273,8 @@ void Proxy::onClientGetCell(Network::Channel* pChannel, COMPONENT_ID componentID
 
 	SCOPED_PROFILE(SCRIPTCALL_PROFILE);
 
-	SCRIPT_OBJECT_CALL_ARGS0(this, const_cast<char*>("onClientGetCell"), false);
+	CALL_ENTITY_AND_COMPONENTS_METHOD(this,
+		SCRIPT_OBJECT_CALL_ARGS0(pyTempObj, const_cast<char*>("onClientGetCell"), false));
 }
 
 //-------------------------------------------------------------------------------------
@@ -315,7 +334,8 @@ void Proxy::onGiveClientToFailure()
 {
 	SCOPED_PROFILE(SCRIPTCALL_PROFILE);
 
-	SCRIPT_OBJECT_CALL_ARGS0(this, const_cast<char*>("onGiveClientToFailure"), false);
+	CALL_ENTITY_AND_COMPONENTS_METHOD(this,
+		SCRIPT_OBJECT_CALL_ARGS0(pyTempObj, const_cast<char*>("onGiveClientToFailure"), false));
 }
 
 //-------------------------------------------------------------------------------------
@@ -847,8 +867,9 @@ void Proxy::onStreamComplete(int16 id, bool success)
 {
 	SCOPED_PROFILE(SCRIPTCALL_PROFILE);
 
-	SCRIPT_OBJECT_CALL_ARGS2(this, const_cast<char*>("onStreamComplete"), 
-		const_cast<char*>("hO"), id, success ? Py_True : Py_False, false);
+	CALL_ENTITY_AND_COMPONENTS_METHOD(this,
+		SCRIPT_OBJECT_CALL_ARGS2(pyTempObj, const_cast<char*>("onStreamComplete"),
+			const_cast<char*>("hO"), id, success ? Py_True : Py_False, false));
 }
 
 //-------------------------------------------------------------------------------------

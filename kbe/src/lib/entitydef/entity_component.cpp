@@ -114,6 +114,101 @@ EntityComponent::~EntityComponent()
 }
 
 //-------------------------------------------------------------------------------------
+bool EntityComponent::isEntityDestroyed(PyObject* pEntity)
+{
+	if (pEntity == NULL)
+		return true;
+
+	PyObject* pyDestroyed = PyObject_GetAttrString(pEntity, "isDestroyed");
+	if (pyDestroyed == NULL)
+	{
+		SCRIPT_ERROR_CHECK();
+		return true;
+	}
+
+	const int destroyed = PyObject_IsTrue(pyDestroyed);
+	Py_DECREF(pyDestroyed);
+	if (destroyed < 0)
+	{
+		SCRIPT_ERROR_CHECK();
+		return true;
+	}
+
+	return destroyed != 0;
+}
+
+//-------------------------------------------------------------------------------------
+bool EntityComponent::callSyncMethod(PyObject* target, const char* methodName, PyObject* args)
+{
+	if (target == NULL || methodName == NULL)
+		return false;
+
+	PyObject* callable = PyObject_GetAttrString(target, const_cast<char*>(methodName));
+	if (callable == NULL)
+	{
+		PyErr_Clear();
+		return true;
+	}
+
+	PyObject* result = PyObject_CallObject(callable, args);
+	Py_DECREF(callable);
+	if (result == NULL)
+	{
+		PyErr_PrintEx(0);
+		return false;
+	}
+
+	const std::string callbackName = fmt::format("{}.{}",
+		target->ob_type->tp_name, methodName);
+	const bool rejected = AsyncioHelper::rejectAwaitable(result, callbackName.c_str());
+	Py_DECREF(result);
+	return !rejected;
+}
+
+//-------------------------------------------------------------------------------------
+bool EntityComponent::callSyncComponents(PyObject* pEntity, ScriptDefModule* pEntityScriptDescrs,
+	const char* methodName, PyObject* args)
+{
+	if (pEntity == NULL || pEntityScriptDescrs == NULL || isEntityDestroyed(pEntity))
+		return false;
+
+	Py_INCREF(pEntity);
+	bool success = true;
+	ScriptDefModule::COMPONENTDESCRIPTION_MAP& componentDescrs =
+		pEntityScriptDescrs->getComponentDescrs();
+
+	for (ScriptDefModule::COMPONENTDESCRIPTION_MAP::iterator iter = componentDescrs.begin();
+		iter != componentDescrs.end(); ++iter)
+	{
+		if (g_componentType == BASEAPP_TYPE && !iter->second->hasBase())
+			continue;
+		if (g_componentType == CELLAPP_TYPE && !iter->second->hasCell())
+			continue;
+		if (g_componentType != BASEAPP_TYPE && g_componentType != CELLAPP_TYPE &&
+			!iter->second->hasClient())
+			continue;
+
+		PyObject* component = PyObject_GetAttrString(pEntity, iter->first.c_str());
+		if (component == NULL)
+		{
+			SCRIPT_ERROR_CHECK();
+			success = false;
+			continue;
+		}
+
+		if (!callSyncMethod(component, methodName, args))
+			success = false;
+		Py_DECREF(component);
+
+		if (isEntityDestroyed(pEntity))
+			break;
+	}
+
+	Py_DECREF(pEntity);
+	return success;
+}
+
+//-------------------------------------------------------------------------------------
 ENTITY_ID EntityComponent::ownerID() const
 {
 	return ownerID_;
@@ -655,8 +750,11 @@ void EntityComponent::onEntityDestroy(PyObject* pEntity, ScriptDefModule* pEntit
 //-------------------------------------------------------------------------------------
 void EntityComponent::onOwnerDestroyBegin(PyObject* pEntity, ScriptDefModule* pEntityScriptDescrs, bool callScript)
 {
-	if(callScript)
+	if (callScript)
+	{
 		onDetached();
+		callSyncMethod(this, "onDestroy");
+	}
 }
 
 //-------------------------------------------------------------------------------------

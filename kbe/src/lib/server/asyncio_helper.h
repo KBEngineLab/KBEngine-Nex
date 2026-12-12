@@ -27,6 +27,11 @@ public:
 	static PyObject* submitCoroutine(PyObject* pyObject);
 
 	/**
+	 * 同步回调不能返回异步任务；发现后会尝试关闭任务，并返回 true。
+	 */
+	static bool rejectAwaitable(PyObject* pyObject, const char* callbackName);
+
+	/**
 	 * 按服务器配置安装 EventDispatcher 定时器，并初始化当前组件唯一的 asyncio loop。
 	 * Install an EventDispatcher timer from server configuration and initialize the single asyncio loop for this component.
 	 */

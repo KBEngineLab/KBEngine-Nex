@@ -1237,7 +1237,7 @@ void Entity::onClientDeath()
 {
 	SCOPED_PROFILE(SCRIPTCALL_PROFILE);
 
-	CALL_COMPONENTS_AND_ENTITY_METHOD(this,
+	CALL_ENTITY_AND_COMPONENTS_METHOD(this,
 		SCRIPT_OBJECT_CALL_ARGS0(pyTempObj, const_cast<char*>("onClientDeath"), GETERR));
 }
 
@@ -1289,7 +1289,7 @@ void Entity::loseCell()
 		onTeleportFailure();
 	if (!teleportFailed || !isDestroyed())
 	{
-		CALL_COMPONENTS_AND_ENTITY_METHOD(this,
+		CALL_ENTITY_AND_COMPONENTS_METHOD(this,
 			SCRIPT_OBJECT_CALL_ARGS0(pyTempObj, const_cast<char*>("onLoseCell"), GETERR));
 	}
 
@@ -1829,17 +1829,22 @@ void Entity::onCellWriteToDBCompleted(CALLBACK_ID callbackID, int8 shouldAutoLoa
 			shouldAutoArchive(0);
 	};
 	
-	// onPreArchive 必须在归档继续前同步完成，因此不能经过支持 awaitable 的通用回调宏。
-	// onPreArchive must finish before archiving continues, so it must bypass the generic callback macro that accepts awaitables.
-	if (PyObject_HasAttrString(this, "onPreArchive"))
+	// 写数据库前会先调用实体和组件的 onPreArchive。回调报错或返回异步任务时，这次写入会取消，避免把旧数据存进去。
+	PyObject* callbackArgs = PyTuple_New(0);
+	if (callbackArgs == NULL)
 	{
-		PyObject* pyResult = PyObject_CallMethod(this, const_cast<char*>("onPreArchive"), const_cast<char*>(""));
-		if (pyResult != NULL)
-			Py_DECREF(pyResult);
-		else
-			SCRIPT_ERROR_CHECK();
+		SCRIPT_ERROR_CHECK();
+		fail();
+		return;
 	}
-	if (!canWrite())
+
+	bool preArchiveSucceeded = EntityComponent::callSyncMethod(this, "onPreArchive", callbackArgs);
+	if (!isDestroyed())
+		preArchiveSucceeded = EntityComponent::callSyncComponents(
+			this, pScriptModule_, "onPreArchive", callbackArgs) && preArchiveSucceeded;
+	Py_DECREF(callbackArgs);
+
+	if (!preArchiveSucceeded || !canWrite())
 	{
 		fail();
 		return;
@@ -1946,12 +1951,10 @@ void Entity::onWriteToDB()
 {
 	SCOPED_PROFILE(SCRIPTCALL_PROFILE);
 
-	PyObject* cd = cellDataDict_;
-	if (!cd)
-		cd = Py_None;
-
-	SCRIPT_OBJECT_CALL_ARGS1(this, const_cast<char*>("onWriteToDB"), 
-		const_cast<char*>("O"), cd, false);
+	PyObject* cd = cellDataDict_ ? cellDataDict_ : Py_None;
+	CALL_ENTITY_AND_COMPONENTS_METHOD(this,
+		SCRIPT_OBJECT_CALL_ARGS1(pyTempObj, const_cast<char*>("onWriteToDB"),
+			const_cast<char*>("O"), cd, false));
 }
 
 //-------------------------------------------------------------------------------------

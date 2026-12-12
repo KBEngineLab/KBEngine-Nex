@@ -23,23 +23,15 @@ namespace KBEngine {
 		Py_INCREF(ENTITYOBJ);																					\
 		PyObject* pyTempObj = ENTITYOBJ;																		\
 		CALLCODE;																								\
-		CALL_ENTITY_COMPONENTS_METHOD(ENTITYOBJ, CALLCODE);														\
+		if (!isDestroyed())																						\
+			CALL_ENTITY_COMPONENTS_METHOD(ENTITYOBJ, CALLCODE);													\
 		Py_DECREF(ENTITYOBJ);																					\
 	}																											\
 }																												\
 
 
 #define CALL_COMPONENTS_AND_ENTITY_METHOD(ENTITYOBJ, CALLCODE)													\
-{																												\
-	{																											\
-		Py_INCREF(ENTITYOBJ);																					\
-		PyObject* pyTempObj = ENTITYOBJ;																		\
-		CALL_ENTITY_COMPONENTS_METHOD(ENTITYOBJ, CALLCODE);														\
-		bool GETERR = false;																					\
-		CALLCODE;																								\
-		Py_DECREF(ENTITYOBJ);																					\
-	}																											\
-}																												\
+	CALL_ENTITY_AND_COMPONENTS_METHOD(ENTITYOBJ, CALLCODE)														\
 
 
 #define CALL_ENTITY_COMPONENTS_METHOD(ENTITYOBJ, CALLCODE)														\
@@ -70,6 +62,8 @@ namespace KBEngine {
 			{																									\
 				CALLCODE;																						\
 				Py_DECREF(pyTempObj);																			\
+				if (isDestroyed())																				\
+					break;																						\
 			}																									\
 			else																								\
 			{																									\
@@ -207,6 +201,11 @@ public:
 	}
 
 	typedef std::function<void (EntityComponent*, const PropertyDescription*, PyObject*)> OnDataChangedEvent;
+
+	static bool isEntityDestroyed(PyObject* pEntity);
+	static bool callSyncMethod(PyObject* target, const char* methodName, PyObject* args = NULL);
+	static bool callSyncComponents(PyObject* pEntity, ScriptDefModule* pEntityScriptDescrs,
+		const char* methodName, PyObject* args = NULL);
 
 	static void onEntityDestroy(PyObject* pEntity, ScriptDefModule* pEntityScriptDescrs, bool callScript, bool beforeDestroy);
 	void onOwnerDestroyBegin(PyObject* pEntity, ScriptDefModule* pEntityScriptDescrs, bool callScript);
