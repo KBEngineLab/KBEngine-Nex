@@ -3507,9 +3507,9 @@ PyObject* Cellapp::__py_requestCellHandoff(PyObject* self, PyObject* args)
 	}
 	auto* entity = id > 0 ? app.findEntity(id) : NULL;
 	if (!entity || entity->isDestroyed() || !entity->isReal() || entity->isSpace() ||
-		!entity->baseEntityCall() || entity->hasFlags(ENTITY_FLAGS_TELEPORT_START))
+		entity->hasFlags(ENTITY_FLAGS_TELEPORT_START))
 	{
-		PyErr_SetString(PyExc_ValueError, "Cell handoff requires a local Real with a BaseApp.");
+		PyErr_SetString(PyExc_ValueError, "Cell handoff requires a local Real that is not already transferring.");
 		return NULL;
 	}
 	// 脚本可在 AOI 回调中请求交接，不能在坐标系统正在遍历节点时改动实体。
@@ -3632,7 +3632,7 @@ bool Cellapp::beginCellHandoff(ENTITY_ID id, bool automatic)
 	if (isShuttingdown() || !entity || entity->isDestroyed() || !entity->isReal() ||
 		entity->isSpace() || entity->hasDeferredRecoveryTeleport() || hasPendingLocalTeleport(id) ||
 		entity->hasFlags(ENTITY_FLAGS_TELEPORT_START) ||
-		(!automatic && !entity->baseEntityCall()) || (entity->controlledBy() && entity->controlledBy()->id() != id))
+		(entity->controlledBy() && entity->controlledBy()->id() != id))
 		return false;
 	auto* space = Spaces::findSpace(entity->spaceID());
 	if (!space || !space->hasManagedCell() || !space->canAcceptEntities() || space->isCellMergeHandoffStopped() ||
@@ -4357,8 +4357,9 @@ void Cellapp::onCellHandoffCopies(Network::Channel* channel, MemoryStream& strea
 
 	auto* space = Spaces::findSpace(route.space);
 	const auto* source = space && space->hasManagedCell() ? space->layout().cellForApp(route.source) : nullptr;
+	// autoHandoff 只控制源端自动发起；目标不能据此拒绝源端显式请求的无 Base 交接。
 	const bool validGhost = source && space->canAcceptNewEntities() && space->layoutState() == SpaceLayout::ACTIVE &&
-		space->layoutVersion() == route.layoutVersion && (request.base || autoCellHandoffEnabled()) &&
+		space->layoutVersion() == route.layoutVersion &&
 		entity && entity->isBoundaryGhost() && entity->spaceID() == route.space && entity->realCell() == route.source &&
 		entity->routingEpoch() < route.epoch &&
 		space->boundaryGhosts().matchesHandoffTarget(id, route.source, session, request.generation) &&
@@ -4471,7 +4472,7 @@ void Cellapp::reqCellHandoff(Network::Channel* channel, MemoryStream& stream)
 		!matchesReservation || reserved->second.expiresAt <= timestamp() ||
 		!space || !space->canAcceptNewEntities() || space->layoutState() != SpaceLayout::ACTIVE ||
 		!destination || destination->cellappID != componentID_ || !space->layout().cellForApp(route.source) ||
-		(!baseID && (!autoCellHandoffEnabled() || incomingPeerCellHandoffs_.size() >= SpaceLayout::MAX_CELLS)) ||
+		(!baseID && incomingPeerCellHandoffs_.size() >= SpaceLayout::MAX_CELLS) ||
 		!entity || !entity->isBoundaryGhost() ||
 		entity->spaceID() != route.space || entity->realCell() != route.source ||
 		entity->pScriptModule()->getUType() != type || route.layoutVersion != space->layoutVersion() ||

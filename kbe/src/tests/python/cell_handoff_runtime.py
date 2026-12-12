@@ -16,10 +16,11 @@ def verify_handoff_destroy_timer(cells, layout, output):
     entity_id = source.evaluate(
         f"KBEngine.createEntity('NPC', {space}, {left!r}, (0., 0., 0.), {{}}).id"
     )
+    require(source.evaluate(f"KBEngine.entities[{entity_id}].base is None"),
+            "手动交接回归实体必须没有 Base")
     state = (
         f"KBEngine.entities[{entity_id}].isReal() if {entity_id} in KBEngine.entities else None"
     )
-    wait_for("目标收到边界 Ghost", lambda: target.evaluate(state), lambda real: real is False)
 
     restoring = output / "handoff-restoring"
     source_paused = str(output / "handoff-source-paused")
@@ -85,11 +86,14 @@ NPC.onDestroy = _handoff_on_destroy
 """
     source.evaluate(f"exec({source_setup!r})")
     target.evaluate(f"exec({target_setup!r})")
-    move = f"""
+    prepare_handoff = f"""
 KBEngine.entities[{entity_id}].addTimer(2.5, 0, 482115)
 KBEngine.entities[{entity_id}].position = {right!r}
 """
-    source.evaluate(f"exec({move!r})")
+    source.evaluate(f"exec({prepare_handoff!r})")
+    wait_for("目标收到边界 Ghost", lambda: target.evaluate(state), lambda real: real is False)
+    started = source.evaluate(f"KBEngine.requestCellHandoff({entity_id})")
+    require(started, "无 Base 实体的手动交接未排入队列")
     # 目标恢复实体事件时还未确认安装。此时暂停源端，保证定时器先于释放确认到期。
     wait_for("目标正在恢复迁移快照", restoring.exists, bool)
     pause = f"Path({source_paused!r}).touch()\n_handoff_wait({str(release)!r})"

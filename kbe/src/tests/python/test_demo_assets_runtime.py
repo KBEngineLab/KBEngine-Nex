@@ -631,7 +631,7 @@ def main():
     parser.add_argument("--coordinate-y", choices=("true", "false"),
                         help="覆盖本轮 CellApp 的 AOI 坐标轴配置")
     parser.add_argument("--handoff-destroy-timer", action="store_true",
-                        help="验证一次性定时器在自动交接期间请求销毁")
+                        help="关闭自动交接后验证无 Base 实体的手动交接和一次性定时器")
     parser.add_argument("--move-space-boundary", action="store_true",
                         help="验证双 Cell 边界移动、静止实体迁移和在途交接")
     parser.add_argument("--split-space", action="store_true",
@@ -772,8 +772,10 @@ def main():
         if partitioning is None:
             partitioning = ET.SubElement(manager, "spacePartitioning")
         set_xml_value(partitioning, "enabled", args.space_partitioning)
-        if (
-            args.handoff_destroy_timer or args.move_space_boundary or args.split_space or args.auto_split_space
+        if args.handoff_destroy_timer:
+            set_xml_value(partitioning, "autoHandoff", "false")
+        elif (
+            args.move_space_boundary or args.split_space or args.auto_split_space
             or (args.fixed_space_layout and args.cellapp_count == 4)
             or (args.partition_load_bots and args.space_partitioning == "true")
         ):
