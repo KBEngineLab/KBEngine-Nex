@@ -106,7 +106,8 @@ void ProximityController::reconcileAOIFilter(const AOIFilter& previous)
 	pTrapTrigger_->forEachEntityNode([this, &previous](CoordinateNode* node)
 	{
 		auto* entity = static_cast<EntityCoordinateNode*>(node)->pEntity();
-		if (!entity || entity->isDestroyed() || !entity->isReal())
+		if (!entity || entity->isDestroyed() || entity->isMigrationSource() ||
+			(entity->isBoundaryGhost() && !entity->boundaryGhostSnapshot()))
 			return;
 
 		const bool wasVisible = previous.allows(entity->pScriptModule()->getUType());
