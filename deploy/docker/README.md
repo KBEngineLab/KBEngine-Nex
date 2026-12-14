@@ -19,6 +19,8 @@ docker run --rm kbengine-nex:local kbcmd --help
 
 镜像已通过 Dockerfile 设置 `KBE_ROOT`、`KBE_BIN_PATH`、`KBE_RES_PATH` 和 `PATH`，可以直接用镜像内的程序名选择启动组件，例如 `docker run -d --name cellapp-1 IMAGE cellapp --cid=8001 --gus=8`。镜像默认命令为 `kbcmd --help`；镜像名后的命令会替换它。这个命令只负责后台启动指定进程，不会自动启动其他 App。可用 `docker logs -f cellapp-1` 查看日志。
 
+需要同时把组件日志输出到容器控制台时，在组件启动参数中追加 `--log-to-console`，例如 `docker run -d --name cellapp-1 IMAGE cellapp --cid=8001 --gus=8 --log-to-console`。文件日志和 Logger 转发仍保持开启。Compose 样例中的组件由各自服务独立启动，因此要在需要观察的服务 `command` 中分别添加此参数，再用 `docker compose -f deploy/docker/compose.yaml logs -f <service>` 查看。
+
 ## 启动集群
 
 `compose.yaml` 提供一个双节点集群样例。管理器、BaseApp 和部分 CellApp 运行在 `machine-1` 所在节点，其余 CellApp 运行在 `machine-2` 所在节点。每个节点内的服务共享网络和 PID 命名空间；集群使用独立 bridge 网络，不挂载 Docker socket。LoginApp 和 BaseApp 共享 `machine-1` 的网络命名空间，Compose 将其客户端 TCP/UDP 端口发布到宿主机。

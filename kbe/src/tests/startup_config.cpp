@@ -64,6 +64,14 @@ int main()
 	const std::string project = "sdk_templates/server/python_assets/res/server/kbengine.xml";
 
 	{
+		char program[] = "baseapp";
+		char* args[] = { program };
+		parseLoadConfigCommandArgs(sizeof(args) / sizeof(args[0]), args);
+		if (!check(!DebugHelper::logToConsoleEnabled(), "console logging should be disabled by default"))
+			return 1;
+	}
+
+	{
 		ServerConfig config;
 		char program[] = "baseapp";
 		char fixed[] = "--config=baseapp.externalTcpPort=21000";
@@ -75,10 +83,13 @@ int main()
 		char password[] = "--config=baseapp.telnet_service.password=test-password";
 		char adminToken[] = "--config=management.adminToken=test-admin-token";
 		char recoveryKey[] = "--config=machine.cellRecoveryKey=test-recovery-key";
+		char logToConsole[] = "--log-to-console";
 		char* args[] = { program, fixed, upper, addresses, disables, version, blacklist,
-			password, adminToken, recoveryKey };
+			password, adminToken, recoveryKey, logToConsole };
 		const auto overrides = parseLoadConfigCommandArgs(sizeof(args) / sizeof(args[0]), args);
 		if (!check(config.loadStartupConfig(defaults, project, overrides), "valid overrides were rejected") ||
+			!check(DebugHelper::logToConsoleEnabled(), "--log-to-console was not enabled") ||
+			!check(overrides.size() == 9, "--log-to-console was treated as a config override") ||
 			!check(config.getBaseApp().externalTcpPorts_min == 21000 &&
 				config.getBaseApp().externalTcpPorts_max == 21003, "ordered port overrides failed") ||
 			!check(config.getKBMachine().machine_addresses == std::vector<std::string>{"127.0.0.1", "127.0.0.2"},
@@ -93,6 +104,17 @@ int main()
 				config.matchesManagementAdminToken("test-admin-token") &&
 				config.cellRecoveryKey() == "test-recovery-key", "credential overrides did not reach the configuration"))
 			return 1;
+	}
+
+	{
+		char program[] = "baseapp";
+		char logToConsole[] = "--log-to-console";
+		char* args[] = { program, logToConsole };
+		g_componentID = 123;
+		parseMainCommandArgs(sizeof(args) / sizeof(args[0]), args);
+		if (!check(g_componentID == 123, "--log-to-console changed the component ID"))
+			return 1;
+		DebugHelper::setLogToConsoleEnabled(false);
 	}
 
 	{

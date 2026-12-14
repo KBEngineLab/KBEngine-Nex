@@ -34,6 +34,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 
 #include <errno.h>
 #include <fstream>
+#include <atomic>
 #include <sys/stat.h>
 
 #if KBE_PLATFORM == PLATFORM_WIN32
@@ -71,6 +72,11 @@ KBE_SINGLETON_INIT(DebugHelper);
 
 DebugHelper dbghelper;
 ProfileVal g_syncLogProfile("syncLog");
+
+namespace
+{
+std::atomic<bool> g_logToConsoleEnabled(false);
+}
 
 #ifndef NO_USE_LOG4CXX
 log4cxx::LoggerPtr g_logger(log4cxx::Logger::getLogger(""));
@@ -279,10 +285,13 @@ void myassert(const char * exp, const char * func, const char * file, unsigned i
 	DebugHelper::getSingleton().backtrace_msg();
 	std::string s = (fmt::format("assertion failed: {}, file {}, line {}, at: {}\n", exp, file, line, func));
 	std::string message = std::string("[ASSERT]: ") + s;
-	printf("%s%02d: %s", COMPONENT_NAME_EX_2(g_componentType), g_componentGroupOrder, message.c_str());
-	fprintf(stderr, "%s%02d: %s", COMPONENT_NAME_EX_2(g_componentType), g_componentGroupOrder, message.c_str());
-	fflush(stdout);
-	fflush(stderr);
+	if (!DebugHelper::logToConsoleEnabled())
+	{
+		printf("%s%02d: %s", COMPONENT_NAME_EX_2(g_componentType), g_componentGroupOrder, message.c_str());
+		fprintf(stderr, "%s%02d: %s", COMPONENT_NAME_EX_2(g_componentType), g_componentGroupOrder, message.c_str());
+		fflush(stdout);
+		fflush(stderr);
+	}
 
 	dbghelper.print_msg(s);
     abort();
@@ -418,6 +427,36 @@ DebugHelper::~DebugHelper()
 void DebugHelper::shouldWriteToSyslog(bool v)
 {
 	g_shouldWriteToSyslog = v;
+}
+
+//-------------------------------------------------------------------------------------
+void DebugHelper::setLogToConsoleEnabled(bool enabled)
+{
+	g_logToConsoleEnabled.store(enabled);
+}
+
+//-------------------------------------------------------------------------------------
+bool DebugHelper::logToConsoleEnabled()
+{
+	return g_logToConsoleEnabled.load();
+}
+
+//-------------------------------------------------------------------------------------
+void DebugHelper::writeConsoleLog(uint32 logType, const std::string& s)
+{
+	if (!logToConsoleEnabled())
+		return;
+
+	FILE* output = (logType == KBELOG_ERROR || logType == KBELOG_CRITICAL ||
+		logType == KBELOG_SCRIPT_ERROR) ? stderr : stdout;
+	const std::string prefix = fmt::format("{}({}) [{}] ",
+		COMPONENT_NAME_EX(g_componentType), g_componentID, KBELOG_TYPE_NAME_EX(logType));
+	std::fwrite(prefix.data(), 1, prefix.size(), output);
+	if (!s.empty())
+		std::fwrite(s.data(), 1, s.size(), output);
+	if (s.empty() || s.back() != '\n')
+		std::fputc('\n', output);
+	std::fflush(output);
 }
 
 //-------------------------------------------------------------------------------------
@@ -1087,6 +1126,8 @@ void DebugHelper::print_msg(const std::string& s)
 		KBE_LOG4CXX_PRINT(g_logger, s);
 #endif
 
+	writeConsoleLog(KBELOG_PRINT, s);
+
 	onMessage(KBELOG_PRINT, s.c_str(), (uint32)s.size());
 }
 
@@ -1102,9 +1143,16 @@ void DebugHelper::error_msg(const std::string& s)
 
 	onMessage(KBELOG_ERROR, s.c_str(), (uint32)s.size());
 
-	set_errorcolor();
-	printf("%s%02d: [ERROR]: %s", COMPONENT_NAME_EX_2(g_componentType), g_componentGroupOrder, s.c_str());
-	set_normalcolor();
+	if (logToConsoleEnabled())
+	{
+		writeConsoleLog(KBELOG_ERROR, s);
+	}
+	else
+	{
+		set_errorcolor();
+		printf("%s%02d: [ERROR]: %s", COMPONENT_NAME_EX_2(g_componentType), g_componentGroupOrder, s.c_str());
+		set_normalcolor();
+	}
 }
 
 //-------------------------------------------------------------------------------------
@@ -1117,6 +1165,9 @@ void DebugHelper::info_msg(const std::string& s)
 	if(canLogFile_)
 		KBE_LOG4CXX_INFO(g_logger, s);
 #endif
+
+	if (canLog(KBELOG_INFO))
+		writeConsoleLog(KBELOG_INFO, s);
 
 	onMessage(KBELOG_INFO, s.c_str(), (uint32)s.size());
 }
@@ -1156,10 +1207,14 @@ void DebugHelper::script_info_msg(const std::string& s)
 		KBE_LOG4CXX_LOG(g_logger,  log4cxx::ScriptLevel::toLevel(scriptMsgType_), s);
 #endif
 
-	onMessage(KBELOG_TYPE_MAPPING(scriptMsgType_), s.c_str(), (uint32)s.size());
+	const uint32 logType = KBELOG_TYPE_MAPPING(scriptMsgType_);
+	if (logType == KBELOG_SCRIPT_ERROR || canLog(logType))
+		writeConsoleLog(logType, s);
+
+	onMessage(logType, s.c_str(), (uint32)s.size());
 
 	// 如果是用户手动设置的也输出为错误信息
-	if(log4cxx::ScriptLevel::SCRIPT_ERR == scriptMsgType_)
+	if(!logToConsoleEnabled() && log4cxx::ScriptLevel::SCRIPT_ERR == scriptMsgType_)
 	{
 		set_errorcolor();
 		printf("%s%02d: [S_ERROR]: %s", COMPONENT_NAME_EX_2(g_componentType), g_componentGroupOrder, s.c_str());
@@ -1184,9 +1239,16 @@ void DebugHelper::script_error_msg(const std::string& s)
 
 	onMessage(KBELOG_SCRIPT_ERROR, s.c_str(), (uint32)s.size());
 
-	set_errorcolor();
-	printf("%s%02d: [S_ERROR]: %s", COMPONENT_NAME_EX_2(g_componentType), g_componentGroupOrder, s.c_str());
-	set_normalcolor();
+	if (logToConsoleEnabled())
+	{
+		writeConsoleLog(KBELOG_SCRIPT_ERROR, s);
+	}
+	else
+	{
+		set_errorcolor();
+		printf("%s%02d: [S_ERROR]: %s", COMPONENT_NAME_EX_2(g_componentType), g_componentGroupOrder, s.c_str());
+		set_normalcolor();
+	}
 }
 
 //-------------------------------------------------------------------------------------
@@ -1212,6 +1274,9 @@ void DebugHelper::debug_msg(const std::string& s)
 		KBE_LOG4CXX_DEBUG(g_logger, s);
 #endif
 
+	if (canLog(KBELOG_DEBUG))
+		writeConsoleLog(KBELOG_DEBUG, s);
+
 	onMessage(KBELOG_DEBUG, s.c_str(), (uint32)s.size());
 }
 
@@ -1225,6 +1290,9 @@ void DebugHelper::warning_msg(const std::string& s)
 	if(canLogFile_)
 		KBE_LOG4CXX_WARN(g_logger, s);
 #endif
+
+	if (canLog(KBELOG_WARNING))
+		writeConsoleLog(KBELOG_WARNING, s);
 
 	onMessage(KBELOG_WARNING, s.c_str(), (uint32)s.size());
 
@@ -1248,10 +1316,16 @@ void DebugHelper::critical_msg(const std::string& s)
 	KBE_LOG4CXX_FATAL(g_logger, std::string(buf));
 #endif
 
+	if (logToConsoleEnabled())
+		writeConsoleLog(KBELOG_CRITICAL, buf);
+
 #if KBE_PLATFORM == PLATFORM_WIN32
-	set_errorcolor();
-	printf("%s%02d: [FATAL]: %s", COMPONENT_NAME_EX_2(g_componentType), g_componentGroupOrder, s.c_str());
-	set_normalcolor();
+	if (!logToConsoleEnabled())
+	{
+		set_errorcolor();
+		printf("%s%02d: [FATAL]: %s", COMPONENT_NAME_EX_2(g_componentType), g_componentGroupOrder, s.c_str());
+		set_normalcolor();
+	}
 #endif
 
 	onMessage(KBELOG_CRITICAL, buf, (uint32)strlen(buf));
@@ -1340,6 +1414,8 @@ void DebugHelper::backtrace_msg()
 #else
 			KBE_LOG4CXX_INFO(g_logger, ss);
 #endif
+
+			writeConsoleLog(KBELOG_PRINT, ss);
 
 			onMessage(KBELOG_PRINT, ss.c_str(), ss.size());
 

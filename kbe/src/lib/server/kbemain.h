@@ -67,12 +67,15 @@ inline std::vector<std::string> parseLoadConfigCommandArgs(int argc, char* argv[
 {
 	std::string property;
 	std::string location;
+	bool logToConsole = false;
 	std::vector<std::string> overrides;
 	for(int index = 1; index < argc; ++index)
 	{
 		const std::string command = argv[index];
 		std::string value;
-		if(fetchCommandArgValue(command, "--KBE_ROOT=", value))
+		if(command == "--log-to-console")
+			logToConsole = true;
+		else if(fetchCommandArgValue(command, "--KBE_ROOT=", value))
 			setenv("KBE_ROOT", value.c_str(), 1);
 		else if(fetchCommandArgValue(command, "--KBE_RES_PATH=", value))
 			setenv("KBE_RES_PATH", value.c_str(), 1);
@@ -87,6 +90,8 @@ inline std::vector<std::string> parseLoadConfigCommandArgs(int argc, char* argv[
 		else if(isConfigOverrideArg(command))
 			overrides.push_back(command.size() > 9 ? command.substr(9) : "");
 	}
+
+	DebugHelper::setLogToConsoleEnabled(logToConsole);
 
 	if(!location.empty())
 		selectedKBEngineConfig() = location;
@@ -119,7 +124,8 @@ inline void START_MSG(const char * name, uint64 appuid)
 	INFO_MSG(s);
 	
 #if KBE_PLATFORM == PLATFORM_WIN32
-	printf("%s", s.c_str());
+	if (!DebugHelper::logToConsoleEnabled())
+		printf("%s", s.c_str());
 #endif
 
 	s = (fmt::format("Server {}: {} with {} RAM\n",
@@ -130,7 +136,8 @@ inline void START_MSG(const char * name, uint64 appuid)
 	INFO_MSG(s);
 
 #if KBE_PLATFORM == PLATFORM_WIN32
-	printf("%s\n", s.c_str());
+	if (!DebugHelper::logToConsoleEnabled())
+		printf("%s\n", s.c_str());
 #endif
 
 }
@@ -389,7 +396,8 @@ int kbeMainT(int argc, char * argv[], COMPONENT_TYPE componentType,
 	INFO_MSG(fmt::format("---- {} is running ----\n", COMPONENT_NAME_EX(componentType)));
 
 #if KBE_PLATFORM == PLATFORM_WIN32
-	printf("[INFO]: %s", (fmt::format("---- {} is running ----\n", COMPONENT_NAME_EX(componentType))).c_str());
+	if (!DebugHelper::logToConsoleEnabled())
+		printf("[INFO]: %s", (fmt::format("---- {} is running ----\n", COMPONENT_NAME_EX(componentType))).c_str());
 #endif
 
 	const bool runSucceeded = app.run();
@@ -416,6 +424,8 @@ inline void parseMainCommandArgs(int argc, char* argv[])
 	{
 		std::string cmd = argv[argIdx];
 		if(isConfigOverrideArg(cmd))
+			continue;
+		if(cmd == "--log-to-console")
 			continue;
 		
 		std::string findcmd = "--cid=";

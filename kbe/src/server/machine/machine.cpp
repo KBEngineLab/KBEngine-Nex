@@ -1726,14 +1726,17 @@ uint16 Machine::startLinuxProcess(int32 uid, COMPONENT_TYPE componentType, uint6
 		// 改变当前目录，以让出问题的时候core能在此处生成
 		//chdir(bin_path.c_str());
 
-		const char *argv[6];
+		const char *argv[7];
 		const char **pArgv = argv;
 		std::string scid = fmt::format("--cid={}", cid);
 		std::string sgus = fmt::format("--gus={}", gus);
+		const std::string logToConsole = "--log-to-console";
 		
 		*pArgv++ = cmdLine.c_str();
 		*pArgv++ = scid.c_str();
 		*pArgv++ = sgus.c_str();
+		if (DebugHelper::logToConsoleEnabled())
+			*pArgv++ = logToConsole.c_str();
 		*pArgv = NULL;
 
 		// 关闭父类的socket
@@ -1778,6 +1781,8 @@ DWORD Machine::startWindowsProcess(int32 uid, COMPONENT_TYPE componentType, uint
 	// 増加参数
 	str += fmt::format(" --cid={}", cid);
 	str += fmt::format(" --gus={}", gus);
+	if (DebugHelper::logToConsoleEnabled())
+		str += " --log-to-console";
 
 	wchar_t* szCmdline = KBEngine::strutil::char2wchar(str.c_str());
 

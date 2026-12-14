@@ -129,6 +129,8 @@ public:
 
 	static void initialize(COMPONENT_TYPE componentType);
 	static void finalise(bool destroy = false);
+	static void setLogToConsoleEnabled(bool enabled);
+	static bool logToConsoleEnabled();
 
 	void setFile(std::string funcname, std::string file, uint32 line){
 		_currFile = file;
@@ -192,6 +194,8 @@ public:
 	bool canLog(int level);
 
 private:
+	void writeConsoleLog(uint32 logType, const std::string& s);
+
 	std::string _currFile, _currFuncName;
 	uint32 _currLine;
 
