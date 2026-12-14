@@ -26,7 +26,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "profile.h"
 #include "space.h"
 #include "range_trigger.h"
-#include "server_aoi.h"
+#include "server_view.h"
 #include "all_clients.h"
 #include "client_entity.h"
 #include "controllers.h"	
@@ -286,7 +286,7 @@ void Entity::installCoordinateNodes(CoordinateSystem* pCoordinateSystem)
 	if (g_kbeSrvConfig.getCellApp().use_coordinate_system && node && !node->pCoordinateSystem())
 	{
 		pCoordinateSystem->insert(node);
-		installServerAOI();
+		installServerView();
 	}
 }
 
@@ -296,7 +296,7 @@ void Entity::uninstallCoordinateNodes(CoordinateSystem* pCoordinateSystem)
 	if (g_kbeSrvConfig.getCellApp().use_coordinate_system &&
 		pEntityCoordinateNode() && pEntityCoordinateNode()->pCoordinateSystem() == pCoordinateSystem)
 	{
-		serverAOI_.reset();
+		serverView_.reset();
 		pCoordinateSystem->remove((KBEngine::CoordinateNode*)pEntityCoordinateNode());
 		pEntityCoordinateNode_ = new EntityCoordinateNode(this);
 	}
@@ -349,7 +349,7 @@ void Entity::onDestroy(bool callScript)
 		Witness::reclaimPoolObject(pWitness_);
 		pWitness_ = NULL;
 	}
-	serverAOI_.reset();
+	serverView_.reset();
 
 	// 将entity从场景中剔除
 	Space* space = Spaces::findSpace(this->spaceID());
@@ -2063,8 +2063,8 @@ void Entity::restoreProximitys(bool recordMigrationStages)
 	const uint64 witnessTriggerStart = recordMigrationStages ? timestamp() : 0;
 	if(this->pWitness())
 		this->pWitness()->installViewTrigger();
-	else if (!serverAOI_)
-		installServerAOI();
+	else if (!serverView_)
+		installServerView();
 	if (recordMigrationStages)
 	{
 		scriptStageMetrics().record(SCRIPT_STAGE_MIGRATION_WITNESS_TRIGGER_RESTORE,
@@ -2686,7 +2686,7 @@ void Entity::markWitnessesVolatileDataDirty()
 void Entity::setWitness(Witness* pWitness)
 {
 	KBE_ASSERT(this->baseEntityCall() != NULL && !this->hasWitness());
-	serverAOI_.reset();
+	serverView_.reset();
 	pWitness_ = pWitness;
 	pWitness_->attach(this);
 }
@@ -3213,11 +3213,11 @@ int32 Entity::setViewRadius(float radius, float hyst)
 	pendingViewRadius_ = radius;
 	pendingViewHysteresisArea_ = hyst;
 	pendingViewRadiusSet_ = true;
-	installServerAOI();
+	installServerView();
 	return 1;
 }
 
-void Entity::installServerAOI()
+void Entity::installServerView()
 {
 	auto* node = pEntityCoordinateNode();
 	// 具备客户端表现的 NPC 也能观察；仅已有客户端调用的实体要等待 Witness 绑定。
@@ -3226,9 +3226,9 @@ void Entity::installServerAOI()
 		return;
 
 	bufferCallback(true);
-	if (!serverAOI_)
-		serverAOI_ = std::make_unique<ServerAOI>(*this);
-	serverAOI_->install(node, pendingViewRadius_, pendingViewHysteresisArea_);
+	if (!serverView_)
+		serverView_ = std::make_unique<ServerView>(*this);
+	serverView_->install(node, pendingViewRadius_, pendingViewHysteresisArea_);
 	bufferCallback(false);
 }
 
@@ -3364,8 +3364,8 @@ PyObject* Entity::__py_pySetViewFilter(PyObject* self, PyObject* args)
 	bufferCallback(true);
 	if (entity->pWitness_)
 		entity->pWitness_->reconcileAOIFilter();
-	if (entity->serverAOI_)
-		entity->serverAOI_->reconcile();
+	if (entity->serverView_)
+		entity->serverView_->reconcile();
 	if (entity->pControllers_)
 	{
 		for (const auto& entry : entity->pControllers_->objects())
@@ -4339,7 +4339,7 @@ PyObject* Entity::entitiesInView(bool pending)
 	}
 
 	if (!pWitness_)
-		return serverAOI_ ? serverAOI_->entities() : PyList_New(0);
+		return serverView_ ? serverView_->entities() : PyList_New(0);
 
 	PyObject* pyList = PyList_New(0);
 	Witness::VIEW_ENTITIES::iterator iter = pWitness_->viewEntities().begin();
@@ -5542,7 +5542,7 @@ void Entity::changeToGhost(COMPONENT_ID realCell, KBEngine::MemoryStream& s, uin
 		Witness::reclaimPoolObject(pWitness_);
 		pWitness_ = NULL;
 	}
-	serverAOI_.reset();
+	serverView_.reset();
 
 	scriptTimers_.cancelAll();
 	pyCallbackMgr_.finalise();

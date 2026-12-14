@@ -49,7 +49,7 @@ class Entity;
 class EntityCall;
 class Cellapp;
 class Witness;
-class ServerAOI;
+class ServerView;
 class AllClients;
 class CoordinateSystem;
 class EntityCoordinateNode;
@@ -885,8 +885,8 @@ protected:
 	// 观察者对象
 	Witness*												pWitness_;
 	std::unique_ptr<AOIFilter> aoiFilterOverride_;
-	std::unique_ptr<ServerAOI> serverAOI_;
-	void installServerAOI();
+	std::unique_ptr<ServerView> serverView_;
+	void installServerView();
 
 	AllClients*												allClients_;
 	AllClients*												otherClients_;

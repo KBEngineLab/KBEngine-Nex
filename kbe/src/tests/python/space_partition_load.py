@@ -121,7 +121,7 @@ def verify_partition_load(cells, base, bot_consoles, infos, processes, source, p
         )
         return [row for console in bot_consoles for row in console.evaluate(query)]
 
-    def inspect_server_aoi(affected):
+    def inspect_server_view(affected):
         evidence = {}
         for cid, console in cells.items():
             for batch in batches(tuple(affected)):
@@ -146,7 +146,7 @@ def verify_partition_load(cells, base, bot_consoles, infos, processes, source, p
                   "missing_observers": sorted(set(player_ids) - actual.keys())}
         if missing or unexpected or result["missing_observers"]:
             results["player_aoi_passed"] = False
-            result["server_aoi"] = inspect_server_aoi(missing.keys() | unexpected.keys())
+            result["server_view"] = inspect_server_view(missing.keys() | unexpected.keys())
         return result
 
     def local_players():

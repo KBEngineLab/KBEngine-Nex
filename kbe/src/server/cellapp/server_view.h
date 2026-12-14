@@ -1,5 +1,5 @@
-#ifndef KBE_SERVER_AOI_H
-#define KBE_SERVER_AOI_H
+#ifndef KBE_SERVER_VIEW_H
+#define KBE_SERVER_VIEW_H
 
 #include "cellapp.h"
 #include "entity.h"
@@ -9,12 +9,12 @@
 namespace KBEngine
 {
 // 没有客户端的观察者只维护视野成员，不创建同步队列或客户端别名。
-class ServerAOI
+class ServerView
 {
 	class Boundary : public RangeTrigger
 	{
 	public:
-		Boundary(ServerAOI& view, CoordinateNode* origin, float radius, bool outer) :
+		Boundary(ServerView& view, CoordinateNode* origin, float radius, bool outer) :
 			RangeTrigger(origin, radius, radius), view_(view), outer_(outer) {}
 
 		void onEnter(CoordinateNode* node) override
@@ -30,13 +30,13 @@ class ServerAOI
 		}
 
 	private:
-		ServerAOI& view_;
+		ServerView& view_;
 		bool outer_;
 	};
 
 public:
-	explicit ServerAOI(Entity& owner) : owner_(owner) {}
-	~ServerAOI() { uninstall(); }
+	explicit ServerView(Entity& owner) : owner_(owner) {}
+	~ServerView() { uninstall(); }
 
 	void install(CoordinateNode* node, float radius, float hysteresis)
 	{

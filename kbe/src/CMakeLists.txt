@@ -11,6 +11,15 @@ endif()
 
 project(KBEngineNex VERSION 2.8.2 LANGUAGES C CXX)
 
+# 简体中文 MSVC 的 /showIncludes 前缀可能被 CMake 解码成乱码，导致 Ninja 漏记头文件依赖。
+# Correct CMake's mojibaked Simplified Chinese prefix so Ninja can track MSVC header dependencies.
+if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja")
+    string(STRIP "${CMAKE_CXX_CL_SHOWINCLUDES_PREFIX}" _kbe_show_includes_prefix)
+    if(_kbe_show_includes_prefix STREQUAL "娉ㄦ剰: 鍖呭惈鏂囦欢:")
+        set(CMAKE_CL_SHOWINCLUDES_PREFIX "注意: 包含文件:")
+    endif()
+endif()
+
 # 生成器文件夹只影响 IDE 展示，不改变目标名称、链接关系或命令行构建接口。
 # Generator folders affect only IDE presentation and do not change target names, linkage, or command-line build interfaces.
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)

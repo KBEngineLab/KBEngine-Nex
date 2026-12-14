@@ -1,15 +1,23 @@
 # KBEngine Nex Docker
 
-## 构建镜像
+## 获取镜像
 
-在引擎仓库根目录执行：
+推荐从 Docker Hub 拉取：
+
+```shell
+docker pull kbenginelab/kbengine-nex:latest
+```
+
+Compose 默认使用这个镜像。也可以从 GitHub Release 下载对应架构的 Docker 镜像归档并用 `docker load` 导入。需要修改镜像内容时，再在引擎仓库根目录自行构建：
 
 ```shell
 docker build --platform linux/amd64 --tag kbengine-nex:local .
 docker run --rm kbengine-nex:local kbcmd --help
 ```
 
-镜像使用 `linux-ninja-servers-release` 构建，默认基于 Ubuntu 24.04，并以 UID/GID `10001` 运行。业务资产、配置和密钥通过运行时挂载提供，不应写入镜像或构建参数。`KBE_BUILD_JOBS` 可设置构建并发数；`KBE_BASE_IMAGE` 可指定构建和运行阶段使用的基础镜像。
+如果 Docker Hub 无法访问，需要自行解决 Docker Engine 的网络或代理问题。镜像使用 `linux-ninja-servers-release` 构建，默认基于 Ubuntu 24.04，并以 UID/GID `10001` 运行。业务资产、配置和密钥通过运行时挂载提供，不应写入镜像或构建参数。`KBE_BUILD_JOBS` 可设置构建并发数；`KBE_BASE_IMAGE` 可指定构建和运行阶段使用的基础镜像。
+
+镜像已通过 Dockerfile 设置 `KBE_ROOT`、`KBE_BIN_PATH`、`KBE_RES_PATH` 和 `PATH`，可以直接用镜像内的程序名选择启动组件，例如 `docker run -d --name cellapp-1 IMAGE cellapp --cid=8001 --gus=8`。镜像默认命令为 `kbcmd --help`；镜像名后的命令会替换它。这个命令只负责后台启动指定进程，不会自动启动其他 App。可用 `docker logs -f cellapp-1` 查看日志。
 
 ## 启动集群
 
@@ -19,7 +27,10 @@ docker run --rm kbengine-nex:local kbcmd --help
 
 - `KBE_ASSETS_DIR`：游戏资产目录的绝对路径。
 - `KBE_CONFIG_FILE`：私有 `kbengine.xml` 文件的绝对路径。配置应放在仓库外或 Git 忽略目录中，并使用容器可访问的数据库地址；容器内访问宿主机数据库时，不要将 `127.0.0.1` 当作宿主机地址。
-- `KBE_KEY_DIR`：可写密钥目录。可为空目录以使用镜像内置密钥；生产环境建议挂载独立密钥，并在配置中设置 `credentialEncryption/publicKeyPath` 和 `credentialEncryption/privateKeyPath`。相对路径 `key/kbengine_public.key` 与 `key/kbengine_private.key` 从此目录解析。服务启动时不会自动生成密钥。
+- `KBE_KEY_DIR`：可选。未设置时使用 `deploy/docker/keys` 目录；镜像会继续从自身资源目录读取内置密钥。生产环境建议通过此变量挂载独立密钥目录，并在配置中设置 `credentialEncryption/publicKeyPath` 和 `credentialEncryption/privateKeyPath`。相对路径 `key/kbengine_public.key` 与 `key/kbengine_private.key` 会从挂载目录解析。密钥目录以只读方式挂载，服务启动时不会自动生成密钥。
+- `KBE_IMAGE`：可选。默认使用 `kbenginelab/kbengine-nex:latest`；使用 Release 归档或本地构建镜像时，设置为导入或构建后的镜像标签。
+
+这些 `KBE_*_DIR` 和 `KBE_CONFIG_FILE` 是 Compose 在宿主机侧解析挂载源路径用的变量，不是 Dockerfile 设置的容器环境变量。直接用 `docker run` 时不必设置这些宿主机变量，但必须自己通过 `-v` 挂载资源和配置，并配置 App 之间的网络、端口和启动顺序。Compose 示例如何共享同一节点的网络和 PID 命名空间，见上面的集群说明。
 
 `machine/addresses/item` 必须与 Compose 中的节点地址一致。默认地址为 `172.30.163.10` 和 `172.30.163.20`，默认网段为 `172.30.163.0/24`；可分别通过 `KBE_NODE_1_IP`、`KBE_NODE_2_IP` 和 `KBE_CLUSTER_SUBNET` 覆盖，且需同步修改引擎配置。
 

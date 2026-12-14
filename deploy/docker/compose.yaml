@@ -1,7 +1,7 @@
 name: kbengine-nex
 
 x-component: &component
-  image: ${KBE_IMAGE:-kbengine-nex:local}
+  image: ${KBE_IMAGE:-kbenginelab/kbengine-nex:latest}
   init: true
   restart: "no"
   security_opt:
@@ -16,8 +16,9 @@ x-component: &component
       bind:
         create_host_path: false
     - type: bind
-      source: ${KBE_KEY_DIR:?Set KBE_KEY_DIR to a private writable key directory}
+      source: ${KBE_KEY_DIR:-./keys}
       target: /var/lib/kbe/key
+      read_only: true
       bind:
         create_host_path: false
     - type: bind
