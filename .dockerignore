@@ -3,6 +3,10 @@
 !Dockerfile
 !GPL-LICENSE.txt
 !LGPL-LICENSE.txt
+!deploy/
+!deploy/docker/
+!deploy/docker/scripts/
+!deploy/docker/scripts/**
 !kbe/
 !kbe/src/
 !kbe/src/**

@@ -1735,7 +1735,7 @@ uint16 Machine::startLinuxProcess(int32 uid, COMPONENT_TYPE componentType, uint6
 		*pArgv++ = cmdLine.c_str();
 		*pArgv++ = scid.c_str();
 		*pArgv++ = sgus.c_str();
-		if (DebugHelper::logToConsoleEnabled())
+		if (DebugHelper::logToConsoleEnabled() && componentType != LOGGER_TYPE)
 			*pArgv++ = logToConsole.c_str();
 		*pArgv = NULL;
 
@@ -1781,7 +1781,7 @@ DWORD Machine::startWindowsProcess(int32 uid, COMPONENT_TYPE componentType, uint
 	// 増加参数
 	str += fmt::format(" --cid={}", cid);
 	str += fmt::format(" --gus={}", gus);
-	if (DebugHelper::logToConsoleEnabled())
+	if (DebugHelper::logToConsoleEnabled() && componentType != LOGGER_TYPE)
 		str += " --log-to-console";
 
 	wchar_t* szCmdline = KBEngine::strutil::char2wchar(str.c_str());

@@ -17,9 +17,26 @@ docker run --rm kbengine-nex:local kbcmd --help
 
 如果 Docker Hub 无法访问，需要自行解决 Docker Engine 的网络或代理问题。镜像使用 `linux-ninja-servers-release` 构建，默认基于 Ubuntu 24.04，并以 UID/GID `10001` 运行。业务资产、配置和密钥通过运行时挂载提供，不应写入镜像或构建参数。`KBE_BUILD_JOBS` 可设置构建并发数；`KBE_BASE_IMAGE` 可指定构建和运行阶段使用的基础镜像。
 
-镜像已通过 Dockerfile 设置 `KBE_ROOT`、`KBE_BIN_PATH`、`KBE_RES_PATH` 和 `PATH`，可以直接用镜像内的程序名选择启动组件，例如 `docker run -d --name cellapp-1 IMAGE cellapp --cid=8001 --gus=8`。镜像默认命令为 `kbcmd --help`；镜像名后的命令会替换它。这个命令只负责后台启动指定进程，不会自动启动其他 App。可用 `docker logs -f cellapp-1` 查看日志。
+镜像已通过 Dockerfile 设置 `KBE_ROOT`、`KBE_BIN_PATH`、`KBE_RES_PATH` 和 `PATH`，可以直接用镜像内的程序名选择启动组件，例如 `docker run -d --name cellapp-1 IMAGE cellapp --cid=8001 --gus=8`。镜像默认命令为 `kbcmd --help`；镜像名后的命令会替换它。这个命令只负责后台启动指定进程，不会自动启动其他 App。要通过 `docker logs -f cellapp-1` 查看组件运行日志，在启动参数中追加 `--log-to-console`。
 
 需要同时把组件日志输出到容器控制台时，在组件启动参数中追加 `--log-to-console`，例如 `docker run -d --name cellapp-1 IMAGE cellapp --cid=8001 --gus=8 --log-to-console`。文件日志和 Logger 转发仍保持开启。Compose 样例中的组件由各自服务独立启动，因此要在需要观察的服务 `command` 中分别添加此参数，再用 `docker compose -f deploy/docker/compose.yaml logs -f <service>` 查看。
+
+## 单容器本地试跑
+
+本地快速验证时，可以用 `run_apps.sh` 在一个容器中启动 Machine、Logger、Interfaces、DBMgr、BaseAppMgr、CellAppMgr，以及一个 BaseApp、CellApp 和 LoginApp。它不替代 Compose 的多容器部署，不适合作为正式环境的进程隔离和扩容方式。运行前仍需挂载项目资源和配置，并准备好可访问的数据库：
+
+```shell
+docker run -d --init --stop-timeout=300 --name kbe-all \
+  -p 20013-20025:20013-20025/tcp \
+  -p 20005-20009:20005-20009/udp \
+  -v /srv/kbe/server_assets:/assets \
+  -v /etc/kbe/kbengine.xml:/etc/kbe/server/kbengine.xml \
+  kbenginelab/kbengine-nex:latest run_apps.sh
+```
+
+日志目录挂载是可选的。不挂载时，文件日志写在容器的 `/var/lib/kbe/logs`；需要保留到宿主机时，额外添加 `-v ./logs/kbe-all:/var/lib/kbe/logs`。
+
+正常停服使用 `docker stop kbe-all`，也可以执行 `docker exec -it kbe-all stop_apps.sh` 请求同一套停服流程。默认 Docker 停止等待时间是 300 秒；如果项目需要更久，应同时调大 `--stop-timeout` 和 `KBE_CLUSTER_STOP_TIMEOUT`。若集群控制器超时，脚本会记录失败并改用 SIGINT 请求组件退出，之后要检查日志确认停服结果。`kill_apps.sh` 会强制结束 App，只用于紧急情况；它不会等待 Entity 入库。容器内无法自动识别 Machine 地址时，可以设置 `KBE_MACHINE_IP`。
 
 ## 启动集群
 
@@ -27,12 +44,14 @@ docker run --rm kbengine-nex:local kbcmd --help
 
 运行前设置以下环境变量：
 
-- `KBE_ASSETS_DIR`：游戏资产目录的绝对路径。
-- `KBE_CONFIG_FILE`：私有 `kbengine.xml` 文件的绝对路径。配置应放在仓库外或 Git 忽略目录中，并使用容器可访问的数据库地址；容器内访问宿主机数据库时，不要将 `127.0.0.1` 当作宿主机地址。
-- `KBE_KEY_DIR`：可选。未设置时使用 `deploy/docker/keys` 目录；镜像会继续从自身资源目录读取内置密钥。生产环境建议通过此变量挂载独立密钥目录，并在配置中设置 `credentialEncryption/publicKeyPath` 和 `credentialEncryption/privateKeyPath`。相对路径 `key/kbengine_public.key` 与 `key/kbengine_private.key` 会从挂载目录解析。密钥目录以只读方式挂载，服务启动时不会自动生成密钥。
+- `KBE_ASSETS_DIR`：必填，游戏资产目录。没有默认值；填写相对 `compose.yaml` 的路径，无需填写宿主机绝对路径。
+- `KBE_CONFIG_FILE`：`kbengine.xml` 文件。默认使用 demo 资产中的配置；使用自有资源时，应同时指定对应的配置文件。自定义路径可相对 `compose.yaml` 填写。配置中使用容器可访问的数据库地址；容器内访问宿主机数据库时，不要将 `127.0.0.1` 当作宿主机地址。
+- `KBE_KEY_DIR`：可选。默认使用 `./keys`，也可以通过此变量指定其他密钥目录。
 - `KBE_IMAGE`：可选。默认使用 `kbenginelab/kbengine-nex:latest`；使用 Release 归档或本地构建镜像时，设置为导入或构建后的镜像标签。
 
-这些 `KBE_*_DIR` 和 `KBE_CONFIG_FILE` 是 Compose 在宿主机侧解析挂载源路径用的变量，不是 Dockerfile 设置的容器环境变量。直接用 `docker run` 时不必设置这些宿主机变量，但必须自己通过 `-v` 挂载资源和配置，并配置 App 之间的网络、端口和启动顺序。Compose 示例如何共享同一节点的网络和 PID 命名空间，见上面的集群说明。
+镜像以 `/var/lib/kbe` 为工作目录。资产目录可写挂载到 `/assets`；key 与配置文件也挂载到容器对应路径。Compose 示例将每个服务的日志写到独立的相对目录 `./logs/<service>`，该目录位于 `deploy/docker/logs`，不在 assets 里。Compose 会自动创建缺少的日志目录；需要记录网络包的组件会按需创建 `packets` 子目录。删除日志挂载后，日志仍写入容器的 `/var/lib/kbe/logs`。
+
+这些 `KBE_*_DIR` 和 `KBE_CONFIG_FILE` 是 Compose 在宿主机侧解析挂载源路径用的变量，不是容器环境变量。Compose 中的相对路径以 `compose.yaml` 所在目录为基准。直接用 `docker run` 时不必设置这些变量，但必须自己挂载资源和配置，并配置 App 之间的网络、端口和启动顺序。
 
 `machine/addresses/item` 必须与 Compose 中的节点地址一致。默认地址为 `172.30.163.10` 和 `172.30.163.20`，默认网段为 `172.30.163.0/24`；可分别通过 `KBE_NODE_1_IP`、`KBE_NODE_2_IP` 和 `KBE_CLUSTER_SUBNET` 覆盖，且需同步修改引擎配置。
 
@@ -60,7 +79,7 @@ docker compose -f deploy/docker/compose.yaml down
 
 只有在确认集群业务组件已完成停服后，才能使用 `down` 清理 Compose 资源。此时容器中只剩 Machine，不再有需要等待实体入库的业务组件。不要通过 Docker 的停止宽限期替代 KBE 停服流程。
 
-资产目录以只读方式挂载到 `/assets`，仅用于资源查找，不是日志目录。引擎默认将文件日志写入容器工作目录 `/var/lib/kbe/logs`；删除容器后该目录随容器文件系统移除。停服前需要保留日志时，应先从各容器导出日志，或为日志目录配置持久化挂载。
+资产目录可写挂载到 `/assets`。引擎以 `/var/lib/kbe` 为工作目录，文件日志写入 `/var/lib/kbe/logs`；Compose 示例将它挂载到 `deploy/docker/logs/<service>`，单容器示例则默认保留在容器内。日志目录之外的工作区数据（例如 `run_apps.sh` 的运行状态文件）保留在容器文件系统中。
 
 ## io_uring 与 seccomp
 

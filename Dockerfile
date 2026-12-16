@@ -36,12 +36,16 @@ RUN apt-get -o Acquire::Retries=3 update \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --system --gid 10001 kbe \
     && useradd --system --uid 10001 --gid kbe --no-create-home --home-dir /var/lib/kbe kbe \
-    && install -d -o kbe -g kbe /var/lib/kbe
+    && install -d -o kbe -g kbe /var/lib/kbe /var/lib/kbe/run \
+    && install -d -o kbe -g kbe /var/lib/kbe/logs /var/lib/kbe/logs/packets /assets \
+    && install -d /usr/local/lib/kbe-docker
 
 COPY --from=build /src/kbe/bin/server/ /opt/kbe/kbe/bin/server/
 COPY --from=build /src/kbe/res/ /opt/kbe/kbe/res/
 COPY kbe/tools/server/pycluster/ /opt/kbe/kbe/tools/server/pycluster/
 COPY kbe/tools/server/pycommon/ /opt/kbe/kbe/tools/server/pycommon/
+COPY --chmod=644 deploy/docker/scripts/apps-common.sh /usr/local/lib/kbe-docker/apps-common.sh
+COPY --chmod=755 deploy/docker/scripts/run_apps.sh deploy/docker/scripts/stop_apps.sh deploy/docker/scripts/kill_apps.sh /usr/local/bin/
 COPY GPL-LICENSE.txt LGPL-LICENSE.txt /opt/kbe/
 ENV KBE_ROOT=/opt/kbe \
     KBE_BIN_PATH=/opt/kbe/kbe/bin/server/ \

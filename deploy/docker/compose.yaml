@@ -1,5 +1,26 @@
 name: kbengine-nex
 
+x-assets-volume: &assets-volume
+  type: bind
+  source: ${KBE_ASSETS_DIR:?Set KBE_ASSETS_DIR to the game assets directory}
+  target: /assets
+  bind:
+    create_host_path: false
+
+x-key-volume: &key-volume
+  type: bind
+  source: ${KBE_KEY_DIR:-./keys}
+  target: /var/lib/kbe/key
+  bind:
+    create_host_path: false
+
+x-config-volume: &config-volume
+  type: bind
+  source: ${KBE_CONFIG_FILE:-../../demo_kbengine_nex_assets/res/server/kbengine.xml}
+  target: /etc/kbe/server/kbengine.xml
+  bind:
+    create_host_path: false
+
 x-component: &component
   image: ${KBE_IMAGE:-kbenginelab/kbengine-nex:latest}
   init: true
@@ -8,25 +29,6 @@ x-component: &component
     - seccomp=./seccomp-io-uring.json
   environment:
     KBE_RES_PATH: /var/lib/kbe/:/opt/kbe/kbe/res/:/etc/kbe/:/assets/:/assets/res/
-  volumes:
-    - type: bind
-      source: ${KBE_ASSETS_DIR:?Set KBE_ASSETS_DIR to the game assets directory}
-      target: /assets
-      read_only: true
-      bind:
-        create_host_path: false
-    - type: bind
-      source: ${KBE_KEY_DIR:-./keys}
-      target: /var/lib/kbe/key
-      read_only: true
-      bind:
-        create_host_path: false
-    - type: bind
-      source: ${KBE_CONFIG_FILE:?Set KBE_CONFIG_FILE to a private kbengine.xml}
-      target: /etc/kbe/server/kbengine.xml
-      read_only: true
-      bind:
-        create_host_path: false
 
 # 同一节点上的服务共享网络和 PID 命名空间；不同节点之间相互隔离。
 x-node-1: &node-1
@@ -42,6 +44,15 @@ x-node-2: &node-2
 services:
   machine-1:
     <<: *component
+    volumes:
+      - *assets-volume
+      - *key-volume
+      - *config-volume
+      - type: bind
+        source: ./logs/machine-1
+        target: /var/lib/kbe/logs
+        bind:
+          create_host_path: true
     command: [machine, "--cid=1001", "--gus=1"]
     ports:
       - "20013:20013/tcp"
@@ -52,31 +63,94 @@ services:
         ipv4_address: ${KBE_NODE_1_IP:-172.30.163.10}
   machine-2:
     <<: *component
+    volumes:
+      - *assets-volume
+      - *key-volume
+      - *config-volume
+      - type: bind
+        source: ./logs/machine-2
+        target: /var/lib/kbe/logs
+        bind:
+          create_host_path: true
     command: [machine, "--cid=1002", "--gus=11"]
     networks:
       cluster:
         ipv4_address: ${KBE_NODE_2_IP:-172.30.163.20}
   logger:
     <<: *node-1
+    volumes:
+      - *assets-volume
+      - *key-volume
+      - *config-volume
+      - type: bind
+        source: ./logs/logger
+        target: /var/lib/kbe/logs
+        bind:
+          create_host_path: true
     command: [logger, "--cid=2001", "--gus=2"]
   interfaces:
     <<: *node-1
+    volumes:
+      - *assets-volume
+      - *key-volume
+      - *config-volume
+      - type: bind
+        source: ./logs/interfaces
+        target: /var/lib/kbe/logs
+        bind:
+          create_host_path: true
     command: [interfaces, "--cid=3001", "--gus=3"]
     depends_on: [logger]
   dbmgr:
     <<: *node-1
+    volumes:
+      - *assets-volume
+      - *key-volume
+      - *config-volume
+      - type: bind
+        source: ./logs/dbmgr
+        target: /var/lib/kbe/logs
+        bind:
+          create_host_path: true
     command: [dbmgr, "--cid=4001", "--gus=4"]
     depends_on: [interfaces]
   baseappmgr:
     <<: *node-1
+    volumes:
+      - *assets-volume
+      - *key-volume
+      - *config-volume
+      - type: bind
+        source: ./logs/baseappmgr
+        target: /var/lib/kbe/logs
+        bind:
+          create_host_path: true
     command: [baseappmgr, "--cid=5001", "--gus=5"]
     depends_on: [dbmgr]
   cellappmgr:
     <<: *node-1
+    volumes:
+      - *assets-volume
+      - *key-volume
+      - *config-volume
+      - type: bind
+        source: ./logs/cellappmgr
+        target: /var/lib/kbe/logs
+        bind:
+          create_host_path: true
     command: [cellappmgr, "--cid=6001", "--gus=6"]
     depends_on: [dbmgr]
   baseapp:
     <<: *node-1
+    volumes:
+      - *assets-volume
+      - *key-volume
+      - *config-volume
+      - type: bind
+        source: ./logs/baseapp
+        target: /var/lib/kbe/logs
+        bind:
+          create_host_path: true
     command:
       - baseapp
       - --cid=7001
@@ -86,18 +160,54 @@ services:
     depends_on: [baseappmgr, cellappmgr]
   cell-1:
     <<: *node-1
+    volumes:
+      - *assets-volume
+      - *key-volume
+      - *config-volume
+      - type: bind
+        source: ./logs/cell-1
+        target: /var/lib/kbe/logs
+        bind:
+          create_host_path: true
     command: [cellapp, "--cid=8001", "--gus=8"]
     depends_on: [cellappmgr, baseapp]
   cell-2:
     <<: *node-2
+    volumes:
+      - *assets-volume
+      - *key-volume
+      - *config-volume
+      - type: bind
+        source: ./logs/cell-2
+        target: /var/lib/kbe/logs
+        bind:
+          create_host_path: true
     command: [cellapp, "--cid=8002", "--gus=12"]
     depends_on: [cellappmgr, baseapp]
   cell-3:
     <<: *node-1
+    volumes:
+      - *assets-volume
+      - *key-volume
+      - *config-volume
+      - type: bind
+        source: ./logs/cell-3
+        target: /var/lib/kbe/logs
+        bind:
+          create_host_path: true
     command: [cellapp, "--cid=8003", "--gus=9"]
     depends_on: [cell-1, cell-2]
   loginapp:
     <<: *node-1
+    volumes:
+      - *assets-volume
+      - *key-volume
+      - *config-volume
+      - type: bind
+        source: ./logs/loginapp
+        target: /var/lib/kbe/logs
+        bind:
+          create_host_path: true
     command:
       - loginapp
       - --cid=9001
