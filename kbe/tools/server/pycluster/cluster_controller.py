@@ -23,7 +23,13 @@ MACHINES_QUERY_ATTEMPT_COUNT = 1
 # 当服务器存在跨网段的情况时，此方案犹为有用。
 # 例子：
 # MACHINES_ADDRESS = ["192.168.0.1", "10.0.0.1", "172.16.0.1"]
-MACHINES_ADDRESS = []
+# 容器内可通过 KBE_MACHINES_ADDRESS 指定本机地址，多个地址用逗号分隔；
+# 未设置时继续使用广播发现。
+MACHINES_ADDRESS = [
+	address.strip()
+	for address in os.environ.get("KBE_MACHINES_ADDRESS", "").split(",")
+	if address.strip()
+]
 
 def initRootPath():
 	"""

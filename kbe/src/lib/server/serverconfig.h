@@ -211,6 +211,7 @@ typedef struct EngineComponentInfo
 		cellappmgr_space_partitioning_enabled = false;
 		cellappmgr_space_partitioning_auto_handoff = false;
 		cellappmgr_space_partitioning_handoff_margin = 2.f;
+		cellappmgr_space_partitioning_preparation_timeout_seconds = 30;
 		cellappmgr_space_balance_enabled = false;
 		cellappmgr_space_balance_load_threshold = 0.65f;
 	}
@@ -262,6 +263,7 @@ typedef struct EngineComponentInfo
 	bool cellappmgr_space_partitioning_enabled;
 	bool cellappmgr_space_partitioning_auto_handoff;
 	float cellappmgr_space_partitioning_handoff_margin;
+	uint16 cellappmgr_space_partitioning_preparation_timeout_seconds;
 	bool cellappmgr_space_balance_enabled;
 	float cellappmgr_space_balance_load_threshold;
 	uint16 entity_posdir_updates_type;						// 实体位置更新方式，0：非优化高精度同步, 1:优化同步, 2:智能选择模式

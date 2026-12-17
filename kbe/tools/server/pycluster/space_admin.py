@@ -94,6 +94,11 @@ def request_layout(endpoint, token, space, *, split=None, merge=None):
         result["mergeAttempt"] = stream.readUint64()
         result["mergeState"] = stream.readString()
         result["mergeError"] = stream.readString()
+    if action in (2, 4):
+        owner_cell = stream.readUint32()
+        if owner_cell == 0 or not any(cell["cell"] == owner_cell for cell in result["cells"]):
+            raise ValueError("Space Layout 回执中的 Owner Cell 无效")
+        result["ownerCell"] = owner_cell
     if not stream.EOF():
         raise ValueError("Space Layout 回执包含多余的数据")
     return result

@@ -228,7 +228,7 @@ void Cellappmgr::manageSpaceLayout(Network::Channel* channel, MemoryStream& stre
 	uint64 version = 0, revision = 0;
 	float position = 0;
 	const bool valid = request.read(action) && request.read(spaceID) && spaceID &&
-		(action == 0 || action == 3 ||
+		(action == 0 || action == 3 || action == 4 ||
 		 ((action == 1 || action == 2) && request.read(version) && request.read(revision) && request.read(cell) &&
 			(action == 1 ? request.read(axis) && request.read(position) : request.read(keeping)))) && request.empty();
 	stream.done();
@@ -265,7 +265,7 @@ void Cellappmgr::manageSpaceLayout(Network::Channel* channel, MemoryStream& stre
 		for (const auto& node : transaction.layout.nodes)
 			(*bundle) << node.axis << node.position << node.cellID << node.cellappID;
 		// 保留原查询和切分回执，旧版运维工具仍可读取。
-		if (action == 2 || action == 3)
+		if (action == 2 || action == 3 || action == 4)
 		{
 			using Merge = Transaction::Merge;
 			const auto& merge = transaction.merge;
@@ -274,6 +274,11 @@ void Cellappmgr::manageSpaceLayout(Network::Channel* channel, MemoryStream& stre
 				(merge->stage == Merge::Cancelling || merge->stage == Merge::Resuming) ? "cancelling" : "draining") :
 				(!transaction.mergeError.empty() ? "failed" : transaction.mergeAttempt ? "complete" : "none");
 			(*bundle) << transaction.mergeAttempt << mergeStatus << transaction.mergeError;
+		}
+		if (action == 2 || action == 4)
+		{
+			const auto* owner = transaction.layout.cellForApp(transaction.layout.owner);
+			(*bundle) << static_cast<uint32>(owner ? owner->cellID : 0);
 		}
 	}
 	channel->send(bundle);
@@ -499,7 +504,14 @@ void Cellappmgr::handleSpaceMergeAck(SpaceLayout::Packet& packet, SpaceLayout::T
 	auto& merge = transaction.merge;
 	if (!merge || transaction.state != ACTIVE || transaction.version != packet.version ||
 		transaction.boundaryRevision != packet.revision || transaction.mergeAttempt != packet.mergeAttempt)
+	{
+		if (packet.operation == MERGE_BLOCKED)
+			WARNING_MSG(fmt::format("Cellappmgr::spaceLayout: ignored stale merge block, space={}, sender={}, "
+				"version={}/{}, revision={}/{}, attempt={}/{}.\n", packet.spaceID, packet.sender,
+				packet.version, transaction.version, packet.revision, transaction.boundaryRevision,
+				packet.mergeAttempt, transaction.mergeAttempt));
 		return;
+	}
 	const auto sender = packet.sender;
 	const auto participants = transaction.layout.participants();
 	const bool member = participants.count(sender) != 0;
@@ -507,7 +519,12 @@ void Cellappmgr::handleSpaceMergeAck(SpaceLayout::Packet& packet, SpaceLayout::T
 	if (packet.operation == MERGE_BLOCKED)
 	{
 		if (sender != merge->source)
+		{
+			WARNING_MSG(fmt::format("Cellappmgr::spaceLayout: ignored merge block from non-source CellApp, "
+				"space={}, attempt={}, sender={}, source={}.\n", packet.spaceID, packet.mergeAttempt,
+				sender, merge->source));
 			return;
+		}
 		if (merge->stage == Merge::Preparing)
 			stopSpaceMerge(packet.spaceID, transaction, packet.error.c_str());
 		else if (merge->stage == Merge::Draining)
@@ -522,6 +539,10 @@ void Cellappmgr::handleSpaceMergeAck(SpaceLayout::Packet& packet, SpaceLayout::T
 			if (!sendSpaceLayout(merge->source, packet))
 				failSpaceLayout(packet.spaceID, transaction, "merge source connection is unavailable", true);
 		}
+		else
+			WARNING_MSG(fmt::format("Cellappmgr::spaceLayout: ignored merge block in stage, space={}, "
+				"attempt={}, stage={}, error={}.\n", packet.spaceID, packet.mergeAttempt,
+				static_cast<int>(merge->stage), packet.error));
 		return;
 	}
 	switch (merge->stage)
@@ -1021,6 +1042,8 @@ void Cellappmgr::updateSpaceLayouts()
 	if (now < nextSpaceLayoutCheck_)
 		return;
 	nextSpaceLayoutCheck_ = now + stampsPerSecond();
+	const uint64 preparationTimeout = g_kbeSrvConfig.getCellAppMgr().
+		cellappmgr_space_partitioning_preparation_timeout_seconds * stampsPerSecond();
 	if (cellProcessReceiver_)
 		for (auto& [cid, cell] : partitionCellProcesses_)
 			probeCellProcess(cell, true, now);
@@ -1043,7 +1066,7 @@ void Cellappmgr::updateSpaceLayouts()
 		if (transaction.replacement)
 			updateCellReplacement(entry.first, transaction, now);
 		if (auto& split = transaction.split; split && split->started &&
-			now - split->started > 30 * stampsPerSecond())
+			now - split->started > (split->published ? 30 * stampsPerSecond() : preparationTimeout))
 		{
 			if (!split->published)
 				stopSpaceSplit(entry.first, transaction, "split preparation timed out");
@@ -1055,7 +1078,8 @@ void Cellappmgr::updateSpaceLayouts()
 			}
 		}
 		if (auto& merge = transaction.merge; merge && merge->started &&
-			now - merge->started > 30 * stampsPerSecond())
+			now - merge->started > (merge->stage == SpaceLayout::Transaction::Merge::Preparing ?
+				preparationTimeout : 30 * stampsPerSecond()))
 		{
 			if (merge->stage == SpaceLayout::Transaction::Merge::Preparing)
 				stopSpaceMerge(entry.first, transaction, "merge preparation timed out");

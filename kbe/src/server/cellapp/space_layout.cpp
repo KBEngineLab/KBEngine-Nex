@@ -506,8 +506,16 @@ bool Space::isCellMergeHandoffStopped() const
 
 void Space::reportCellMergeBlock(ENTITY_ID entity, const char* error)
 {
-	if (merge_ && merge_->sourceLocal && merge_->error.empty())
-		merge_->error = fmt::format("entity {}: {}", entity, error);
+	if (!merge_ || !merge_->sourceLocal || !merge_->error.empty())
+	{
+		WARNING_MSG(fmt::format("Space::reportCellMergeBlock: ignored, space={}, entity={}, "
+			"sourceLocal={}, stage={}, error={}.\n", id_, entity,
+			merge_ && merge_->sourceLocal, merge_ ? static_cast<int>(merge_->stage) : -1, error));
+		return;
+	}
+	merge_->error = fmt::format("entity {}: {}", entity, error);
+	WARNING_MSG(fmt::format("Space::reportCellMergeBlock: blocking merge, space={}, attempt={}, entity={}: {}.\n",
+		id_, merge_->attempt, entity, error));
 }
 
 void Space::noteCellMergeRollback(ENTITY_ID entity)
@@ -727,7 +735,12 @@ void Space::updateCellMerge()
 	if (!merge.error.empty())
 	{
 		if (!merge.errorSent)
+		{
 			merge.errorSent = send(MERGE_BLOCKED);
+			if (merge.errorSent)
+				WARNING_MSG(fmt::format("Space::cellMerge: reported blocked merge, space={}, attempt={}, error={}.\n",
+					id_, merge.attempt, merge.error));
+		}
 		return;
 	}
 	const bool preparing = merge.stage == CellMerge::Preparing;

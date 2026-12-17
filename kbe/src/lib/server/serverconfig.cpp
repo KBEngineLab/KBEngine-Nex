@@ -1998,6 +1998,20 @@ bool ServerConfig::readConfig(const std::string& fileName, StartupConfigXML& sou
 				}
 				_cellAppMgrInfo.cellappmgr_space_partitioning_auto_handoff = value == "true";
 			}
+			if (TiXmlNode* timeoutNode = xml->enterNode(node, "preparationTimeoutSeconds"))
+			{
+				const std::string value = strutil::kbe_trim(xml->getValStr(timeoutNode));
+				long seconds = 0;
+				if (!parseConfigInteger(value, seconds) || seconds < 1 || seconds > 300)
+				{
+					ERROR_MSG(fmt::format(
+						"ServerConfig::loadConfig: cellappmgr/spacePartitioning/preparationTimeoutSeconds '{}' is invalid, expected an integer from 1 to 300, file={}.\n",
+						value, fileName));
+					return false;
+				}
+				_cellAppMgrInfo.cellappmgr_space_partitioning_preparation_timeout_seconds =
+					static_cast<uint16>(seconds);
+			}
 			TiXmlNode* marginNode = xml->enterNode(node, "handoffMargin");
 			if (marginNode != NULL)
 			{

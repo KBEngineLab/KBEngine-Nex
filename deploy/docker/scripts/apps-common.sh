@@ -43,6 +43,21 @@ kbe_is_manager_pid() {
   tr '\0' '\n' < "/proc/$pid/cmdline" | grep -Fxq /usr/local/bin/run_apps.sh
 }
 
+# 容器复启会保留旧 PID 文件，而新 supervisor 会再次拿到 PID 1；当前进程匹配到自己时只是陈旧标记。
+kbe_is_other_manager_pid() {
+  local pid=$1
+  [[ $pid =~ ^[0-9]+$ && $pid != "$$" ]] || return 1
+  kbe_is_manager_pid "$pid"
+}
+
+kbe_clear_stale_manager_pid() {
+  local pid
+  if pid=$(kbe_read_manager_pid) && kbe_is_other_manager_pid "$pid"; then
+    return 1
+  fi
+  rm -f "$KBE_MANAGER_PID_FILE"
+}
+
 kbe_is_app_pid() {
   local pid=$1
   local expected_name=$2

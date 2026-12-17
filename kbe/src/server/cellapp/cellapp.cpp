@@ -1574,11 +1574,20 @@ void Cellapp::reqBackupEntityCellData(Network::Channel* pChannel, KBEngine::Memo
 
 namespace
 {
-bool captureRecoveryCellBackup(Entity& entity, MemoryStream& data, CellRecovery::BackupDigest& digest,
+enum class RecoveryCellBackupResult
+{
+	Captured,
+	Unavailable,
+	TooLarge,
+	WriteOverflow
+};
+
+RecoveryCellBackupResult captureRecoveryCellBackup(Entity& entity, MemoryStream& data,
+	CellRecovery::BackupDigest& digest,
 	const Position3D* pos = nullptr, const Direction3D* dir = nullptr)
 {
 	if (entity.isDestroyed() || !entity.isReal())
-		return false;
+		return RecoveryCellBackupResult::Unavailable;
 	try
 	{
 		if (pos && dir)
@@ -1588,15 +1597,15 @@ bool captureRecoveryCellBackup(Entity& entity, MemoryStream& data, CellRecovery:
 	}
 	catch (const MemoryStreamWriteOverflow&)
 	{
-		return false;
+		return RecoveryCellBackupResult::WriteOverflow;
 	}
 	if (!data.length() || data.length() > CellRecovery::MAX_STAGED_BACKUP_BYTES)
-		return false;
+		return data.length() ? RecoveryCellBackupResult::TooLarge : RecoveryCellBackupResult::Unavailable;
 
 	KBE_SHA1 sha;
 	sha.Input(data.data(), data.length());
 	sha.Result(digest.data());
-	return true;
+	return RecoveryCellBackupResult::Captured;
 }
 
 void appendRecoveryCellBackup(Network::Bundle& bundle, const MemoryStream& data,
@@ -1643,7 +1652,8 @@ bool Cellapp::prepareLocalTeleport(Entity& entity, SPACE_ID target, const Positi
 	auto snapshot = MemoryStream::createSmartPoolObj(OBJECTPOOL_POINT);
 	CellRecovery::BackupDigest digest{};
 	// 快照序列化可以执行脚本，返回后必须重新检查对象归属和目标。
-	if (!captureRecoveryCellBackup(entity, *snapshot->get(), digest, &pos, &dir) ||
+	if (captureRecoveryCellBackup(entity, *snapshot->get(), digest, &pos, &dir) !=
+			RecoveryCellBackupResult::Captured ||
 		entity.isDestroyed() || !entity.isReal() || entity.spaceID() != origin ||
 		entity.routingEpoch() != epoch || !entity.baseEntityCall() || entity.baseEntityCall()->componentID() != base ||
 		entity.hasFlags(ENTITY_FLAGS_TELEPORT_START) || hasPendingLocalTeleport(entity.id()) ||
@@ -1821,7 +1831,7 @@ void Cellapp::reqRecoveryCellBackup(Network::Channel* channel, MemoryStream& str
 	const auto epoch = entity->routingEpoch();
 	auto data = MemoryStream::createSmartPoolObj(OBJECTPOOL_POINT);
 	CellRecovery::BackupDigest digest{};
-	if (!captureRecoveryCellBackup(*entity, *data->get(), digest) ||
+	if (captureRecoveryCellBackup(*entity, *data->get(), digest) != RecoveryCellBackupResult::Captured ||
 		!current() || entity->routingEpoch() != epoch)
 		return;
 
@@ -1846,7 +1856,8 @@ bool Cellapp::publishCreatedCell(Entity& entity, Network::Channel& channel, SPAC
 	const auto data = spacePartitioningEnabled() ? MemoryStream::createSmartPoolObj(OBJECTPOOL_POINT) :
 		MemoryStream::SmartPoolObjectPtr{};
 	CellRecovery::BackupDigest digest{};
-	if (data && !captureRecoveryCellBackup(entity, *data->get(), digest))
+	if (data && captureRecoveryCellBackup(entity, *data->get(), digest) !=
+			RecoveryCellBackupResult::Captured)
 	{
 		const auto id = entity.id();
 		WARNING_MSG(fmt::format("Cellapp::publishCreatedCell: no usable initial snapshot, entity={}, space={}.\n",
@@ -1887,7 +1898,8 @@ void Cellapp::refreshCreatedCellBackup(Entity& entity, SPACE_ID space, const Cel
 	const auto epoch = entity.routingEpoch();
 	auto data = MemoryStream::createSmartPoolObj(OBJECTPOOL_POINT);
 	CellRecovery::BackupDigest digest{};
-	const bool captured = captureRecoveryCellBackup(entity, *data->get(), digest);
+	const bool captured = captureRecoveryCellBackup(entity, *data->get(), digest) ==
+		RecoveryCellBackupResult::Captured;
 	auto* channel = currentChannel();
 	if (!channel || entity.routingEpoch() != epoch)
 		return;
@@ -3734,6 +3746,7 @@ void Cellapp::dispatchCellHandoff(Entity& entity, OutgoingCellHandoff& pending)
 
 	auto& body = pending.snapshot;
 	size_t snapshotOffset = 0;
+	const char* snapshotError = nullptr;
 	try
 	{
 		CellHandoff::writeSnapshotBody(body, entity.id(), entity.pScriptModule()->getUType(),
@@ -3744,20 +3757,31 @@ void Cellapp::dispatchCellHandoff(Entity& entity, OutgoingCellHandoff& pending)
 				{
 					auto backup = MemoryStream::createSmartPoolObj(OBJECTPOOL_POINT);
 					CellRecovery::BackupDigest digest{};
-					if (!captureRecoveryCellBackup(entity, *backup->get(), digest, &pos, &dir))
+					const auto result = captureRecoveryCellBackup(entity, *backup->get(), digest, &pos, &dir);
+					if (result != RecoveryCellBackupResult::Captured)
 					{
 						pending.unsent = true;
+						if (result == RecoveryCellBackupResult::WriteOverflow)
+							snapshotError = "full handoff snapshot exceeds MemoryStream size limit";
+						else if (result == RecoveryCellBackupResult::TooLarge)
+							snapshotError = "full handoff cell backup exceeds transfer size limit";
 						return;
 					}
 					stream << static_cast<uint32>(backup->get()->length());
 					CellRecovery::writeBackupDigest(stream, digest);
 					stream.append(*backup->get());
 				}
+				if (pending.unsent)
+					return;
 				snapshotOffset = stream.wpos();
 				entity.changeToGhost(route.target, stream, route.epoch, true);
 			});
 	}
 	catch (const MemoryStreamWriteOverflow&)
+	{
+		snapshotError = "full handoff snapshot exceeds MemoryStream size limit";
+	}
+	if (snapshotError)
 	{
 		pending.unsent = true;
 		cancelCellHandoffCopies(entity.id(), pending);
@@ -3766,7 +3790,7 @@ void Cellapp::dispatchCellHandoff(Entity& entity, OutgoingCellHandoff& pending)
 		// 完整交接比 Ghost 快照多出私有属性和运行状态；退役端必须报告失败，
 		// 让管理器按原顺序收尾在途交接并恢复接收，而不是反复尝试同一快照。
 		if (space->isDrainingCell())
-			space->reportCellMergeBlock(entity.id(), "full handoff snapshot exceeds MemoryStream size limit");
+			space->reportCellMergeBlock(entity.id(), snapshotError);
 		return;
 	}
 	if (pending.unsent)

@@ -990,6 +990,8 @@
 			<autoHandoff> false </autoHandoff>
 			<!-- 超出当前 Cell 边界的距离，使用世界坐标单位。0 表示越界即尝试。 -->
 			<handoffMargin> 2.0 </handoffMargin>
+			<!-- 分割或合并等待所有 Cell 准备资源的最长时间，单位秒。 -->
+			<preparationTimeoutSeconds> 30 </preparationTimeoutSeconds>
 			<!-- 单 Space 所在 CellApp 持续高负载时允许自动增加 Cell。需要开启分割和自动交接。 -->
 			<dynamic>
 				<enabled> false </enabled>

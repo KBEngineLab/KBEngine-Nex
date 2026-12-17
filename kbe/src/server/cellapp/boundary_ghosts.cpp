@@ -4,6 +4,7 @@
 #include "clients_remote_entity_method.h"
 #include "entity.h"
 #include "space.h"
+#include "network/event_poller.h"
 
 #include <algorithm>
 #include <array>
@@ -15,6 +16,16 @@ namespace
 	constexpr size_t MAX_STATE_BYTES = CellHandoff::CopyBudget::MAX_STATE;
 	constexpr int32 MAX_PENDING_BYTES = CellHandoff::CopyBudget::ORDINARY_BYTES;
 	constexpr size_t HEADER_ALLOWANCE = CellHandoff::CopyBudget::HEADER;
+
+	uint64 pendingSendBytes(Network::Channel& channel)
+	{
+		uint64 pending = static_cast<uint64>(std::max<int32>(0, channel.bundlesLength()));
+		const auto* endpoint = channel.pEndPoint();
+		auto* poller = channel.networkInterface().dispatcher().pPoller();
+		if (endpoint && poller)
+			pending += poller->tcpSendPendingBytes(*endpoint);
+		return pending;
+	}
 
 	Network::Channel* peerChannel(COMPONENT_ID component)
 	{
@@ -286,7 +297,7 @@ void BoundaryGhosts::update(Space& space)
 			if (copy.nextHandoffCheck && now >= copy.nextHandoffCheck)
 			{
 				auto* entity = app.findEntity(it->first);
-				if (entity && channel->bundlesLength() < MAX_PENDING_BYTES)
+				if (entity && pendingSendBytes(*channel) < MAX_PENDING_BYTES)
 					send(*channel, space, copy.cell, it->first, entity->routingEpoch(), CHECK_HANDOFF_COPY);
 				copy.nextHandoffCheck = now + 5 * stampsPerSecond();
 			}
@@ -307,9 +318,9 @@ void BoundaryGhosts::update(Space& space)
 	{
 		auto* channel = space.isPendingSplitPeer(neighbours_[i].component) ? nullptr :
 			peerChannel(neighbours_[i].component);
-		const int32 queued = channel ? channel->bundlesLength() : MAX_PENDING_BYTES;
+		const uint64 pending = channel ? pendingSendBytes(*channel) : MAX_PENDING_BYTES;
 		targets[i] = {&neighbours_[i], channel,
-			static_cast<size_t>(std::max(0, MAX_PENDING_BYTES - queued))};
+			pending < MAX_PENDING_BYTES ? static_cast<size_t>(MAX_PENDING_BYTES - pending) : 0};
 	}
 	const auto& entities = space.entities();
 	const size_t count = std::min<size_t>(entities.size(), config.ghostingMaxPerCheck);
@@ -475,10 +486,10 @@ void BoundaryGhosts::prepareHandoffCopies(Space& space, Entity& entity, const Ce
 			send(*channel, space, cell, entity.id(), entity.routingEpoch(), HANDOFF_COPY_ABSENT);
 			continue;
 		}
-		const auto queued = channel->bundlesLength();
-		if (queued + snapshot->length() + HEADER_ALLOWANCE > MAX_PENDING_BYTES)
-			INFO_MSG(fmt::format("BoundaryGhosts::prepareHandoffCopies: reserved send, entity={}, peer={}, queued={}.\n",
-				entity.id(), app, queued));
+		const auto pending = pendingSendBytes(*channel);
+		if (pending + snapshot->length() + HEADER_ALLOWANCE > MAX_PENDING_BYTES)
+			INFO_MSG(fmt::format("BoundaryGhosts::prepareHandoffCopies: reserved send, entity={}, peer={}, pending={}.\n",
+				entity.id(), app, pending));
 		createCopy(space, entity, neighbour, *channel, pose, *snapshot);
 	}
 }
@@ -497,7 +508,7 @@ void BoundaryGhosts::resolveHandoffCopy(Space& space, COMPONENT_ID previous, ENT
 		if (!entity->isReal() || entity->routingEpoch() != epoch || entity->hasFlags(ENTITY_FLAGS_TELEPORT_START))
 			return;
 		// 查询不占用已接纳交接的预留额度，余量不足时由占位端下一次查询重试。
-		if (channel->bundlesLength() <= MAX_PENDING_BYTES - static_cast<int32>(MAX_STATE_BYTES + HEADER_ALLOWANCE))
+		if (pendingSendBytes(*channel) <= MAX_PENDING_BYTES - static_cast<int32>(MAX_STATE_BYTES + HEADER_ALLOWANCE))
 			prepareHandoffCopies(space, *entity, {{previous, cell->cellID}});
 		return;
 	}

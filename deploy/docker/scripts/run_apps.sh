@@ -17,7 +17,10 @@ fi
 mkdir -p "$KBE_RUN_DIR"
 chmod 700 "$KBE_RUN_DIR"
 
-if previous_pid=$(kbe_read_manager_pid) && kbe_is_manager_pid "$previous_pid"; then
+if ! kbe_clear_stale_manager_pid; then
+  if ! previous_pid=$(kbe_read_manager_pid); then
+    previous_pid=unknown
+  fi
   printf 'run_apps.sh is already running with PID %s.\n' "$previous_pid" >&2
   exit 1
 fi
