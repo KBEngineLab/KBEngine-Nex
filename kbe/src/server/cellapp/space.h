@@ -138,6 +138,7 @@ public:
 	void handleCellMerge(SpaceLayout::Packet& packet, Network::Channel& manager);
 	void onCellMergeFence(Network::Channel& channel, COMPONENT_ID peer, uint64 attempt, bool acknowledge);
 	bool isDrainingCell() const;
+	bool isLocalCellMergeSource() const { return merge_ && merge_->sourceLocal; }
 	bool isCellMergeHandoffStopped() const;
 	void reportCellMergeBlock(ENTITY_ID entity, const char* error);
 	void noteCellMergeRollback(ENTITY_ID entity);

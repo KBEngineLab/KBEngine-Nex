@@ -501,7 +501,8 @@ bool Space::isDrainingCell() const
 
 bool Space::isCellMergeHandoffStopped() const
 {
-	return isDrainingCell() && (merge_->stage >= CellMerge::Drained || !merge_->error.empty());
+	return merge_ && merge_->sourceLocal &&
+		(merge_->stage >= CellMerge::Drained || !merge_->error.empty());
 }
 
 void Space::reportCellMergeBlock(ENTITY_ID entity, const char* error)

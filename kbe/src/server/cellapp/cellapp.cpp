@@ -3789,7 +3789,7 @@ void Cellapp::dispatchCellHandoff(Entity& entity, OutgoingCellHandoff& pending)
 		pending.snapshot.swap(empty);
 		// 完整交接比 Ghost 快照多出私有属性和运行状态；退役端必须报告失败，
 		// 让管理器按原顺序收尾在途交接并恢复接收，而不是反复尝试同一快照。
-		if (space->isDrainingCell())
+		if (space->isLocalCellMergeSource())
 			space->reportCellMergeBlock(entity.id(), snapshotError);
 		return;
 	}
