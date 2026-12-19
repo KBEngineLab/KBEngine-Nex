@@ -2301,6 +2301,12 @@ void Cellapp::completeNewSpaceCellCreation(Entity& entity, SPACE_ID spaceID, PyO
 		space->onEnterWorld(&entity);
 	if (spacePartitioningEnabled() && !entity.isDestroyed())
 		entity.resumeRecoveryTeleport();
+	if (!entity.isDestroyed() && entity.isReal() && entity.isSpace())
+	{
+		Space* ownerSpace = Spaces::findSpace(entity.spaceID());
+		if (ownerSpace)
+			ownerSpace->requestInitialLayout();
+	}
 }
 
 //-------------------------------------------------------------------------------------

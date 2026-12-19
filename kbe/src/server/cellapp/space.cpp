@@ -475,6 +475,7 @@ void Space::onAllSpaceGeometryLoaded()
 //-------------------------------------------------------------------------------------
 bool Space::update()
 {
+	updateInitialLayout();
 	updateLayoutPreparation();
 	if (layoutRemovalPending_ && isGood())
 		destroy(0, false, DestroyMode::LayoutRemoval);

@@ -85,6 +85,8 @@ InitialLayoutResult submitInitialLayout(Cellapp& app, Space& space, SpaceLayout:
 		SpaceLayout::Packet checked;
 		if (checked.read(encoded))
 		{
+			// 反序列化时会构建 cellAt() 依赖的子树索引，后续准备必须使用这份已校验布局。
+			packet.layout = std::move(checked.layout);
 			// 先在属主锁定配置快照，再请求管理器登记，避免途中修改 SpaceData 导致旧值回写。
 			if (!space.prepareLayout(packet, false, error))
 				return InitialLayoutResult::Unavailable;
@@ -194,11 +196,34 @@ bool Space::prepareLayout(const SpaceLayout::Packet& packet, bool replica, std::
 	Bounds bounds;
 	if (managedPrepare && packet.version == layoutVersion_)
 		layoutPreparedVersion_ = packet.version;
-	if (!isGood() || layoutRemovalPending_ || !packet.layout.boundsForApp(g_componentID, bounds) ||
-		hasPendingMigrationEntities())
+	if (!isGood())
 	{
-		error = "local Space cannot prepare the requested Cell";
+		error = "local Space is not in a normal state";
 		return false;
+	}
+	if (layoutRemovalPending_)
+	{
+		error = "local Space removal is pending";
+		return false;
+	}
+	if (!packet.layout.boundsForApp(g_componentID, bounds))
+	{
+		error = fmt::format("requested layout has no bounds for CellApp {}", g_componentID);
+		return false;
+	}
+	if (stagedTeleports_)
+	{
+		error = fmt::format("local Space has {} staged teleports", stagedTeleports_);
+		return false;
+	}
+	for (const EntityPtr& entity : entities_)
+	{
+		if (entity && !entity->isDestroyed() && entity->isReal() &&
+			entity->hasFlags(ENTITY_FLAGS_TELEPORT_START))
+		{
+			error = fmt::format("Real entity {} has a pending teleport", entity->id());
+			return false;
+		}
 	}
 	if (hasManagedCell())
 	{
@@ -823,6 +848,9 @@ void Space::updateCellMerge()
 
 void Space::setLayoutState(SpaceLayout::State state, const std::string& error)
 {
+	if (state == SpaceLayout::ACTIVE || state == SpaceLayout::FAILED ||
+		state == SpaceLayout::RELEASING)
+		initialLayoutPending_ = false;
 	if (state == SpaceLayout::FAILED || state == SpaceLayout::RELEASING)
 	{
 		splitMigration_.reset();
@@ -835,6 +863,75 @@ void Space::setLayoutState(SpaceLayout::State state, const std::string& error)
 	}
 	layoutState_ = state;
 	layoutError_ = error;
+}
+
+void Space::requestInitialLayout()
+{
+	if (Cellapp::getSingleton().spacePartitioningEnabled() && !hasManagedCell() &&
+		layoutVersion_ == 0 && !isLayoutReplica() && !isPreparingReplacement())
+		initialLayoutPending_ = true;
+}
+
+void Space::updateInitialLayout()
+{
+	using namespace SpaceLayout;
+	if (!initialLayoutPending_)
+		return;
+
+	auto& app = Cellapp::getSingleton();
+	if (!app.spacePartitioningEnabled())
+	{
+		initialLayoutPending_ = false;
+		return;
+	}
+	if (app.isShuttingdown() || !app.spacePartitioningConfirmed() || !isGood() ||
+		layoutRemovalPending_ || isGeometryLoading())
+		return;
+	if (hasManagedCell())
+	{
+		if (layoutState_ == ACTIVE)
+			initialLayoutPending_ = false;
+		return;
+	}
+	if (timestamp() < nextInitialLayoutAttempt_)
+		return;
+	if (initialLayoutAttempts_ >= 5)
+	{
+		initialLayoutPending_ = false;
+		WARNING_MSG(fmt::format("Space::initialLayout: unable to register Space after {} attempts, space={}, error={}.\n",
+			initialLayoutAttempts_, id_, layoutError_));
+		return;
+	}
+	if (!canAcceptNewEntities() || !holdsRealSpaceOwner(*this))
+		return;
+	if (layoutVersion_ == std::numeric_limits<uint64>::max())
+	{
+		initialLayoutPending_ = false;
+		ERROR_MSG(fmt::format("Space::initialLayout: layout version exhausted, space={}.\n", id_));
+		return;
+	}
+
+	Packet packet;
+	packet.sender = app.componentID();
+	packet.operation = REQUEST;
+	packet.spaceID = id_;
+	packet.version = layoutVersion_ + 1;
+	packet.revision = 1;
+	packet.layout.owner = app.componentID();
+	packet.layout.nodes.push_back(Node{LEAF, 0.f, 1, app.componentID()});
+	++initialLayoutAttempts_;
+	nextInitialLayoutAttempt_ = timestamp() + stampsPerSecond();
+
+	std::string error;
+	const auto result = submitInitialLayout(app, *this, packet,
+		Components::getSingleton().getCellappmgrChannel(), error);
+	if (result == InitialLayoutResult::InvalidResources)
+	{
+		initialLayoutPending_ = false;
+		ERROR_MSG(fmt::format("Space::initialLayout: invalid resources, space={}: {}.\n", id_, error));
+	}
+	else if (result == InitialLayoutResult::Unavailable)
+		layoutError_ = error;
 }
 
 void Space::abortLayout(const std::string& error)

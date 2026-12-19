@@ -181,6 +181,7 @@ public:
 	void abortLayout(const std::string& error);
 	void removeLayoutSpace() { layoutRemovalPending_ = true; }
 	void updateLayoutPreparation();
+	void requestInitialLayout();
 	
 	NavigationHandlePtr pNavHandle() const{ return pNavHandle_; }
 
@@ -216,6 +217,7 @@ protected:
 	void _addSpaceDatasToEntityClient(const Entity* pEntity);
 	void updateCellSplitPreparation();
 	void updateCellSplitMigration();
+	void updateInitialLayout();
 	bool hasSplitSourceEntityToMigrate(Entity& entity, COMPONENT_ID target) const;
 	void updateCellMerge();
 	bool drainCellMergeGhosts();
@@ -336,6 +338,9 @@ protected:
 	bool						layoutShutdownRequested_ = false;
 	bool						layoutRemovalPending_ = false;
 	uint64						layoutStarted_ = 0;
+	bool						initialLayoutPending_ = false;
+	uint8						initialLayoutAttempts_ = 0;
+	uint64						nextInitialLayoutAttempt_ = 0;
 	Network::Address			replacementManagerAddress_;
 	uint64						replacementManagerSession_ = 0;
 	COMPONENT_ID				replacedCellApp_ = 0;

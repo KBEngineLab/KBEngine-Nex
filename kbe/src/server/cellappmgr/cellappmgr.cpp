@@ -1134,6 +1134,7 @@ void Cellappmgr::queryAppsLoads(Network::Channel* pChannel, MemoryStream& s)
 void Cellappmgr::querySpaces(Network::Channel* pChannel, MemoryStream& s)
 {
 	const uint32 viewerV2Magic = 0x3253584E;
+	const uint32 catalogCellsMagic = 0x314C4543; // CEL1
 	if (s.length() >= sizeof(uint32) + sizeof(uint16))
 	{
 		const size_t initialReadPosition = s.rpos();
@@ -1153,6 +1154,12 @@ void Cellappmgr::querySpaces(Network::Channel* pChannel, MemoryStream& s)
 				return;
 			}
 
+			uint32 catalogExtension = 0;
+			if (s.length() == sizeof(catalogExtension))
+				s >> catalogExtension;
+			const bool includeCells = catalogExtension == catalogCellsMagic;
+			const bool lookupCells = includeCells && spacePartitioningEnabled();
+
 			Network::Bundle* v2Bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
 			ConsoleInterface::ConsoleQuerySpacesHandler v2Handler;
 			(*v2Bundle).newMessage(v2Handler);
@@ -1166,6 +1173,9 @@ void Cellappmgr::querySpaces(Network::Channel* pChannel, MemoryStream& s)
 				spaceCount += (uint32)cellIter->second.spaces().size();
 			}
 			(*v2Bundle) << spaceCount;
+			std::vector<CELL_ID> cellIDs;
+			if (includeCells)
+				cellIDs.reserve(spaceCount);
 
 			for (std::map< COMPONENT_ID, Cellapp >::iterator cellIter = cellapps_.begin();
 				cellIter != cellapps_.end(); ++cellIter)
@@ -1180,9 +1190,30 @@ void Cellappmgr::querySpaces(Network::Channel* pChannel, MemoryStream& s)
 					(*v2Bundle) << (uint32)0;
 					(*v2Bundle) << -50.f << -50.f << 50.f << 50.f << (uint8)0;
 					(*v2Bundle) << (int64)0;
+					if (includeCells)
+					{
+						CELL_ID cellID = 0;
+						if (lookupCells)
+						{
+							const auto found = spaceLayouts_.find(space.id());
+							if (found != spaceLayouts_.end() && found->second.state == SpaceLayout::ACTIVE)
+							{
+								if (const auto* node = found->second.layout.cellForApp(cellIter->first))
+									cellID = node->cellID;
+							}
+						}
+						cellIDs.push_back(cellID);
+					}
 				}
 			}
 
+			// 只向明确请求的客户端追加按目录顺序排列的 Cell ID，旧版仍能读取原格式。
+			if (includeCells)
+			{
+				(*v2Bundle) << catalogCellsMagic;
+				for (const CELL_ID cellID : cellIDs)
+					(*v2Bundle) << cellID;
+			}
 			pChannel->send(v2Bundle);
 			return;
 		}
