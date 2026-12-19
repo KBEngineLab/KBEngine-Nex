@@ -70,7 +70,10 @@ inline void START_MSG(const char * name, uint64 appuid)
 
 #if KBE_PLATFORM == PLATFORM_WIN32
 	if (!DebugHelper::logToConsoleEnabled())
+	{
 		printf("%s\n", s.c_str());
+		fflush(stdout);
+	}
 #endif
 }
 

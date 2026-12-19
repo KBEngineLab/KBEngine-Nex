@@ -1133,6 +1133,22 @@ void DebugHelper::print_msg(const std::string& s)
 }
 
 //-------------------------------------------------------------------------------------
+namespace
+{
+// 关闭持续控制台日志后，错误仍走原有的 stdout 格式。接收端不会按行刷新，
+// 必须在错误记录结束时送出，否则插件可能直到进程退出才收到，强杀时还会丢失。
+void printFallbackError(DebugHelper& helper, const char* level, const std::string& message)
+{
+	helper.set_errorcolor();
+	printf("%s%02d: [%s]: %s", COMPONENT_NAME_EX_2(g_componentType), g_componentGroupOrder, level, message.c_str());
+	if (message.empty() || message.back() != '\n')
+		std::fputc('\n', stdout);
+	std::fflush(stdout);
+	helper.set_normalcolor();
+}
+}
+
+//-------------------------------------------------------------------------------------
 void DebugHelper::error_msg(const std::string& s)
 {
 	KBEngine::thread::ThreadGuard tg(&this->logMutex); 
@@ -1150,9 +1166,7 @@ void DebugHelper::error_msg(const std::string& s)
 	}
 	else
 	{
-		set_errorcolor();
-		printf("%s%02d: [ERROR]: %s", COMPONENT_NAME_EX_2(g_componentType), g_componentGroupOrder, s.c_str());
-		set_normalcolor();
+		printFallbackError(*this, "ERROR", s);
 	}
 }
 
@@ -1217,9 +1231,7 @@ void DebugHelper::script_info_msg(const std::string& s)
 	// 如果是用户手动设置的也输出为错误信息
 	if(!logToConsoleEnabled() && log4cxx::ScriptLevel::SCRIPT_ERR == scriptMsgType_)
 	{
-		set_errorcolor();
-		printf("%s%02d: [S_ERROR]: %s", COMPONENT_NAME_EX_2(g_componentType), g_componentGroupOrder, s.c_str());
-		set_normalcolor();
+		printFallbackError(*this, "S_ERROR", s);
 	}
 }
 
@@ -1246,9 +1258,7 @@ void DebugHelper::script_error_msg(const std::string& s)
 	}
 	else
 	{
-		set_errorcolor();
-		printf("%s%02d: [S_ERROR]: %s", COMPONENT_NAME_EX_2(g_componentType), g_componentGroupOrder, s.c_str());
-		set_normalcolor();
+		printFallbackError(*this, "S_ERROR", s);
 	}
 }
 
@@ -1323,9 +1333,7 @@ void DebugHelper::critical_msg(const std::string& s)
 #if KBE_PLATFORM == PLATFORM_WIN32
 	if (!logToConsoleEnabled())
 	{
-		set_errorcolor();
-		printf("%s%02d: [FATAL]: %s", COMPONENT_NAME_EX_2(g_componentType), g_componentGroupOrder, s.c_str());
-		set_normalcolor();
+		printFallbackError(*this, "FATAL", s);
 	}
 #endif
 
