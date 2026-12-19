@@ -57,7 +57,8 @@ inline void START_MSG(const char * name, uint64 appuid)
 	INFO_MSG(s);
 	
 #if KBE_PLATFORM == PLATFORM_WIN32
-	printf("%s", s.c_str());
+	if (!DebugHelper::logToConsoleEnabled())
+		printf("%s", s.c_str());
 #endif
 
 	s = (fmt::format("Server {}: {} with {} RAM\n",
@@ -68,7 +69,8 @@ inline void START_MSG(const char * name, uint64 appuid)
 	INFO_MSG(s);
 
 #if KBE_PLATFORM == PLATFORM_WIN32
-	printf("%s\n", s.c_str());
+	if (!DebugHelper::logToConsoleEnabled())
+		printf("%s\n", s.c_str());
 #endif
 }
 

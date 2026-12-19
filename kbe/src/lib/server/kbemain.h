@@ -125,7 +125,10 @@ inline void START_MSG(const char * name, uint64 appuid)
 	
 #if KBE_PLATFORM == PLATFORM_WIN32
 	if (!DebugHelper::logToConsoleEnabled())
+	{
 		printf("%s", s.c_str());
+		fflush(stdout);
+	}
 #endif
 
 	s = (fmt::format("Server {}: {} with {} RAM\n",
@@ -137,7 +140,10 @@ inline void START_MSG(const char * name, uint64 appuid)
 
 #if KBE_PLATFORM == PLATFORM_WIN32
 	if (!DebugHelper::logToConsoleEnabled())
+	{
 		printf("%s\n", s.c_str());
+		fflush(stdout);
+	}
 #endif
 
 }
@@ -372,8 +378,10 @@ int kbeMainT(int argc, char * argv[], COMPONENT_TYPE componentType,
 	Components::getSingleton().initialize(&networkInterface, componentType, g_componentID);
 	
 	SERVER_APP app(dispatcher, networkInterface, componentType, g_componentID);
-	Components::getSingleton().findLogger();
+	// 先输出进程基础信息，再尝试发现 Logger。组件发现可能因启动顺序等待数秒，
+	// 不能让日志面板在这段时间里只有插件生成的 PID 状态而看不到真实进程信息。
 	START_MSG(COMPONENT_NAME_EX(componentType), g_componentID);
+	Components::getSingleton().findLogger();
 
 	if(!app.initialize())
 	{
@@ -397,7 +405,10 @@ int kbeMainT(int argc, char * argv[], COMPONENT_TYPE componentType,
 
 #if KBE_PLATFORM == PLATFORM_WIN32
 	if (!DebugHelper::logToConsoleEnabled())
+	{
 		printf("[INFO]: %s", (fmt::format("---- {} is running ----\n", COMPONENT_NAME_EX(componentType))).c_str());
+		fflush(stdout);
+	}
 #endif
 
 	const bool runSucceeded = app.run();

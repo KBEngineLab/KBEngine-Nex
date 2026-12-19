@@ -119,7 +119,12 @@ int KBENGINE_MAIN(int argc, char* argv[])
 	g_componentType = BOTS_TYPE;
 	for (int index = 1; index < argc; ++index)
 	{
-		if (std::string(argv[index]) == "--dev")
+		// 本地控制台独立于 --dev，采集输出无需向 Machine 注册或转发到 Logger。
+		if (std::string(argv[index]) == "--log-to-console")
+		{
+			DebugHelper::setLogToConsoleEnabled(true);
+		}
+		else if (std::string(argv[index]) == "--dev")
 		{
 			g_botsDevMode = true;
 			g_botsPublishComponent = true;

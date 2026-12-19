@@ -310,6 +310,7 @@ void myassert(const char * exp, const char * func, const char * file, unsigned i
 			printf("Logging(changed) to: %s/logs/" NAME "%s.*.log\n\n", ccattr, COMPONENT_NAME_EX(g_componentType));\
 		else													\
 			printf("Logging to: %s/logs/" NAME "%s.*.log\n\n", ccattr, COMPONENT_NAME_EX(g_componentType));\
+		fflush(stdout);										\
 		free(ccattr);											\
 	}															\
 
