@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-SCRIPT_DIR="$(CDPATH= cd "$(dirname "$0")" && pwd)"
+SCRIPT_DIR="$(CDPATH='' cd "$(dirname "$0")" && pwd)"
 
 if [ "${KBE_SKIP_SYSTEM_DEPS:-0}" = "1" ]; then
     echo "[INFO] 已跳过系统依赖安装，将仅执行依赖验证。"

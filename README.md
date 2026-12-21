@@ -74,7 +74,7 @@ KBEngine Nex 是在KBEngine 1.x 的基础上社区继续维护的版本
 | C# SDK（godot、unity） | 不支持      | 支持              |
 | Unity WebSocket     | 不支持      | 支持              |
 | WebConsole          | 旧版本      | 已重构             |
-| Python版本            | 3.7      | 3.12           |
+| Python版本            | 3.7      | 3.15           |
 | Python VENV         | 复杂配置     | 支持              |
 | MySQL               | 5.x      | 5.x - 9.x       |
 | ARM架构               | 不支持      | 支持              |

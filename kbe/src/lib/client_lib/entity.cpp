@@ -252,14 +252,14 @@ void Entity::onRemoteMethodCall(Network::Channel* pChannel, MemoryStream& s)
 	{
 		if(pMethodDescription->getArgSize() == 0)
 		{
-			pMethodDescription->call(pyFunc, NULL);
+			pMethodDescription->callAndDiscard(pyFunc, NULL);
 		}
 		else
 		{
 			PyObject* pyargs = pMethodDescription->createFromStream(&s);
 			if(pyargs)
 			{
-				pMethodDescription->call(pyFunc, pyargs);
+				pMethodDescription->callAndDiscard(pyFunc, pyargs);
 				Py_DECREF(pyargs);
 			}
 			else

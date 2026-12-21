@@ -24,6 +24,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "common/common.h"
 #include "helper/debug_helper.h"
 #include "server/asyncio_helper.h"
+#include <cstring>
 
 namespace KBEngine{ namespace script{
 
@@ -116,7 +117,7 @@ namespace KBEngine{ namespace script{
 // 向模块追加方法
 #define APPEND_SCRIPT_MODULE_METHOD(MODULE, NAME, FUNC, FLAGS, SELF)						\
 	static PyMethodDef __pymethod_##NAME = {#NAME, (PyCFunction) FUNC, FLAGS, NULL};		\
-	if(PyModule_AddObject(MODULE, #NAME, PyCFunction_New(&__pymethod_##NAME, SELF)) != 0)	\
+	if(PyModule_Add(MODULE, #NAME, PyCFunction_New(&__pymethod_##NAME, SELF)) != 0)			\
 	{																						\
 		SCRIPT_ERROR_CHECK();																\
 		ERROR_MSG("append " #NAME " to pyscript error!\n");									\
@@ -671,244 +672,84 @@ namespace KBEngine{ namespace script{
 
 
 //-----------------------------------------------------------------------------------------------------------
-/** 定义宏用于安全的调用一个对象的方法
-*/
-#define SCRIPT_OBJECT_CALL_ARGS0(OBJ, METHOT_NAME, GETERROR)											\
-{																										\
-	if(static_cast<PyObject*>(OBJ) == NULL)																\
-	{																									\
-		ERROR_MSG("call " #METHOT_NAME ", OBJ is NULL!\n");												\
-	}																									\
-	else																								\
-	{																									\
-		if (PyObject_HasAttrString(OBJ, METHOT_NAME))													\
-		{																								\
-			PyObject* pyResult = PyObject_CallMethod((OBJ), (METHOT_NAME), 								\
-																const_cast<char*>(""));					\
-			if(pyResult != NULL) {																		\
-				AsyncioHelper::submitCoroutine(pyResult);											\
-				Py_DECREF(pyResult);																	\
-			}																							\
-			else																						\
-			{																							\
-				PyErr_PrintEx(0);																		\
-			}																							\
-		}																								\
-		else																							\
-		{																								\
-			if (GETERROR)																				\
-			{																							\
-				PyErr_Format(PyExc_AttributeError, "'%s' object has no attribute '%s'", 				\
-					OBJ->ob_type->tp_name, METHOT_NAME);												\
-																										\
-				PyErr_PrintEx(0);																		\
-			}																							\
-		}																								\
-	}																									\
-}																										\
-			
-			
-#define SCRIPT_OBJECT_CALL_ARGS1(OBJ, METHOT_NAME, FORMAT, ARG1, GETERROR)								\
-{																										\
-	if(static_cast<PyObject*>(OBJ) == NULL)																\
-	{																									\
-		ERROR_MSG("call " #METHOT_NAME ", OBJ is NULL!\n");												\
-	}																									\
-	else																								\
-	{																									\
-		if (PyObject_HasAttrString(OBJ, METHOT_NAME))													\
-		{																								\
-			PyObject* pyResult = PyObject_CallMethod((OBJ), 											\
-												(METHOT_NAME), 											\
-												(FORMAT),												\
-												(ARG1)													\
-													);													\
-			if(pyResult != NULL) {																		\
-				AsyncioHelper::submitCoroutine(pyResult);											\
-				Py_DECREF(pyResult);																	\
-			}																							\
-			else																						\
-			{																							\
-				PyErr_PrintEx(0);																		\
-			}																							\
-		}																								\
-		else																							\
-		{																								\
-			if (GETERROR)																				\
-			{																							\
-				PyErr_Format(PyExc_AttributeError, "'%s' object has no attribute '%s'", 				\
-					OBJ->ob_type->tp_name, METHOT_NAME);												\
-																										\
-				PyErr_PrintEx(0);																		\
-			}																							\
-		}																								\
-	}																									\
-}																										\
-			
-			
-#define SCRIPT_OBJECT_CALL_ARGS2(OBJ, METHOT_NAME, FORMAT, ARG1, ARG2, GETERROR)						\
-{																										\
-	if(static_cast<PyObject*>(OBJ) == NULL)																\
-	{																									\
-		ERROR_MSG("call " #METHOT_NAME ", OBJ is NULL!\n");												\
-	}																									\
-	else																								\
-	{																									\
-		if (PyObject_HasAttrString(OBJ, METHOT_NAME))													\
-		{																								\
-			PyObject* pyResult = PyObject_CallMethod((OBJ), 											\
-												(METHOT_NAME), 											\
-												(FORMAT),												\
-												(ARG1),													\
-												(ARG2)													\
-													);													\
-			if(pyResult != NULL) {																		\
-				AsyncioHelper::submitCoroutine(pyResult);											\
-				Py_DECREF(pyResult);																	\
-			}																							\
-			else																						\
-			{																							\
-				PyErr_PrintEx(0);																		\
-			}																							\
-		}																								\
-		else																							\
-		{																								\
-			if (GETERROR)																				\
-			{																							\
-				PyErr_Format(PyExc_AttributeError, "'%s' object has no attribute '%s'", 				\
-					OBJ->ob_type->tp_name, METHOT_NAME);												\
-																										\
-				PyErr_PrintEx(0);																		\
-			}																							\
-		}																								\
-	}																									\
-}																										\
+// 每次按名称取一次绑定方法，避免重复触发描述符，也不跨脚本重载持有旧方法。
+inline PyObject* findScriptCallback(PyObject* object, const char* name, bool required)
+{
+	if (!object)
+	{
+		ERROR_MSG(fmt::format("call {}, OBJ is NULL!\n", name));
+		return nullptr;
+	}
 
+	PyObject* callback = nullptr;
+	const int found = PyObject_GetOptionalAttrString(object, name, &callback);
+	if (found > 0)
+		return callback;
+	if (found == 0 && !required)
+		return nullptr;
+	if (found == 0)
+		PyErr_Format(PyExc_AttributeError, "'%s' object has no attribute '%s'", Py_TYPE(object)->tp_name, name);
+	PyErr_PrintEx(0);
+	return nullptr;
+}
 
-#define SCRIPT_OBJECT_CALL_ARGS3(OBJ, METHOT_NAME, FORMAT, ARG1, ARG2, ARG3, GETERROR)					\
-{																										\
-	if(static_cast<PyObject*>(OBJ) == NULL)																\
-	{																									\
-		ERROR_MSG("call " #METHOT_NAME ", OBJ is NULL!\n");												\
-	}																									\
-	else																								\
-	{																									\
-		if (PyObject_HasAttrString(OBJ, METHOT_NAME))													\
-		{																								\
-			PyObject* pyResult = PyObject_CallMethod((OBJ), 											\
-												(METHOT_NAME), 											\
-												(FORMAT),												\
-												(ARG1),													\
-												(ARG2),													\
-												(ARG3)													\
-													);													\
-			if(pyResult != NULL) {																		\
-				AsyncioHelper::submitCoroutine(pyResult);											\
-				Py_DECREF(pyResult);																	\
-			}																							\
-			else																						\
-			{																							\
-				PyErr_PrintEx(0);																		\
-			}																							\
-		}																								\
-		else																							\
-		{																								\
-			if (GETERROR)																				\
-			{																							\
-				PyErr_Format(PyExc_AttributeError, "'%s' object has no attribute '%s'", 				\
-					OBJ->ob_type->tp_name, METHOT_NAME);												\
-																										\
-				PyErr_PrintEx(0);																		\
-			}																							\
-		}																								\
-	}																									\
-}																										\
+template<typename... Args>
+inline PyObject* invokeScriptCallback(PyObject* callback, const char* format, Args... args)
+{
+	return PyObject_CallFunction(callback, format, args...);
+}
 
+inline PyObject* invokeScriptCallback(PyObject* callback, const char* format, PyObject* arg)
+{
+	// CPython 的 "O" 会将单个元组展开成位置参数，不能将此情形改成传入一个元组。
+	if (arg && !PyTuple_Check(arg) && format && std::strcmp(format, "O") == 0)
+		return PyObject_CallOneArg(callback, arg);
+	return PyObject_CallFunction(callback, format, arg);
+}
 
-#define SCRIPT_OBJECT_CALL_ARGS4(OBJ, METHOT_NAME, FORMAT, ARG1, ARG2, ARG3, ARG4, GETERROR)			\
-{																										\
-	if(static_cast<PyObject*>(OBJ) == NULL)																\
-	{																									\
-		ERROR_MSG("call " #METHOT_NAME ", OBJ is NULL!\n");												\
-	}																									\
-	else																								\
-	{																									\
-		if (PyObject_HasAttrString(OBJ, METHOT_NAME))													\
-		{																								\
-			PyObject* pyResult = PyObject_CallMethod((OBJ), 											\
-												(METHOT_NAME), 											\
-												(FORMAT),												\
-												(ARG1),													\
-												(ARG2),													\
-												(ARG3),													\
-												(ARG4)													\
-													);													\
-			if(pyResult != NULL) {																		\
-				AsyncioHelper::submitCoroutine(pyResult);											\
-				Py_DECREF(pyResult);																	\
-			}																							\
-			else																						\
-			{																							\
-				PyErr_PrintEx(0);																		\
-			}																							\
-		}																								\
-		else																							\
-		{																								\
-			if (GETERROR)																				\
-			{																							\
-				PyErr_Format(PyExc_AttributeError, "'%s' object has no attribute '%s'", 				\
-					OBJ->ob_type->tp_name, METHOT_NAME);												\
-																										\
-				PyErr_PrintEx(0);																		\
-			}																							\
-		}																								\
-	}																									\
-}																										\
+inline PyObject* invokeScriptCallback(PyObject* callback, const char* format, PyObject* first, PyObject* second)
+{
+	if (first && second && format && std::strcmp(format, "OO") == 0)
+	{
+		// 为绑定方法的 self 预留一个槽，参数仅在本次同步调用期间借用。
+		PyObject* stack[] = { nullptr, first, second };
+		return PyObject_Vectorcall(callback, stack + 1, 2 | PY_VECTORCALL_ARGUMENTS_OFFSET, nullptr);
+	}
+	return PyObject_CallFunction(callback, format, first, second);
+}
 
+inline void finishScriptCallback(PyObject* callback, PyObject* result)
+{
+	Py_DECREF(callback);
+	if (!result)
+	{
+		PyErr_PrintEx(0);
+		return;
+	}
+	AsyncioHelper::submitCoroutine(result);
+	Py_DECREF(result);
+}
 
-#define SCRIPT_OBJECT_CALL_ARGS5(OBJ, METHOT_NAME, FORMAT, ARG1, ARG2, ARG3, ARG4, ARG5, GETERROR)		\
-{																										\
-	if(static_cast<PyObject*>(OBJ) == NULL)																\
-	{																									\
-		ERROR_MSG("call " #METHOT_NAME ", OBJ is NULL!\n");												\
-	}																									\
-	else																								\
-	{																									\
-		if (PyObject_HasAttrString(OBJ, METHOT_NAME))													\
-		{																								\
-			PyObject* pyResult = PyObject_CallMethod((OBJ), 											\
-												(METHOT_NAME), 											\
-												(FORMAT),												\
-												(ARG1),													\
-												(ARG2),													\
-												(ARG3),													\
-												(ARG4),													\
-												(ARG5)													\
-													);													\
-			if(pyResult != NULL) {																		\
-				AsyncioHelper::submitCoroutine(pyResult);											\
-				Py_DECREF(pyResult);																	\
-			}																							\
-			else																						\
-			{																							\
-				PyErr_PrintEx(0);																		\
-			}																							\
-		}																								\
-		else																							\
-		{																								\
-			if (GETERROR)																				\
-			{																							\
-				PyErr_Format(PyExc_AttributeError, "'%s' object has no attribute '%s'", 				\
-					OBJ->ob_type->tp_name, METHOT_NAME);												\
-																										\
-				PyErr_PrintEx(0);																		\
-			}																							\
-		}																								\
-	}																									\
-}																										\
-			
-			
-			
+// 参数表达式仍在找到方法后才求值，避免缺少可选回调时创建临时 Python 对象。
+#define KBE_CALL_SCRIPT_CALLBACK(OBJ, NAME, GETERROR, CALL) \
+	do { \
+		if (PyObject* kbeCallback = ::KBEngine::script::findScriptCallback(OBJ, NAME, GETERROR)) \
+			::KBEngine::script::finishScriptCallback(kbeCallback, CALL); \
+	} while (false)
+
+#define SCRIPT_OBJECT_CALL_ARGS0(OBJ, NAME, GETERROR) \
+	KBE_CALL_SCRIPT_CALLBACK(OBJ, NAME, GETERROR, PyObject_CallNoArgs(kbeCallback))
+#define SCRIPT_OBJECT_CALL_ARGS1(OBJ, NAME, FORMAT, A, GETERROR) \
+	KBE_CALL_SCRIPT_CALLBACK(OBJ, NAME, GETERROR, ::KBEngine::script::invokeScriptCallback(kbeCallback, FORMAT, A))
+#define SCRIPT_OBJECT_CALL_ARGS2(OBJ, NAME, FORMAT, A, B, GETERROR) \
+	KBE_CALL_SCRIPT_CALLBACK(OBJ, NAME, GETERROR, ::KBEngine::script::invokeScriptCallback(kbeCallback, FORMAT, A, B))
+#define SCRIPT_OBJECT_CALL_ARGS3(OBJ, NAME, FORMAT, A, B, C, GETERROR) \
+	KBE_CALL_SCRIPT_CALLBACK(OBJ, NAME, GETERROR, PyObject_CallFunction(kbeCallback, FORMAT, A, B, C))
+#define SCRIPT_OBJECT_CALL_ARGS4(OBJ, NAME, FORMAT, A, B, C, D, GETERROR) \
+	KBE_CALL_SCRIPT_CALLBACK(OBJ, NAME, GETERROR, PyObject_CallFunction(kbeCallback, FORMAT, A, B, C, D))
+#define SCRIPT_OBJECT_CALL_ARGS5(OBJ, NAME, FORMAT, A, B, C, D, E, GETERROR) \
+	KBE_CALL_SCRIPT_CALLBACK(OBJ, NAME, GETERROR, PyObject_CallFunction(kbeCallback, FORMAT, A, B, C, D, E))
+
 }
 }
 #endif

@@ -235,13 +235,13 @@ namespace KBEngine{
 			const char* ccattr_DEBUG_CREATE_ENTITY_NAMESPACE = PyUnicode_AsUTF8AndSize(key, NULL);			\
 			PyObject* pytsval = PyObject_Str(value);														\
 			const char* cccpytsval = PyUnicode_AsUTF8AndSize(pytsval, NULL);								\
-			Py_DECREF(pytsval);																				\
 			DEBUG_MSG(fmt::format("{}(refc={}, id={})::debug_createNamespace:add {}({}).\n",				\
 												scriptName(),												\
-												static_cast<PyObject*>(this)->ob_refcnt,					\
+												Py_REFCNT(this),											\
 												this->id(),													\
 																ccattr_DEBUG_CREATE_ENTITY_NAMESPACE,		\
 																cccpytsval));								\
+			Py_DECREF(pytsval);																				\
 		}																									\
 
 
@@ -251,7 +251,7 @@ namespace KBEngine{
 			const char* ccattr_DEBUG_OP_ATTRIBUTE = PyUnicode_AsUTF8AndSize(ccattr, NULL);					\
 			DEBUG_MSG(fmt::format("{}(refc={}, id={})::debug_op_attr:op={}, {}.\n",							\
 												scriptName(),												\
-												static_cast<PyObject*>(this)->ob_refcnt, this->id(),		\
+												Py_REFCNT(this), this->id(),								\
 															op, ccattr_DEBUG_OP_ATTRIBUTE));				\
 		}																									\
 
@@ -262,7 +262,7 @@ namespace KBEngine{
 		{																									\
 			DEBUG_MSG(fmt::format("{}(refc={}, id={})::debug_op_Persistent:op={}, {}.\n",					\
 												scriptName(),												\
-												static_cast<PyObject*>(this)->ob_refcnt, this->id(),		\
+												Py_REFCNT(this), this->id(),								\
 															op, ccattr));									\
 		}																									\
 	}																										\
@@ -273,7 +273,7 @@ namespace KBEngine{
 		{																									\
 			DEBUG_MSG(fmt::format("{}(refc={}, id={})::debug_reduct_ex: utype={}.\n",						\
 												tentity->scriptName(),										\
-												static_cast<PyObject*>(tentity)->ob_refcnt,					\
+												Py_REFCNT(tentity),											\
 												tentity->id(),												\
 												tentity->pScriptModule()->getUType()));						\
 		}																									\
@@ -901,14 +901,14 @@ public:																										\
 				}																							\
 				else																						\
 				{																							\
-					Py_ssize_t ob_refcnt = value->ob_refcnt;												\
+					const Py_ssize_t refsBefore = Py_REFCNT(value);											\
 					PyObject* pySetObj = propertyDescription->onSetValue(this, value);						\
 																											\
 					/* 如果def属性数据有改变， 那么可能需要广播 */												\
 					if(pySetObj != NULL)																	\
 					{																						\
 						onDefDataChanged(NULL, propertyDescription, pySetObj);								\
-						if(pySetObj == value && pySetObj->ob_refcnt - ob_refcnt > 1)						\
+						if(pySetObj == value && Py_REFCNT(pySetObj) - refsBefore > 1)						\
 							Py_DECREF(pySetObj);															\
 					}																						\
 																											\

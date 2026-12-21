@@ -48,7 +48,7 @@ uint32 EntityComponent::reloadCount_ = 0;
 			DEBUG_MSG(fmt::format("{}.{}(refc={}, id={})::debug_op_attr:op={}, {}.\n",						\
 												owner()->ob_type->tp_name,									\
 										(pComponentDescrs_ ? pComponentDescrs_->getName() : ""),			\
-												static_cast<PyObject*>(this)->ob_refcnt, this->ownerID(),	\
+												Py_REFCNT(this), this->ownerID(),							\
 															op, ccattr_DEBUG_OP_ATTRIBUTE));				\
 		}																									\
 
@@ -58,14 +58,14 @@ uint32 EntityComponent::reloadCount_ = 0;
 			const char* ccattr_DEBUG_CREATE_NAMESPACE = PyUnicode_AsUTF8AndSize(key, NULL);					\
 			PyObject* pytsval = PyObject_Str(value);														\
 			const char* cccpytsval = PyUnicode_AsUTF8AndSize(pytsval, NULL);								\
-			Py_DECREF(pytsval);																				\
 			DEBUG_MSG(fmt::format("{}.{}(refc={}, id={})::debug_createNamespace:add {}({}).\n",				\
 												owner()->ob_type->tp_name,									\
 										(pComponentDescrs_ ? pComponentDescrs_->getName() : ""),			\
-												static_cast<PyObject*>(this)->ob_refcnt,					\
+												Py_REFCNT(this),											\
 												this->ownerID(),											\
 																ccattr_DEBUG_CREATE_NAMESPACE,				\
 																cccpytsval));								\
+			Py_DECREF(pytsval);																				\
 		}																									\
 
 
@@ -564,7 +564,7 @@ int EntityComponent::onScriptSetAttribute(PyObject* attr, PyObject* value)
 			}
 			else
 			{
-				Py_ssize_t ob_refcnt = value->ob_refcnt;
+				const Py_ssize_t refsBefore = Py_REFCNT(value);
 				PyObject* pySetObj = propertyDescription->onSetValue(this, value);
 
 				/* 如果def属性数据有改变，那么可能需要广播 */
@@ -630,7 +630,7 @@ int EntityComponent::onScriptSetAttribute(PyObject* attr, PyObject* value)
 						}
 					}
 
-					if (pySetObj == value && pySetObj->ob_refcnt - ob_refcnt > 1)
+					if (pySetObj == value && Py_REFCNT(pySetObj) - refsBefore > 1)
 						Py_DECREF(pySetObj);
 				}
 

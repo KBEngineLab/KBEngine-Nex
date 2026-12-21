@@ -114,12 +114,15 @@ if(NOT _kbe_previous_fingerprint STREQUAL _kbe_fingerprint)
 
     # Unix 的 lib-dynload 必须位于现有 SCRIPT_PATH 约定的同级目录，避免复制两份扩展模块。
     # Unix lib-dynload belongs beside Lib per the existing SCRIPT_PATH contract, avoiding duplicate extension copies.
+    # vcpkg 增量升级不会移除本地运行生成的旧版字节码，发布目录只携带源文件和原生扩展。
     file(COPY "${_kbe_python_stdlib_source}/"
         DESTINATION "${_kbe_stdlib_destination}"
         PATTERN "lib-dynload" EXCLUDE
+        PATTERN "__pycache__" EXCLUDE
     )
     file(COPY "${_kbe_python_extensions_source}/"
         DESTINATION "${_kbe_python_extensions_destination}"
+        PATTERN "__pycache__" EXCLUDE
     )
     file(WRITE "${_kbe_stamp}" "${_kbe_fingerprint}\n")
     message(STATUS "Deployed Python standard library and native extensions")

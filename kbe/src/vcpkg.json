@@ -30,7 +30,7 @@
       "platform": "!windows"
     }
   ],
-  "builtin-baseline": "2f1d605400c8727cc00c15797aba796c88ccd523",
+  "builtin-baseline": "b0ef446e4e2c635028554d83979316ed42fc2709",
   "overrides": [
     {
       "name": "fmt",
@@ -70,6 +70,14 @@
       "port-version": 1
     },
     {
+      "name": "libbson",
+      "version": "2.3.2"
+    },
+    {
+      "name": "utf8proc",
+      "version": "2.11.3"
+    },
+    {
       "name": "recastnavigation",
       "version": "1.6.0",
       "port-version": 1
@@ -84,12 +92,20 @@
     },
     {
       "name": "python3",
-      "version": "3.12.13",
-      "port-version": 1
+      "version": "3.15.3"
     },
     {
       "name": "libpq",
       "version": "18.4"
+    },
+    {
+      "name": "vcpkg-tool-meson",
+      "version": "1.9.0",
+      "port-version": 10
+    },
+    {
+      "name": "lz4",
+      "version": "1.10.0"
     },
     {
       "name": "utfcpp",

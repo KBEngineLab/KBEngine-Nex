@@ -37,15 +37,6 @@ else
 fi
 sh "$ROOT_DIR/install/linux/verify_build_dependencies.sh"
 
-prepare_build_tools_dir() {
-    if [ -z "${kbe_build_tools:-}" ]; then
-        kbe_build_tools="$(mktemp -d "${TMPDIR:-/tmp}/kbe-build-tools.XXXXXX")"
-        trap 'rm -rf "$kbe_build_tools"' EXIT
-        mkdir "$kbe_build_tools/bin"
-        export PATH="$kbe_build_tools/bin:$PATH"
-    fi
-}
-
 ensure_vcpkg() {
     kbe_vcpkg_repository="${KBE_VCPKG_REPOSITORY:-https://github.com/microsoft/vcpkg.git}"
     kbe_vcpkg_cloned=0
@@ -100,16 +91,6 @@ select_cmake() {
 
 ensure_vcpkg
 select_cmake
-
-# CPython 的 vcpkg 移植会重新生成 configure；系统 Autoconf 低于 2.71 时需要使用临时版本。
-if ! autoconf --version | awk 'NR == 1 {
-    split($NF, version, ".");
-    exit !(version[1] > 2 || (version[1] == 2 && version[2] >= 71));
-}'; then
-    prepare_build_tools_dir
-    sh "$ROOT_DIR/install/linux/install_autoconf.sh" \
-        "$kbe_build_tools" "${VCPKG_DOWNLOADS:-$VCPKG_ROOT/downloads}"
-fi
 
 cd "$SOURCE_DIR"
 "$CMAKE_COMMAND" --fresh --preset linux-ninja

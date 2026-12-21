@@ -688,7 +688,7 @@ E* EntityApp<E>::createEntity(const char* entityType, PyObject* params,
 
 	if(g_debugEntity)
 	{
-		INFO_MSG(fmt::format("EntityApp::createEntity: new {} ({}) refc={}.\n", entityType, id, obj->ob_refcnt));
+		INFO_MSG(fmt::format("EntityApp::createEntity: new {} ({}) refc={}.\n", entityType, id, Py_REFCNT(obj)));
 	}
 	else
 	{

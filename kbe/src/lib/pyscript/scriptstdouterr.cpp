@@ -126,65 +126,28 @@ bool ScriptStdOutErr::install(void)
 {
 	pStderr_ = new ScriptStdErr(this);
 	pStdout_ = new ScriptStdOut(this);
-	if (!pStderr_->install())
+	// 恢复 sys.stdout/stderr 时也可能抛出异常，调用方需要看到最初的安装错误。
+	const auto rollback = [this]()
 	{
-		Py_DECREF(pStderr_);
-		Py_DECREF(pStdout_);
-		pStderr_ = NULL;
-		pStdout_ = NULL;
+		PyObject* error = PyErr_GetRaisedException();
+		uninstall();
+		PyErr_SetRaisedException(error);
 		return false;
-	}
-
-	if (!pStdout_->install())
-	{
-		PyObject* errorType = NULL;
-		PyObject* errorValue = NULL;
-		PyObject* errorTraceback = NULL;
-		PyErr_Fetch(&errorType, &errorValue, &errorTraceback);
-		pStderr_->uninstall();
-		Py_DECREF(pStderr_);
-		Py_DECREF(pStdout_);
-		pStderr_ = NULL;
-		pStdout_ = NULL;
-		PyErr_Restore(errorType, errorValue, errorTraceback);
-		return false;
-	}
+	};
+	if (!pStderr_->install() || !pStdout_->install())
+		return rollback();
 
 	PyObject * m = PyImport_ImportModule("builtins");
 	if (!m)
 	{
 		ERROR_MSG("ScriptStdOutErr: Failed to import builtins module\n");
-		PyObject* errorType = NULL;
-		PyObject* errorValue = NULL;
-		PyObject* errorTraceback = NULL;
-		PyErr_Fetch(&errorType, &errorValue, &errorTraceback);
-		pStdout_->uninstall();
-		pStderr_->uninstall();
-		Py_DECREF(pStderr_);
-		Py_DECREF(pStdout_);
-		pStderr_ = NULL;
-		pStdout_ = NULL;
-		PyErr_Restore(errorType, errorValue, errorTraceback);
-		return false;
+		return rollback();
 	}
 
 	pyPrint_ = PyObject_GetAttrString(m, "print");
 	Py_DECREF(m);
 	if (!pyPrint_)
-	{
-		PyObject* errorType = NULL;
-		PyObject* errorValue = NULL;
-		PyObject* errorTraceback = NULL;
-		PyErr_Fetch(&errorType, &errorValue, &errorTraceback);
-		pStdout_->uninstall();
-		pStderr_->uninstall();
-		Py_DECREF(pStderr_);
-		Py_DECREF(pStdout_);
-		pStderr_ = NULL;
-		pStdout_ = NULL;
-		PyErr_Restore(errorType, errorValue, errorTraceback);
-		return false;
-	}
+		return rollback();
 
 	isInstall_ = true;
 	return true;
@@ -199,27 +162,21 @@ bool ScriptStdOutErr::uninstall(void)
 
 	if (pStderr_)
 	{
-		if(!pStderr_->uninstall())
+		if (pStderr_->isInstall() && !pStderr_->uninstall())
 			success = false;
 
-		Py_DECREF(pStderr_);
-		pStderr_ = NULL;
+		Py_CLEAR(pStderr_);
 	}
 
 	if (pStdout_)
 	{
-		if(!pStdout_->uninstall())
+		if (pStdout_->isInstall() && !pStdout_->uninstall())
 			success = false;
 
-		Py_DECREF(pStdout_);
-		pStdout_ = NULL;
+		Py_CLEAR(pStdout_);
 	}
 
-	if (pyPrint_)
-	{
-		Py_DECREF(pyPrint_);
-		pyPrint_ = NULL;
-	}
+	Py_CLEAR(pyPrint_);
 
 	isInstall_ = false;
 	return success;

@@ -1309,7 +1309,7 @@ void Entity::onRemoteMethodCall_(PropertyDescription* pComponentPropertyDescript
 		{
 			stageMetrics.record(SCRIPT_STAGE_ARGUMENT_DECODE, 0, sampleStages, handlerName);
 			const uint64 pythonCallStart = sampleStages ? timestamp() : 0;
-			pMethodDescription->call(pyFunc, NULL);
+			pMethodDescription->callAndDiscard(pyFunc, NULL);
 			stageMetrics.record(SCRIPT_STAGE_PYTHON_CALL,
 				sampleStages ? scriptStageDurationNanos(pythonCallStart) : 0,
 				sampleStages, handlerName);
@@ -1325,7 +1325,7 @@ void Entity::onRemoteMethodCall_(PropertyDescription* pComponentPropertyDescript
 			if(pyargs)
 			{
 				const uint64 pythonCallStart = sampleStages ? timestamp() : 0;
-				pMethodDescription->call(pyFunc, pyargs);
+				pMethodDescription->callAndDiscard(pyFunc, pyargs);
 				stageMetrics.record(SCRIPT_STAGE_PYTHON_CALL,
 					sampleStages ? scriptStageDurationNanos(pythonCallStart) : 0,
 					sampleStages, handlerName);

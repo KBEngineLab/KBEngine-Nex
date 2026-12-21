@@ -38,7 +38,7 @@ SCRIPT_METHOD_DECLARE_END()
 #pragma clang diagnostic ignored "-Winvalid-offsetof"
 #endif
 SCRIPT_MEMBER_DECLARE_BEGIN(ScriptStdErr)
-SCRIPT_MEMBER_DECLARE("softspace",			softspace_,			T_CHAR,					0,			0)	
+SCRIPT_MEMBER_DECLARE("softspace",			softspace_,			Py_T_CHAR,				0,			0)
 SCRIPT_MEMBER_DECLARE_END()
 #if defined(__clang__)
 #pragma clang diagnostic pop

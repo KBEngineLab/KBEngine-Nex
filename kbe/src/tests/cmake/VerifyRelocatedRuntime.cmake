@@ -41,4 +41,31 @@ if(NOT _kbe_result STREQUAL "0" OR NOT _kbe_stdout MATCHES "^[0-9]+$" OR
     )
 endif()
 
-message(STATUS "Verified relocated kbcmd with Python runtime libraries beside the executable")
+# --getuid 不启动解释器。生成 SDK 可以覆盖实体定义持有的 Python 对象在进程退出时的释放顺序。
+set(_kbe_assets "${KBE_RES_PATH}/sdk_templates/server/python_assets")
+cmake_path(CONVERT "${KBE_RES_PATH};${_kbe_assets};${_kbe_assets}/scripts;${_kbe_assets}/res"
+    TO_NATIVE_PATH_LIST _kbe_sdk_resources NORMALIZE)
+execute_process(
+    COMMAND "${CMAKE_COMMAND}" -E env
+        "KBE_ROOT=${KBE_ROOT}"
+        "KBE_RES_PATH=${_kbe_sdk_resources}"
+        "KBE_BIN_PATH=${KBE_RELOCATED_DIR}"
+        "KBE_VENV_PATH="
+        "${KBE_RELOCATED_DIR}/${_kbe_executable_name}" --clientsdk=gdscript
+        "--outpath=${KBE_RELOCATED_DIR}/sdk"
+    WORKING_DIRECTORY "${KBE_RELOCATED_DIR}"
+    RESULT_VARIABLE _kbe_result
+    OUTPUT_VARIABLE _kbe_stdout
+    ERROR_VARIABLE _kbe_stderr
+    TIMEOUT 60
+)
+if(NOT _kbe_result STREQUAL "0" OR NOT EXISTS "${KBE_RELOCATED_DIR}/sdk/EntityDef.gd" OR
+   _kbe_stderr MATCHES "\\[ERROR\\]|Traceback")
+    message(FATAL_ERROR
+        "Relocated kbcmd SDK generation failed with exit code ${_kbe_result}.\n"
+        "stdout:\n${_kbe_stdout}\n"
+        "stderr:\n${_kbe_stderr}"
+    )
+endif()
+
+message(STATUS "Verified relocated kbcmd and Python SDK generation")

@@ -549,6 +549,8 @@ bool Dbmgr::installPyModules()
 //-------------------------------------------------------------------------------------
 bool Dbmgr::uninstallPyModules()
 {
+	// 实体定义持有 VolatileInfo 等 Python 对象，不能等到解释器关闭后的静态析构才释放。
+	EntityDef::finalise();
 	return PythonApp::uninstallPyModules();
 }
 

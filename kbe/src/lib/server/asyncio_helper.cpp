@@ -245,7 +245,8 @@ private:
 
 PyObject* AsyncioHelper::submitCoroutine(PyObject* pyObject)
 {
-	if (pyObject == NULL)
+	// 大多数同步事件没有返回值，None 无需再查找 __await__。
+	if (pyObject == NULL || pyObject == Py_None)
 		return NULL;
 
 	const int isAwaitable = PyObject_HasAttrString(pyObject, "__await__");
@@ -291,7 +292,7 @@ PyObject* AsyncioHelper::submitCoroutine(PyObject* pyObject)
 
 bool AsyncioHelper::rejectAwaitable(PyObject* pyObject, const char* callbackName)
 {
-	if (pyObject == NULL)
+	if (pyObject == NULL || pyObject == Py_None)
 		return false;
 
 	const int isAwaitable = PyObject_HasAttrString(pyObject, "__await__");

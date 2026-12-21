@@ -55,6 +55,8 @@ public:
 	static void registerUnpickleFunc(PyObject* pyFunc, const char* funcName);
 
 private:
+	static std::string pickleWithProtocol(PyObject* pyobj, int8 protocol);
+
 	static PyObject* picklerMethod_;						// cPicket.dumps方法指针
 	static PyObject* unPicklerMethod_;						// cPicket.loads方法指针
 

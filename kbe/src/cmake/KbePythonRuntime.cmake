@@ -1,6 +1,24 @@
 include_guard(GLOBAL)
 
-set(KBE_PYTHON_VERSION "3.12" CACHE STRING "Embedded Python major and minor version")
+# ABI 与清单中的 python3 锁定版本保持一致，避免增量构建沿用旧版缓存。
+set(_kbe_manifest_path "${CMAKE_SOURCE_DIR}/vcpkg.json")
+if(NOT VCPKG_MANIFEST_INSTALL)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_kbe_manifest_path}")
+endif()
+file(READ "${_kbe_manifest_path}" _kbe_manifest)
+string(JSON _kbe_override_count LENGTH "${_kbe_manifest}" overrides)
+math(EXPR _kbe_last_override "${_kbe_override_count} - 1")
+foreach(_kbe_index RANGE ${_kbe_last_override})
+    string(JSON _kbe_name GET "${_kbe_manifest}" overrides ${_kbe_index} name)
+    if(_kbe_name STREQUAL "python3")
+        string(JSON _kbe_python_pin GET "${_kbe_manifest}" overrides ${_kbe_index} version)
+        break()
+    endif()
+endforeach()
+string(REGEX MATCH "^[0-9]+\\.[0-9]+" KBE_PYTHON_VERSION "${_kbe_python_pin}")
+if(NOT KBE_PYTHON_VERSION)
+    message(FATAL_ERROR "Missing python3 version override in ${_kbe_manifest_path}")
+endif()
 string(REPLACE "." "" KBE_PYTHON_ABI "${KBE_PYTHON_VERSION}")
 
 if(NOT VCPKG_INSTALLED_DIR OR NOT VCPKG_TARGET_TRIPLET)
@@ -29,30 +47,28 @@ if(WIN32)
     set(KBE_PYTHON_STDLIB_SOURCE "${KBE_PYTHON_ROOT}/tools/python3/Lib")
     set(KBE_PYTHON_EXTENSIONS_SOURCE "${KBE_PYTHON_ROOT}/tools/python3/DLLs")
     set(KBE_PYTHON_EXTENSION_PROBE "${KBE_PYTHON_EXTENSIONS_SOURCE}/_asyncio.pyd")
-elseif(APPLE)
-    set(KBE_PYTHON_LIBRARY "${KBE_PYTHON_ROOT}/lib/libpython${KBE_PYTHON_VERSION}.dylib")
-    set(KBE_PYTHON_RUNTIME_LIBRARY "${KBE_PYTHON_LIBRARY}")
-    file(GLOB KBE_PYTHON_RUNTIME_FILES CONFIGURE_DEPENDS
-        "${KBE_PYTHON_ROOT}/lib/libpython3*.dylib")
-    set(KBE_PYTHON_STDLIB_SOURCE "${KBE_PYTHON_ROOT}/lib/python${KBE_PYTHON_VERSION}")
-    set(KBE_PYTHON_EXTENSIONS_SOURCE "${KBE_PYTHON_STDLIB_SOURCE}/lib-dynload")
-    file(GLOB _kbe_python_extension_probes
-        "${KBE_PYTHON_EXTENSIONS_SOURCE}/_asyncio*.so")
-    if(_kbe_python_extension_probes)
-        list(GET _kbe_python_extension_probes 0 KBE_PYTHON_EXTENSION_PROBE)
-    endif()
 else()
-    set(KBE_PYTHON_LIBRARY "${KBE_PYTHON_ROOT}/lib/libpython${KBE_PYTHON_VERSION}.so")
+    if(APPLE)
+        set(KBE_PYTHON_LIBRARY "${KBE_PYTHON_ROOT}/lib/libpython${KBE_PYTHON_VERSION}.dylib")
+        file(GLOB KBE_PYTHON_RUNTIME_FILES CONFIGURE_DEPENDS
+            "${KBE_PYTHON_ROOT}/lib/libpython3*.dylib")
+    else()
+        set(KBE_PYTHON_LIBRARY "${KBE_PYTHON_ROOT}/lib/libpython${KBE_PYTHON_VERSION}.so")
+        file(GLOB KBE_PYTHON_RUNTIME_FILES CONFIGURE_DEPENDS
+            "${KBE_PYTHON_ROOT}/lib/libpython3*.so*")
+    endif()
     set(KBE_PYTHON_RUNTIME_LIBRARY "${KBE_PYTHON_LIBRARY}")
-    file(GLOB KBE_PYTHON_RUNTIME_FILES CONFIGURE_DEPENDS
-        "${KBE_PYTHON_ROOT}/lib/libpython3*.so*")
     set(KBE_PYTHON_STDLIB_SOURCE "${KBE_PYTHON_ROOT}/lib/python${KBE_PYTHON_VERSION}")
     set(KBE_PYTHON_EXTENSIONS_SOURCE "${KBE_PYTHON_STDLIB_SOURCE}/lib-dynload")
+
+    # CPython 3.15 可将 _asyncio 内置到解释器，改用当前 ABI 的 _ssl 文件验证扩展部署。
     file(GLOB _kbe_python_extension_probes
-        "${KBE_PYTHON_EXTENSIONS_SOURCE}/_asyncio*.so")
-    if(_kbe_python_extension_probes)
-        list(GET _kbe_python_extension_probes 0 KBE_PYTHON_EXTENSION_PROBE)
+        "${KBE_PYTHON_EXTENSIONS_SOURCE}/_ssl.cpython-${KBE_PYTHON_ABI}-*.so")
+    if(NOT _kbe_python_extension_probes)
+        message(FATAL_ERROR
+            "Missing Python ${KBE_PYTHON_VERSION} _ssl extension in ${KBE_PYTHON_EXTENSIONS_SOURCE}")
     endif()
+    list(GET _kbe_python_extension_probes 0 KBE_PYTHON_EXTENSION_PROBE)
 endif()
 
 foreach(_kbe_python_required_path IN ITEMS

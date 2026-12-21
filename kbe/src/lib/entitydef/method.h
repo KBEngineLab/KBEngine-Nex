@@ -95,10 +95,11 @@ public:
 	*/
 	PyObject* createFromStream(MemoryStream* mstream);
 	
-	/** 
-		呼叫一个方法 
-	*/
-	PyObject* call(PyObject* func, PyObject* args);	
+	// 成功时将返回值的新引用交给调用者，异步调度只借用该引用。
+	[[nodiscard]] PyObject* call(PyObject* func, PyObject* args);
+
+	// 单向 RPC 无需把结果传回网络层，调度完成后即可释放调用方的引用。
+	void callAndDiscard(PyObject* func, PyObject* args);
 
 	INLINE void currCallerID(ENTITY_ID eid);
 

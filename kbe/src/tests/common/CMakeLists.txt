@@ -97,6 +97,47 @@ set_tests_properties(cellapp.event_migration PROPERTIES
 	ENVIRONMENT "PYTHONHOME=${_kbe_cell_event_python_home}"
 )
 
+add_executable(kbe_test_python_runtime
+	debug_helper_stubs.cpp
+	debug_helper_lifecycle_stubs.cpp
+	python_runtime.cpp
+)
+target_link_libraries(kbe_test_python_runtime PRIVATE pyscript network Threads::Threads)
+add_dependencies(kbe_test_python_runtime kbe_python_runtime_deploy)
+set_target_properties(kbe_test_python_runtime PROPERTIES FOLDER "Tests/Common")
+cmake_path(GET KBE_RUNTIME_PYTHON_STDLIB PARENT_PATH _kbe_stdlib_dir)
+cmake_path(GET KBE_RUNTIME_PYTHON_EXTENSION PARENT_PATH _kbe_extensions_dir)
+add_test(NAME python.runtime COMMAND kbe_test_python_runtime
+	"${_kbe_stdlib_dir}" "${_kbe_extensions_dir}"
+)
+if(WIN32)
+	set_property(TEST python.runtime APPEND PROPERTY
+		ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${KBE_RUNTIME_BIN_DIR}"
+	)
+endif()
+set_tests_properties(python.runtime PROPERTIES LABELS "python;runtime;cxx" TIMEOUT 30)
+
+add_executable(kbe_test_python_callbacks
+	python_callbacks.cpp
+	"${CMAKE_SOURCE_DIR}/server/baseapp/entity_component.cpp"
+)
+kbe_configure_target(kbe_test_python_callbacks)
+target_link_libraries(kbe_test_python_callbacks PRIVATE server)
+add_dependencies(kbe_test_python_callbacks kbe_python_runtime_deploy)
+set_target_properties(kbe_test_python_callbacks PROPERTIES FOLDER "Tests/Common")
+add_test(NAME python.callbacks COMMAND kbe_test_python_callbacks
+	"${_kbe_stdlib_dir}" "${_kbe_extensions_dir}"
+)
+if(WIN32)
+	set_property(TEST python.callbacks APPEND PROPERTY
+		ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${KBE_RUNTIME_BIN_DIR}")
+endif()
+set_tests_properties(python.callbacks PROPERTIES
+	LABELS "python;runtime;cxx;entitydef"
+	ENVIRONMENT "KBE_ROOT=${CMAKE_SOURCE_DIR}/../..;KBE_RES_PATH=${CMAKE_SOURCE_DIR}/../res"
+	TIMEOUT 30
+)
+
 add_executable(kbe_test_blowfish_compat
 	debug_helper_stubs.cpp
 	blowfish_compat.cpp

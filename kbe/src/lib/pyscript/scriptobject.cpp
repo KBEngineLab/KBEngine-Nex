@@ -49,14 +49,14 @@ ScriptObject::ScriptObject(PyTypeObject* pyType, bool isInitialised)
 
 	if (!isInitialised)
 	{
-		PyObject_INIT(static_cast<PyObject*>(this), pyType);
+		PyObject_Init(this, pyType);
 	}
 }
 
 //-------------------------------------------------------------------------------------
 ScriptObject::~ScriptObject()
 {
-	assert(this->ob_refcnt == 0);
+	assert(Py_REFCNT(this) == 0);
 }
 
 //-------------------------------------------------------------------------------------
@@ -124,7 +124,7 @@ PyObject* ScriptObject::tp_repr()
 {
 	if(g_debugEntity)
 		return PyUnicode_FromFormat("%s object at %p, refc=%u.", 
-			this->scriptName(), this, (uint32)static_cast<PyObject*>(this)->ob_refcnt);
+			this->scriptName(), this, (uint32)Py_REFCNT(this));
 	
 	return PyUnicode_FromFormat("%s object at %p.", this->scriptName(), this);
 }
@@ -134,7 +134,7 @@ PyObject* ScriptObject::tp_str()
 {
 	if(g_debugEntity)
 		return PyUnicode_FromFormat("%s object at %p, refc=%u.", 
-				this->scriptName(), this, (uint32)static_cast<PyObject*>(this)->ob_refcnt);
+				this->scriptName(), this, (uint32)Py_REFCNT(this));
 	
 	return PyUnicode_FromFormat("%s object at %p.", this->scriptName(), this);
 }

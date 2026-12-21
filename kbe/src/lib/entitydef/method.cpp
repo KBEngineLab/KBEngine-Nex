@@ -249,7 +249,7 @@ PyObject* MethodDescription::call(PyObject* func, PyObject* args)
 	{
 		if(args == NULL)
 		{
-			pyResult = PyObject_CallObject(func, NULL);
+			pyResult = PyObject_CallNoArgs(func);
 		}
 		else
 		{
@@ -276,6 +276,13 @@ PyObject* MethodDescription::call(PyObject* func, PyObject* args)
 	}
 
 	return pyResult;
+}
+
+//-------------------------------------------------------------------------------------
+void MethodDescription::callAndDiscard(PyObject* func, PyObject* args)
+{
+	PyObject* result = call(func, args);
+	Py_XDECREF(result);
 }
 
 //-------------------------------------------------------------------------------------

@@ -19,6 +19,14 @@ void DebugHelper::info_msg(const std::string&)
 {
 }
 
+void DebugHelper::script_info_msg(const std::string&)
+{
+}
+
+void DebugHelper::script_error_msg(const std::string&)
+{
+}
+
 void DebugHelper::warning_msg(const std::string&)
 {
 }

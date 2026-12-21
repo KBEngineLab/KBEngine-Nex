@@ -468,7 +468,7 @@ client::Entity* ClientObjectBase::createEntity(const char* entityType, PyObject*
 	if(g_debugEntity)
 	{
 		INFO_MSG(fmt::format("ClientObjectBase::createEntity: new {} ({}) refc={}.\n", 
-			entityType, eid, obj->ob_refcnt));
+			entityType, eid, Py_REFCNT(obj)));
 	}
 	else
 	{

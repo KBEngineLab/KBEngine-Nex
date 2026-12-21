@@ -434,6 +434,7 @@ bool Script::install(const wchar_t* pythonHomeDir, std::wstring pyPaths,
 	if(!pyStdouterr_->install()){
 		ERROR_MSG("Script::install::pyStdouterr_->install() is failed!\n");
 		delete pyStdouterr_;
+		pyStdouterr_ = NULL;
 		SCRIPT_ERROR_CHECK();
 		return false;
 	}
@@ -450,7 +451,8 @@ bool Script::install(const wchar_t* pythonHomeDir, std::wstring pyPaths,
 	}
 
 	PyGC::initialize();
-	Pickler::initialize();
+	if (!Pickler::initialize())
+		return false;
 	PyProfile::initialize(this);
 	PyStruct::initialize();
 	Copy::initialize();
@@ -484,6 +486,7 @@ bool Script::uninstall()
 		}
 		
 		delete pyStdouterr_;
+		pyStdouterr_ = NULL;
 	}
 
 	ScriptStdOut::uninstallScript();
@@ -497,8 +500,11 @@ bool Script::uninstall()
 		sysInitModules_ = NULL;
 	}
 
-	// 卸载python解释器
-	Py_Finalize();
+	if (Py_FinalizeEx() < 0)
+	{
+		ERROR_MSG("Script::uninstall(): Python finalization failed!\n");
+		return false;
+	}
 
 	INFO_MSG("Script::uninstall(): is successfully!\n");
 	return true;	
@@ -524,7 +530,7 @@ bool Script::installExtraModule(const char* moduleName)
 //-------------------------------------------------------------------------------------
 bool Script::registerExtraMethod(const char* attrName, PyMethodDef* pyFunc)
 {
-	return PyModule_AddObject(extraModule_, attrName, PyCFunction_New(pyFunc, NULL)) != -1;
+	return PyModule_Add(extraModule_, attrName, PyCFunction_New(pyFunc, NULL)) == 0;
 }
 
 //-------------------------------------------------------------------------------------

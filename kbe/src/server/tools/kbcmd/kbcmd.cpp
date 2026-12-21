@@ -169,6 +169,8 @@ bool KBCMD::initDB()
 //-------------------------------------------------------------------------------------
 void KBCMD::finalise()
 {
+	// SDK 生成流程直接初始化了实体定义，其 Python 引用必须在解释器退出前释放。
+	EntityDef::finalise();
 	PythonApp::finalise();
 }
 

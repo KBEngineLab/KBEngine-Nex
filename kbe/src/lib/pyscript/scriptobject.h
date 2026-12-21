@@ -26,7 +26,6 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "py_macros.h" 
 #include "helper/debug_helper.h"
 #include "common/common.h"
-#include <structmember.h>
 #include <assert.h>
 
 namespace KBEngine{ namespace script{
@@ -322,10 +321,9 @@ public:																						\
 																							\
 		if(mod)																				\
 		{																					\
-			Py_INCREF(&_scriptType);														\
-			if(PyModule_AddObject(mod, name, (PyObject *)&_scriptType) < 0)					\
+			if(PyModule_AddObjectRef(mod, name, (PyObject *)&_scriptType) < 0)				\
 			{																				\
-				ERROR_MSG(fmt::format("registerScript(): PyModule_AddObject({}) error!", name));\
+				ERROR_MSG(fmt::format("registerScript(): PyModule_AddObjectRef({}) error!", name));\
 			}																				\
 		}																					\
 																							\
@@ -501,7 +499,7 @@ public:
 	void incRef() const				{ Py_INCREF((PyObject*)this); }
 	void decRef() const				{ Py_DECREF((PyObject*)this); }
 
-	int refCount() const			{ return int(((PyObject*)this)->ob_refcnt); }
+	int refCount() const			{ return int(Py_REFCNT(this)); }
 	
 	/** 
 		获得对象的描述 
