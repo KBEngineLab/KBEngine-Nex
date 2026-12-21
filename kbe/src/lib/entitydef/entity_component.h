@@ -229,6 +229,7 @@ public:
 
 	static void convertDictDataToEntityComponent(ENTITY_ID entityID, PyObject* pEntity, ScriptDefModule* pEntityScriptDescrs, PyObject* cellData, bool persistentData);
 	static std::vector<EntityComponent*> getComponents(const std::string& name, PyObject* pEntity, ScriptDefModule* pEntityScriptDescrs);
+	static PyObject* pyGetComponent(PyObject* entity, ScriptDefModule* module, PyObject* args);
 
 	/**
 		脚本请求获取client地址

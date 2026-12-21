@@ -3,10 +3,9 @@
 
 ## 3.1.0.test
 
-### 实体与组件
-
-- Base 实体或组件的同步 `onPreArchive()` 显式返回 `False` 时取消本次写库，未实现或返回 `None` 时继续。已有脚本若曾用 `False` 表示正常完成，需要调整返回值。
-- BaseApp 和 CellApp 上的组件call支持像实体一样换端，例如 `self.component1.cell.base.say(1)`。
+- [fix] Base 实体或组件的同步 `onPreArchive()` 显式返回 `False` 时取消本次写库，未实现或返回 `None` 时继续。已有脚本若曾用 `False` 表示正常完成，需要调整返回值。
+- [fix] BaseApp 和 CellApp 上的组件call支持像实体一样换端，例如 `self.component1.cell.base.say(1)`。
+- [fix] 修复宿主实体与组件的编号宽度不同时，客户端组件属性更新、视距变化补发和 RPC 可能读错数据的问题。
 
 ### Space 分区与负载
 

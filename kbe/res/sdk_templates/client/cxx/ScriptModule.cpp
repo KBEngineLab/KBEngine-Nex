@@ -1,5 +1,6 @@
 
 #include "ScriptModule.h"
+#include "MemoryStream.h"
 #include "Method.h"
 #include "Property.h"
 #include "Entity.h"
@@ -32,6 +33,16 @@ ScriptModule::~ScriptModule()
 Entity* ScriptModule::createEntity()
 {
 	return EntityDef::createEntity(utype);
+}
+
+uint16 ScriptModule::readPropertyID(MemoryStream& stream) const
+{
+	return usePropertyDescrAlias ? stream.readUint8() : stream.readUint16();
+}
+
+uint16 ScriptModule::readMethodID(MemoryStream& stream) const
+{
+	return useMethodDescrAlias ? stream.readUint8() : stream.readUint16();
 }
 
 }

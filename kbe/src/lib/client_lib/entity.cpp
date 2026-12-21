@@ -26,6 +26,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "moveto_point_handler.h"	
 #include "entitydef/entity_call.h"
 #include "entitydef/entity_component.h"
+#include "entitydef/client_property.h"
 #include "network/channel.h"	
 #include "network/bundle.h"	
 #include "network/fixed_messages.h"
@@ -190,41 +191,21 @@ void Entity::onRemoteMethodCall(Network::Channel* pChannel, MemoryStream& s)
 	ENTITY_METHOD_UID utype = 0;
 	MethodDescription* pMethodDescription = NULL;
 	ScriptDefModule* pScriptModule = pScriptModule_;
-	PropertyDescription* pComponentPropertyDescription = NULL;
-
-	// Nex 2.8 在方法标识前携带组件属性标识，0 表示调用实体本身。
-	// Nex 2.8 prefixes every method identifier with a component-property identifier; zero targets the entity itself.
-	if (pScriptModule->usePropertyDescrAlias())
-	{
-		uint8 componentPropertyAliasID = 0;
-		s >> componentPropertyAliasID;
-
-		if (componentPropertyAliasID > 0)
-			pComponentPropertyDescription = pScriptModule->findAliasPropertyDescription(componentPropertyAliasID);
-	}
-	else
-	{
-		ENTITY_PROPERTY_UID componentPropertyUID = 0;
-		s >> componentPropertyUID;
-
-		if (componentPropertyUID > 0)
-			pComponentPropertyDescription = pScriptModule->findClientPropertyDescription(componentPropertyUID);
-	}
-
+	const auto mountID = ClientProperty::readID(s, *pScriptModule);
 	PyObject* pyCallObject = this;
-	if (pComponentPropertyDescription)
+	if (mountID != 0)
 	{
-		DataType* pDataType = pComponentPropertyDescription->getDataType();
-		if (!pDataType || pDataType->type() != DATA_TYPE_ENTITY_COMPONENT)
+		PropertyDescription* mount = ClientProperty::find(*pScriptModule, mountID);
+		if (!mount || mount->getDataType()->type() != DATA_TYPE_ENTITY_COMPONENT)
 		{
 			s.done();
-			ERROR_MSG(fmt::format("{}::onRemoteMethodCall: property[{}] is not an entity component. entityID={}.\n",
-				this->scriptName(), pComponentPropertyDescription->getName(), id_));
+			ERROR_MSG(fmt::format("{}::onRemoteMethodCall: invalid component id={}, entityID={}.\n",
+				this->scriptName(), mountID, id_));
 			return;
 		}
 
-		pScriptModule = static_cast<EntityComponentType*>(pDataType)->pScriptDefModule();
-		pyCallObject = PyObject_GetAttrString(this, pComponentPropertyDescription->getName());
+		pScriptModule = &ClientProperty::fieldModule(*pScriptModule, mount);
+		pyCallObject = PyObject_GetAttrString(this, mount->getName());
 		if (!pyCallObject)
 		{
 			s.done();
@@ -334,30 +315,16 @@ void Entity::onUpdatePropertys(MemoryStream& s)
 
 	while(s.length() > 0)
 	{
-		ENTITY_PROPERTY_UID uid;
+		const ENTITY_PROPERTY_UID uid = ClientProperty::readID(s, *pScriptModule_);
 		ENTITY_PROPERTY_UID childUID;
-		uint8 aliasID = 0;
-		uint8 childAliasID = 0;
 		PropertyDescription* pPropertyDescription = NULL;
 		PyObject* setToObj = this;
-
-		if(pScriptModule_->usePropertyDescrAlias())
-		{
-			s >> aliasID;
-			s >> childAliasID;
-			uid = aliasID;
-			childUID = childAliasID;
-		}
-		else
-		{
-			s >> uid;
-			s >> childUID;
-		}
 
 		// 父属性为零表示普通实体属性；非零表示组件属性，随后由子 ID 定位组件内部字段。
 		// A zero parent identifies a direct entity property; a nonzero parent selects a component before its child property.
 		if(uid == 0)
 		{
+			childUID = ClientProperty::readID(s, *pScriptModule_);
 			if(childUID == posuid)
 			{
 				Position3D pos;
@@ -407,26 +374,23 @@ void Entity::onUpdatePropertys(MemoryStream& s)
 				continue;
 			}
 
-			if(pScriptModule_->usePropertyDescrAlias())
-				pPropertyDescription = pScriptModule()->findAliasPropertyDescription(childAliasID);
-			else
-				pPropertyDescription = pScriptModule()->findClientPropertyDescription(childUID);
+			pPropertyDescription = ClientProperty::find(*pScriptModule_, childUID);
 		}
 		else
 		{
-			if(pScriptModule_->usePropertyDescrAlias())
-				pPropertyDescription = pScriptModule()->findAliasPropertyDescription(aliasID);
-			else
-				pPropertyDescription = pScriptModule()->findClientPropertyDescription(uid);
+			pPropertyDescription = ClientProperty::find(*pScriptModule_, uid);
 
 			if(!pPropertyDescription || pPropertyDescription->getDataType()->type() != DATA_TYPE_ENTITY_COMPONENT)
 			{
 				s.done();
-				ERROR_MSG(fmt::format("{}::onUpdatePropertys: component parent not found, uid={}, aliasID={}!\n",
-					pScriptModule_->getName(), uid, aliasID));
+				ERROR_MSG(fmt::format("{}::onUpdatePropertys: invalid component parent id={}!\n",
+					pScriptModule_->getName(), uid));
 				return;
 			}
 
+			// 先读出子属性编号，避免流截断时已持有 Python 组件引用。
+			auto& module = ClientProperty::fieldModule(*pScriptModule_, pPropertyDescription);
+			childUID = ClientProperty::readID(s, module);
 			setToObj = PyObject_GetAttrString(this, pPropertyDescription->getName());
 			if(!setToObj || !PyObject_TypeCheck(setToObj, EntityComponent::getScriptType()))
 			{
@@ -438,7 +402,7 @@ void Entity::onUpdatePropertys(MemoryStream& s)
 				return;
 			}
 
-			pPropertyDescription = static_cast<EntityComponent*>(setToObj)->getProperty(childUID);
+			pPropertyDescription = ClientProperty::find(module, childUID);
 		}
 
 		if(pPropertyDescription == NULL)

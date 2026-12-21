@@ -827,8 +827,9 @@ bool ClientSDKGDScript::writeEntityProcessMessagesMethod(ScriptDefModule* pEntit
 	}
 	else
 	{
-		sourcefileBody_ += "\tvar componentPropertyUType:int = _stream.readUint8() if sm.usePropertyDescrAlias else _stream.readUint16()\n\tvar methodUtype:int = _stream.readUint8() if sm.useMethodDescrAlias else _stream.readUint16()\n\tvar method:Method = null\n";
-		sourcefileBody_ += "\tif componentPropertyUType == 0:\n\t\tif not sm.idmethods.has(methodUtype):\n\t\t\tDbg.ERROR_MSG(\"unknown method utype \" + str(methodUtype))\n\t\t\treturn\n\t\tmethod = sm.idmethods[methodUtype]\n\t\tmatch (method.methodUtype):\n";
+		// 先解析宿主挂载编号，再按接收方法所属模块决定编号宽度。
+		sourcefileBody_ += "\tvar componentPropertyUType:int = sm.readPropertyID(_stream)\n\tvar method:Method = null\n";
+		sourcefileBody_ += "\tif componentPropertyUType == 0:\n\t\tvar methodUtype:int = sm.readMethodID(_stream)\n\t\tif not sm.idmethods.has(methodUtype):\n\t\t\tDbg.ERROR_MSG(\"unknown method utype \" + str(methodUtype))\n\t\t\treturn\n\t\tmethod = sm.idmethods[methodUtype]\n\t\tmatch (method.methodUtype):\n";
 	}
 
 	for (ScriptDefModule::METHODDESCRIPTION_MAP::iterator it = methods.begin(); it != methods.end(); ++it)
@@ -857,7 +858,7 @@ bool ClientSDKGDScript::writeEntityProcessMessagesMethod(ScriptDefModule* pEntit
 			PropertyDescription* p = it->second;
 			if (p->getDataType()->type() != DATA_TYPE_ENTITY_COMPONENT)
 				continue;
-			sourcefileBody_ += fmt::format("\t\t\t{}:\n\t\t\t\t{}.onRemoteMethodCall(methodUtype, _stream)\n", p->getUType(), p->getName());
+			sourcefileBody_ += fmt::format("\t\t\t{0}:\n\t\t\t\t{1}.onRemoteMethodCall({1}.getScriptModule().readMethodID(_stream), _stream)\n", p->getUType(), p->getName());
 		}
 		sourcefileBody_ += "\t\t\t_:\n\t\t\t\tpass\n\n";
 	}
@@ -869,20 +870,38 @@ bool ClientSDKGDScript::writeEntityProcessMessagesMethod(ScriptDefModule* pEntit
 	sourcefileBody_ += fmt::format("\tvar sm:ScriptModule = EntityDef.moduledefs[\"{}\"]\n", pEntityScriptDefModule->getName());
 	if (pEntityScriptDefModule->isComponentModule())
 	{
-		sourcefileBody_ += "\tvar pdatas:Dictionary[int, Property] = sm.idpropertys\n\twhile _stream.size() > 0 and _maxCount != 0:\n\t\tif _maxCount > 0:\n\t\t\t_maxCount -= 1\n\t\tvar _t_child_utype:int = _propUtype\n\t\tif _t_child_utype == 0:\n\t\t\tvar _t_utype:int = _stream.readUint8() if sm.usePropertyDescrAlias else _stream.readUint16()\n\t\t\t_t_child_utype = _stream.readUint8() if sm.usePropertyDescrAlias else _stream.readUint16()\n\t\tvar prop:Property = null\n\t\tif not pdatas.has(_t_child_utype):\n\t\t\tDbg.ERROR_MSG(\"unknown property utype \" + str(_t_child_utype))\n\t\t\tbreak\n\t\tprop = pdatas[_t_child_utype]\n\t\tmatch (prop.properUtype):\n";
+		// 快照已经选中组件，内部的两个编号都使用组件格式。
+		sourcefileBody_ += "\twhile _stream.size() > 0 and _maxCount != 0:\n"
+			"\t\tif _maxCount > 0:\n\t\t\t_maxCount -= 1\n"
+			"\t\tvar childID:int = _propUtype\n"
+			"\t\tif childID == 0:\n\t\t\tsm.readPropertyID(_stream)\n"
+			"\t\t\tchildID = sm.readPropertyID(_stream)\n"
+			"\t\tvar prop:Property = sm.idpropertys.get(childID, null)\n"
+			"\t\tif prop == null:\n\t\t\tDbg.ERROR_MSG(\"unknown property utype \" + str(childID))\n"
+			"\t\t\t_stream.done()\n\t\t\treturn\n"
+			"\t\tmatch (prop.properUtype):\n";
 	}
 	else
 	{
-		sourcefileBody_ += "\tvar pdatas:Dictionary[int, Property] = sm.idpropertys\n\twhile _stream.size() > 0:\n\t\tvar _t_utype:int = _stream.readUint8() if sm.usePropertyDescrAlias else _stream.readUint16()\n\t\tvar _t_child_utype:int = _stream.readUint8() if sm.usePropertyDescrAlias else _stream.readUint16()\n\t\tvar prop:Property = null\n\t\tif _t_utype == 0:\n\t\t\tif not pdatas.has(_t_child_utype):\n\t\t\t\tDbg.ERROR_MSG(\"unknown property utype \" + str(_t_child_utype))\n\t\t\t\tbreak\n\t\t\tprop = pdatas[_t_child_utype]\n\t\telif pdatas.has(_t_utype):\n\t\t\tprop = pdatas[_t_utype]\n\t\t\tmatch (prop.properUtype):\n";
+		sourcefileBody_ += "\twhile _stream.size() > 0:\n"
+			"\t\tvar mountID:int = sm.readPropertyID(_stream)\n"
+			"\t\tif mountID != 0:\n"
+			"\t\t\tvar mount:Property = sm.idpropertys.get(mountID, null)\n"
+			"\t\t\tif mount == null:\n\t\t\t\tDbg.ERROR_MSG(\"unknown component property utype \" + str(mountID))\n\t\t\t\treturn\n"
+			"\t\t\tmatch (mount.properUtype):\n";
 		for (ScriptDefModule::PROPERTYDESCRIPTION_MAP::iterator it = props.begin(); it != props.end(); ++it)
 		{
 			PropertyDescription* p = it->second;
 			if (p->getDataType()->type() != DATA_TYPE_ENTITY_COMPONENT)
 				continue;
 			// 这组属性头只描述一个组件字段，下一组属性头由实体读取。
-			sourcefileBody_ += fmt::format("\t\t\t\t{}:\n\t\t\t\t\t{}.onUpdatePropertys(_t_child_utype, _stream, 1)\n\t\t\t\t\tcontinue\n", p->getUType(), p->getName());
+			sourcefileBody_ += fmt::format("\t\t\t\t{0}:\n\t\t\t\t\t{1}.onUpdatePropertys({1}.getScriptModule().readPropertyID(_stream), _stream, 1)\n\t\t\t\t\tcontinue\n", p->getUType(), p->getName());
 		}
-		sourcefileBody_ += "\t\t\t\t_:\n\t\t\t\t\t_stream.rpos -= 1 if sm.usePropertyDescrAlias else 2\n\t\telse:\n\t\t\tDbg.ERROR_MSG(\"unknown property utype \" + str(_t_utype))\n\t\t\tbreak\n\t\tmatch (prop.properUtype):\n";
+		sourcefileBody_ += "\t\t\t\t_:\n\t\t\t\t\tDbg.ERROR_MSG(\"invalid component property utype \" + str(mountID))\n\t\t\t\t\treturn\n"
+			"\t\tvar childID:int = sm.readPropertyID(_stream)\n"
+			"\t\tvar prop:Property = sm.idpropertys.get(childID, null)\n"
+			"\t\tif prop == null:\n\t\t\tDbg.ERROR_MSG(\"unknown property utype \" + str(childID))\n\t\t\treturn\n"
+			"\t\tmatch (prop.properUtype):\n";
 		// Initial property deserialization must only populate state. Runtime callbacks are
 		// gated by the same lifecycle flags used by the other generated SDKs.
 		// 初始化反序列化阶段只填充状态；运行期回调使用与其他 SDK 一致的生命周期门控。

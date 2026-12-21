@@ -34,6 +34,7 @@ namespace KBEngine{
 	SCRIPT_METHOD_DECLARE_BEGIN(CLASS)																		\
 	SCRIPT_METHOD_DECLARE("__reduce_ex__",	reduce_ex__,					METH_VARARGS,				0)	\
 	SCRIPT_METHOD_DECLARE("__getDEP__",		pyGetDatachangeEventPtr,			METH_VARARGS,				0)	\
+	SCRIPT_METHOD_DECLARE("getComponent",	pyGetComponent,					METH_VARARGS,				0)	\
 	SCRIPT_METHOD_DECLARE("addTimer",		pyAddTimer,						METH_VARARGS,				0)	\
 	SCRIPT_METHOD_DECLARE("delTimer",		pyDelTimer,						METH_VARARGS,				0)	\
 	SCRIPT_METHOD_DECLARE("writeToDB",		pyWriteToDB,					METH_VARARGS,				0)	\
@@ -63,6 +64,7 @@ namespace KBEngine{
 	SCRIPT_METHOD_DECLARE_BEGIN(CLASS)																		\
 	SCRIPT_METHOD_DECLARE("__reduce_ex__",	reduce_ex__,					METH_VARARGS,			0)		\
 	SCRIPT_METHOD_DECLARE("__getDEP__",		pyGetDatachangeEventPtr,			METH_VARARGS,			0)		\
+	SCRIPT_METHOD_DECLARE("getComponent",	pyGetComponent,					METH_VARARGS,			0)		\
 
 	
 #define CLIENT_ENTITY_METHOD_DECLARE_END()																	\
@@ -824,6 +826,10 @@ public:																										\
 		return PyLong_FromLong(self->spaceID());															\
 	}																										\
 																											\
+	static PyObject* __py_pyGetComponent(PyObject* self, PyObject* args)									\
+	{																										\
+		return EntityComponent::pyGetComponent(self, static_cast<CLASS*>(self)->pScriptModule(), args);		\
+	}																										\
 	INLINE ScriptDefModule* pScriptModule(void) const														\
 	{																										\
 		return pScriptModule_; 																				\

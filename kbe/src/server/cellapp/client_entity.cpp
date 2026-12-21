@@ -29,6 +29,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "server/components.h"
 #include "client_lib/client_interface.h"
 #include "entitydef/method.h"
+#include "entitydef/property.h"
 #include "entitydef/scriptdef_module.h"
 #include "client_entity_method.h"
 
@@ -51,10 +52,11 @@ SCRIPT_INIT(ClientEntity, 0, 0, 0, 0, 0)
 
 //-------------------------------------------------------------------------------------
 ClientEntity::ClientEntity(ENTITY_ID srcEntityID,
-		ENTITY_ID clientEntityID):
+		ENTITY_ID clientEntityID, ENTITY_PROPERTY_UID componentUID):
 ScriptObject(getScriptType(), false),
 srcEntityID_(srcEntityID),
-clientEntityID_(clientEntityID)
+clientEntityID_(clientEntityID),
+componentUID_(componentUID)
 {
 }
 
@@ -106,11 +108,26 @@ PyObject* ClientEntity::onScriptGetAttribute(PyObject* attr)
 
 	const char* ccattr = PyUnicode_AsUTF8AndSize(attr, NULL);
 
-	MethodDescription* pMethodDescription = const_cast<ScriptDefModule*>(e->pScriptModule())->findClientMethodDescription(ccattr);
+	ScriptDefModule* module = e->pScriptModule();
+	if (componentUID_)
+	{
+		// 每次从目标实体解析挂载，避免把观察者的属性编号用于视野内的其他实体。
+		PropertyDescription* mount = module->findClientPropertyDescription(componentUID_);
+		if (!mount || mount->getDataType()->type() != DATA_TYPE_ENTITY_COMPONENT)
+			return ScriptObject::onScriptGetAttribute(attr);
+		module = static_cast<EntityComponentType*>(mount->getDataType())->pScriptDefModule();
+	}
 
+	MethodDescription* pMethodDescription = module->findClientMethodDescription(ccattr);
 	if(pMethodDescription != NULL)
 	{
-		return new ClientEntityMethod(pMethodDescription, srcEntityID_, clientEntityID_);
+		return new ClientEntityMethod(pMethodDescription, srcEntityID_, clientEntityID_, componentUID_);
+	}
+	if (!componentUID_)
+	{
+		PropertyDescription* mount = module->findClientPropertyDescription(ccattr);
+		if (mount && mount->getDataType()->type() == DATA_TYPE_ENTITY_COMPONENT)
+			return new ClientEntity(srcEntityID_, clientEntityID_, mount->getUType());
 	}
 
 	return ScriptObject::onScriptGetAttribute(attr);

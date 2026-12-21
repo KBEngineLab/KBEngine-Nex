@@ -104,6 +104,8 @@ void PropertyDescription::addToStream(MemoryStream* mstream, PyObject* pyValue)
 //-------------------------------------------------------------------------------------
 PyObject* PropertyDescription::createFromStream(MemoryStream* mstream)
 {
+	if (dataType_->type() == DATA_TYPE_ENTITY_COMPONENT)
+		return static_cast<EntityComponentType*>(dataType_)->createFromStream(mstream, this);
 	return dataType_->createFromStream(mstream);
 }
 

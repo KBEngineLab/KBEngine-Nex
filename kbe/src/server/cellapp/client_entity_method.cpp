@@ -21,7 +21,9 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "witness.h"
 #include "cellapp.h"
 #include "entitydef/method.h"
+#include "entitydef/client_property.h"
 #include "client_entity_method.h"
+#include "entitydef/property.h"
 #include "network/bundle.h"
 #include "helper/eventhistory_stats.h"
 #include "network/network_stats.h"
@@ -43,11 +45,12 @@ SCRIPT_INIT(ClientEntityMethod, tp_call, 0, 0, 0, 0)
 
 //-------------------------------------------------------------------------------------
 ClientEntityMethod::ClientEntityMethod(MethodDescription* methodDescription, 
-		ENTITY_ID srcEntityID, ENTITY_ID clientEntityID):
+		ENTITY_ID srcEntityID, ENTITY_ID clientEntityID, ENTITY_PROPERTY_UID componentUID):
 script::ScriptObject(getScriptType(), false),
 methodDescription_(methodDescription),
 srcEntityID_(srcEntityID),
-clientEntityID_(clientEntityID)
+clientEntityID_(clientEntityID),
+componentUID_(componentUID)
 {
 }
 
@@ -125,12 +128,20 @@ PyObject* ClientEntityMethod::callmethod(PyObject* args, PyObject* kwds)
 	}
 
 	MethodDescription* methodDescription = getDescription();
+	PropertyDescription* mount = componentUID_ ? e->pScriptModule()->findClientPropertyDescription(componentUID_) : nullptr;
+	if (componentUID_ && (!mount || mount->getDataType()->type() != DATA_TYPE_ENTITY_COMPONENT))
+	{
+		PyErr_SetString(PyExc_AttributeError, "clientEntity component is no longer available");
+		return nullptr;
+	}
 	if(methodDescription->checkArgs(args))
 	{
 		MemoryStream* mstream = MemoryStream::createPoolObject(OBJECTPOOL_POINT);
 
 		try
 		{
+			// 目标实体决定挂载编号宽度，实体自身的方法使用空挂载编号。
+			ClientProperty::writeID(*mstream, *e->pScriptModule(), mount);
 			methodDescription->addToStream(mstream, args);
 		}
 		catch (MemoryStreamWriteOverflow & err)

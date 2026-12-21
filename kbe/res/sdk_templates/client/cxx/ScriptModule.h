@@ -10,6 +10,7 @@ namespace KBEngine
 class Property;
 class Method;
 class Entity;
+class MemoryStream;
 
 /*
 	一个entitydef中定义的脚本模块的描述类
@@ -22,6 +23,8 @@ public:
 	virtual ~ScriptModule();
 
 	Entity* createEntity();
+	uint16 readPropertyID(MemoryStream& stream) const;
+	uint16 readMethodID(MemoryStream& stream) const;
 
 public:
 	KBString name;

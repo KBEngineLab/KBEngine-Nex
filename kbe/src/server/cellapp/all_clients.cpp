@@ -94,7 +94,8 @@ PyObject* AllClientsComponent::onScriptGetAttribute(PyObject* attr)
 	MethodDescription* pMethodDescription = pScriptDefModule->findClientMethodDescription(ccattr);
 	if (pMethodDescription != NULL)
 	{
-		return new ClientsRemoteEntityMethod(pComponentPropertyDescription_, pScriptDefModule,
+		// 广播头中的挂载编号由宿主分配，组件模块仅用于查找实际的客户端方法。
+		return new ClientsRemoteEntityMethod(pComponentPropertyDescription_, pEntity->pScriptModule(),
 			pMethodDescription, pAllClients_->isOtherClients(), entityID);
 	}
 

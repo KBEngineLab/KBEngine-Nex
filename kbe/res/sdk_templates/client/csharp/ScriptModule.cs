@@ -29,6 +29,16 @@
 
 		public Type entityScript = null;
 
+		public UInt16 readPropertyID(MemoryStream stream)
+		{
+			return usePropertyDescrAlias ? stream.readUint8() : stream.readUint16();
+		}
+
+		public UInt16 readMethodID(MemoryStream stream)
+		{
+			return useMethodDescrAlias ? stream.readUint8() : stream.readUint16();
+		}
+
 		public ScriptModule(string modulename)
 		{
 			name = modulename;

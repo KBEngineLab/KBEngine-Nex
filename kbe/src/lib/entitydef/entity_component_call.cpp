@@ -7,6 +7,8 @@ The entity-component runtime owns component script objects, property serializati
 #include "entity_call.h"
 #include "property.h"
 #include "entity_component_call.h"
+#include "component_lookup.h"
+#include "client_property.h"
 #include "scriptdef_module.h"
 #include "helper/debug_helper.h"
 #include "network/channel.h"
@@ -192,9 +194,9 @@ void EntityComponentCall::newCall(Network::Bundle& bundle)
 	// Build the address header without a parent UID, then append the sole component property ID to prevent duplicates during forwarding.
 	newCall_(bundle);
 
-	ScriptDefModule* pScriptDefModule = pComponentScriptDefModule();
-	if (isClient() && pScriptDefModule->usePropertyDescrAlias())
-		bundle << pComponentPropertyDescription_->aliasIDAsUint8();
+	// 挂载属性属于宿主，组件自己的别名开关只对组件内部的字段有效。
+	if (isClient())
+		ClientProperty::writeID(bundle, *pEntityCall_->pScriptDefModule(), pComponentPropertyDescription_);
 	else
 		bundle << pComponentPropertyDescription_->getUType();
 }
@@ -202,44 +204,9 @@ void EntityComponentCall::newCall(Network::Bundle& bundle)
 //-------------------------------------------------------------------------------------
 std::vector<EntityComponentCall*> EntityComponentCall::getComponents(const std::string& name, EntityCall* pEntityCall, ScriptDefModule* pEntityScriptDescrs)
 {
-	std::vector<EntityComponentCall*> founds;
-
-	ScriptDefModule::COMPONENTDESCRIPTION_MAP& componentDescrs = pEntityScriptDescrs->getComponentDescrs();
-
-	ScriptDefModule::COMPONENTDESCRIPTION_MAP::iterator comps_iter = componentDescrs.begin();
-	for (; comps_iter != componentDescrs.end(); ++comps_iter)
-	{
-		if (name != comps_iter->second->getName())
-			continue;
-
-		if (pEntityCall->isBase())
-		{
-			if (!comps_iter->second->hasBase())
-				continue;
-		}
-		else if (pEntityCall->isCell())
-		{
-			if (!comps_iter->second->hasCell())
-				continue;
-		}
-		else
-		{
-			if (!comps_iter->second->hasClient())
-				continue;
-		}
-
-		PyObject* pyObj = PyObject_GetAttrString(pEntityCall, comps_iter->first.c_str());
-		if (pyObj)
-		{
-			founds.push_back((EntityComponentCall*)pyObj);
-		}
-		else
-		{
-			SCRIPT_ERROR_CHECK();
-		}
-	}
-
-	return founds;
+	const COMPONENT_TYPE side = pEntityCall->isBase() ? BASEAPP_TYPE :
+		pEntityCall->isCell() ? CELLAPP_TYPE : CLIENT_TYPE;
+	return ComponentLookup::find<EntityComponentCall>(name, pEntityCall, pEntityScriptDescrs, side);
 }
 
 //-------------------------------------------------------------------------------------

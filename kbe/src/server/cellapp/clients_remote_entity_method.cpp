@@ -22,6 +22,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "cellapp.h"
 #include "space.h"
 #include "entitydef/method.h"
+#include "entitydef/client_property.h"
 #include "entitydef/property.h"
 #include "entitydef/scriptdef_module.h"
 #include "clients_remote_entity_method.h"
@@ -101,20 +102,7 @@ PyObject* ClientsRemoteEntityMethod::callmethod(PyObject* args, PyObject* kwds)
 
 		// 客户端 RPC 数据始终以父组件属性 UID 开头；实体方法使用 0，组件方法使用其真实 UID/alias。
 		// Client RPC data always starts with the parent component-property UID; entity methods use zero and component methods use their real UID/alias.
-		if (pComponentPropertyDescription_ != NULL)
-		{
-			if (pScriptModule_->usePropertyDescrAlias())
-				(*mstream) << pComponentPropertyDescription_->aliasIDAsUint8();
-			else
-				(*mstream) << pComponentPropertyDescription_->getUType();
-		}
-		else
-		{
-			if (pScriptModule_->usePropertyDescrAlias())
-				(*mstream) << static_cast<uint8>(0);
-			else
-				(*mstream) << static_cast<ENTITY_PROPERTY_UID>(0);
-		}
+		ClientProperty::writeID(*mstream, *pScriptModule_, pComponentPropertyDescription_);
 
 		try
 		{

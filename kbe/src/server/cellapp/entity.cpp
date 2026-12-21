@@ -44,6 +44,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "server/script_stage_timing.h"
 #include "pyscript/py_gc.h"
 #include "entitydef/volatileinfo.h"
+#include "entitydef/client_property.h"
 #include "entitydef/entity_call.h"
 #include "entitydef/entity_events.h"
 #include "network/channel.h"	
@@ -822,10 +823,10 @@ void Entity::onDefDataChangedImpl(EntityComponent* pEntityComponent,
 		setDirty();
 
 	ENTITY_PROPERTY_UID componentPropertyUID = 0;
-	int8 componentPropertyAliasID = 0;
+	const PropertyDescription* pComponentPropertyDescription = NULL;
 	if(pEntityComponent)
 	{
-		PropertyDescription* pComponentPropertyDescription = pEntityComponent->pPropertyDescription();
+		pComponentPropertyDescription = pEntityComponent->pPropertyDescription();
 		if(!pComponentPropertyDescription)
 		{
 			ERROR_MSG(fmt::format("{}::onDefDataChanged: EntityComponent({}) has no parent property description!\n",
@@ -836,7 +837,6 @@ void Entity::onDefDataChangedImpl(EntityComponent* pEntityComponent,
 		// 2.8 属性更新协议用父属性标识组件，普通实体属性的父标识保持为零。
 		// The 2.8 property-update protocol identifies components by their parent property; direct entity properties keep parent zero.
 		componentPropertyUID = pComponentPropertyDescription->getUType();
-		componentPropertyAliasID = pComponentPropertyDescription->aliasIDAsUint8();
 	}
 
 	uint32 flags = propertyDescription->getFlags();
@@ -968,16 +968,7 @@ void Entity::onDefDataChangedImpl(EntityComponent* pEntityComponent,
 					(*pSendBundle)  << id();
 				}
 				
-				if(pScriptModule_->usePropertyDescrAlias())
-				{
-					(*pSendBundle) << componentPropertyAliasID;
-					(*pSendBundle) << propertyDescription->aliasIDAsUint8();
-				}
-				else
-				{
-					(*pSendBundle) << componentPropertyUID;
-					(*pSendBundle) << propertyDescription->getUType();
-				}
+				ClientProperty::writeHeader(*pSendBundle, *pScriptModule_, pComponentPropertyDescription, *propertyDescription);
 
 				pSendBundle->append(*mstream);
 				
@@ -1009,16 +1000,7 @@ void Entity::onDefDataChangedImpl(EntityComponent* pEntityComponent,
 		ENTITY_MESSAGE_FORWARD_CLIENT_BEGIN(pSendBundle, ClientInterface::onUpdatePropertys, updatePropertys);
 		(*pSendBundle) << id();
 
-		if(pScriptModule_->usePropertyDescrAlias())
-		{
-			(*pSendBundle) << componentPropertyAliasID;
-			(*pSendBundle) << propertyDescription->aliasIDAsUint8();
-		}
-		else
-		{
-			(*pSendBundle) << componentPropertyUID;
-			(*pSendBundle) << propertyDescription->getUType();
-		}
+		ClientProperty::writeHeader(*pSendBundle, *pScriptModule_, pComponentPropertyDescription, *propertyDescription);
 
 		pSendBundle->append(*mstream);
 		
@@ -1063,22 +1045,6 @@ uint32 Entity::addOtherClientDataToStreamByDetailRange(MemoryStream* pStream,
 		return 0;
 	}
 
-	const bool useAliasID = pScriptModule_->usePropertyDescrAlias();
-	auto writePropertyHeader = [pStream, useAliasID](const PropertyDescription* pParent,
-		const PropertyDescription* pProperty)
-	{
-		if(useAliasID)
-		{
-			(*pStream) << static_cast<uint8>(pParent ? pParent->aliasIDAsUint8() : 0);
-			(*pStream) << pProperty->aliasIDAsUint8();
-		}
-		else
-		{
-			(*pStream) << static_cast<ENTITY_PROPERTY_UID>(pParent ? pParent->getUType() : 0);
-			(*pStream) << pProperty->getUType();
-		}
-	};
-
 	uint32 propertyCount = 0;
 	PyObjectPtr lastValue;
 	const PropertyDescription* pLastPropertyParent = NULL;
@@ -1107,7 +1073,7 @@ uint32 Entity::addOtherClientDataToStreamByDetailRange(MemoryStream* pStream,
 				continue;
 			}
 
-			writePropertyHeader(NULL, pProperty);
+			ClientProperty::writeHeader(*pStream, *pScriptModule_, NULL, *pProperty);
 			pProperty->getDataType()->addToStream(pStream, pyValue);
 			++propertyCount;
 			continue;
@@ -1146,7 +1112,7 @@ uint32 Entity::addOtherClientDataToStreamByDetailRange(MemoryStream* pStream,
 					continue;
 				}
 
-				writePropertyHeader(pProperty, pChildProperty);
+				ClientProperty::writeHeader(*pStream, *pScriptModule_, pProperty, *pChildProperty);
 				pChildProperty->getDataType()->addToStream(pStream, pyChildValue);
 				Py_DECREF(pyChildValue);
 				++propertyCount;
@@ -1157,7 +1123,7 @@ uint32 Entity::addOtherClientDataToStreamByDetailRange(MemoryStream* pStream,
 	// 客户端逐字段应用并立即执行回调。让触发补发的属性最后生效，回调才能读到其余可见属性的新值。
 	if (lastValue.get())
 	{
-		writePropertyHeader(pLastPropertyParent, pLastProperty);
+		ClientProperty::writeHeader(*pStream, *pScriptModule_, pLastPropertyParent, *pLastProperty);
 		pLastProperty->getDataType()->addToStream(pStream, lastValue.get());
 		++propertyCount;
 	}

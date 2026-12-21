@@ -47,7 +47,7 @@ class ClientEntityMethod : public script::ScriptObject
 	INSTANCE_SCRIPT_HREADER(ClientEntityMethod, script::ScriptObject)	
 public:	
 	ClientEntityMethod(MethodDescription* methodDescription, 
-		ENTITY_ID srcEntityID, ENTITY_ID clientEntityID);
+		ENTITY_ID srcEntityID, ENTITY_ID clientEntityID, ENTITY_PROPERTY_UID componentUID = 0);
 	
 	virtual ~ClientEntityMethod();
 
@@ -72,6 +72,7 @@ protected:
 	ENTITY_ID								srcEntityID_;						// srcEntityID_
 
 	ENTITY_ID								clientEntityID_;					// clientEntityID_
+	ENTITY_PROPERTY_UID						componentUID_;
 };
 
 }

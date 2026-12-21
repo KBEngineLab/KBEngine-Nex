@@ -5,6 +5,7 @@ The entity-component runtime owns component script objects, property serializati
 
 
 #include "entity_component.h"
+#include "component_lookup.h"
 #include "scriptdef_module.h"
 #include "pyscript/py_gc.h"
 #include "helper/profile.h"
@@ -291,6 +292,11 @@ PyObject* EntityComponent::pyGetOwner()
 //-------------------------------------------------------------------------------------
 PyObject* EntityComponent::pyName()
 {
+	if (!pPropertyDescription_)
+	{
+		PyErr_SetString(PyExc_AttributeError, "EntityComponent is not attached to a property");
+		return nullptr;
+	}
 	return PyUnicode_FromString(pPropertyDescription_->getName());
 }
 
@@ -1753,44 +1759,17 @@ void EntityComponent::convertDictDataToEntityComponent(ENTITY_ID entityID, PyObj
 //-------------------------------------------------------------------------------------
 std::vector<EntityComponent*> EntityComponent::getComponents(const std::string& name, PyObject* pEntity, ScriptDefModule* pEntityScriptDescrs)
 {
-	std::vector<EntityComponent*> founds;
+	return ComponentLookup::find<EntityComponent>(name, pEntity, pEntityScriptDescrs, g_componentType);
+}
 
-	ScriptDefModule::COMPONENTDESCRIPTION_MAP& componentDescrs = pEntityScriptDescrs->getComponentDescrs();
-
-	ScriptDefModule::COMPONENTDESCRIPTION_MAP::iterator comps_iter = componentDescrs.begin();
-	for (; comps_iter != componentDescrs.end(); ++comps_iter)
-	{
-		if (name != comps_iter->second->getName())
-			continue;
-
-		if (g_componentType == BASEAPP_TYPE)
-		{
-			if (!comps_iter->second->hasBase())
-				continue;
-		}
-		else if (g_componentType == CELLAPP_TYPE)
-		{
-			if (!comps_iter->second->hasCell())
-				continue;
-		}
-		else
-		{
-			if (!comps_iter->second->hasClient())
-				continue;
-		}
-
-		PyObject* pyObj = PyObject_GetAttrString(pEntity, comps_iter->first.c_str());
-		if (pyObj)
-		{
-			founds.push_back((EntityComponent*)pyObj);
-		}
-		else
-		{
-			SCRIPT_ERROR_CHECK();
-		}
-	}
-
-	return founds;
+//-------------------------------------------------------------------------------------
+PyObject* EntityComponent::pyGetComponent(PyObject* entity, ScriptDefModule* module, PyObject* args)
+{
+	const char* name = nullptr;
+	int all;
+	if (!ComponentLookup::parse(args, name, all))
+		return nullptr;
+	return ComponentLookup::result(getComponents(name, entity, module), all != 0);
 }
 
 //-------------------------------------------------------------------------------------
@@ -1972,7 +1951,13 @@ PyObject* EntityComponent::pyClientEntity(ENTITY_ID entityID)
 		return 0;
 	}
 
-	PyObject* pyResult = PyObject_CallMethod(this, const_cast<char*>("clientEntity"),
+	if (!pPropertyDescription_)
+	{
+		PyErr_SetString(PyExc_AttributeError, "EntityComponent is not attached to a property");
+		return nullptr;
+	}
+	// 由宿主检查视野和实体状态，在组件本身调用 clientEntity 会递归进入此方法。
+	PyObject* pyResult = PyObject_CallMethod(pEntity, const_cast<char*>("clientEntity"),
 		const_cast<char*>("i"), entityID);
 
 	if (pyResult != NULL)

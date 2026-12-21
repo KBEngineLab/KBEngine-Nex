@@ -2244,8 +2244,8 @@ bool ClientSDKTypeScript::writeEntityDefsModuleInitScript_MethodDescr(ScriptDefM
 			sourcefileBody_ += fmt::format("\t\tp{}Module.useMethodDescrAlias = false;\n", pScriptDefModule->getName());
 			sourcefileBody_ += fmt::format("\t\tp{}Module.idmethods[p{}_{}.methodUtype] = p{}_{};\n\n",
 				pScriptDefModule->getName(), pScriptDefModule->getName(), pDescr->getName(), pScriptDefModule->getName(), pDescr->getName());
-		} 
-		if (componentType == BASEAPP_TYPE)
+		}
+		else if (componentType == BASEAPP_TYPE)
 		{
 			sourcefileBody_ += fmt::format("\t\tp{}Module.baseMethods[\"{}\"] = p{}_{};\n\n",
 				pScriptDefModule->getName(), pDescr->getName(), pScriptDefModule->getName(), pDescr->getName());
@@ -3122,85 +3122,13 @@ bool ClientSDKTypeScript::writeEntityProcessMessagesMethod(ScriptDefModule* pEnt
 	
 	if (!pEntityScriptDefModule->isComponentModule())
 	{
-		sourcefileBody_ += fmt::format("\t\tlet methodUtype = 0;\n");
-		sourcefileBody_ += fmt::format("\t\tlet componentPropertyUType = 0;\n\n");
-
-		sourcefileBody_ += fmt::format("\t\tif(sm.usePropertyDescrAlias){{\n");
-		sourcefileBody_ += fmt::format("\t\t\tcomponentPropertyUType = stream.ReadUint8();\n");
-		sourcefileBody_ += fmt::format("\t\t}}\n");
-		sourcefileBody_ += fmt::format("\t\telse{{\n");
-		sourcefileBody_ += fmt::format("\t\t\tcomponentPropertyUType = stream.ReadUint16();\n");
-		sourcefileBody_ += fmt::format("\t\t}}\n\n");
-
-		sourcefileBody_ += fmt::format("\t\tif(sm.useMethodDescrAlias){{\n");
-		sourcefileBody_ += fmt::format("\t\t\tmethodUtype = stream.ReadUint8();\n");
-
-		bool foundComponentNoUseMethodDescrAlias = false;
-
-		ScriptDefModule::PROPERTYDESCRIPTION_MAP clientPropertys = pEntityScriptDefModule->getClientPropertyDescriptions();
-		ScriptDefModule::PROPERTYDESCRIPTION_MAP::const_iterator propIter = clientPropertys.begin();
-		for (; propIter != clientPropertys.end(); ++propIter)
-		{
-			PropertyDescription* pPropertyDescription = propIter->second;
-
-			if (pPropertyDescription->getDataType()->type() != DATA_TYPE_ENTITY_COMPONENT)
-				continue;
-
-			EntityComponentType * pEntityComponentType = (EntityComponentType*)pPropertyDescription->getDataType();
-			if (!pEntityComponentType->pScriptDefModule()->useMethodDescrAlias())
-			{
-				foundComponentNoUseMethodDescrAlias = true;
-				break;
-			}
-		}
-
-		if (foundComponentNoUseMethodDescrAlias)
-		{
-			sourcefileBody_ += fmt::format("\n\t\t\tif(componentPropertyUType > 0){{\n");
-			sourcefileBody_ += fmt::format("\t\t\t\tlet useComponentMethodDescrAlias = true;\n");
-			sourcefileBody_ += fmt::format("\t\t\t\tlet pComponentPropertyDescription:Property = sm.idpropertys[componentPropertyUType];\n\n");
-			sourcefileBody_ += fmt::format("\t\t\t\tswitch(pComponentPropertyDescription.properUtype){{\n");
-
-			for (propIter = clientPropertys.begin(); propIter != clientPropertys.end(); ++propIter)
-			{
-				PropertyDescription* pPropertyDescription = propIter->second;
-
-				if (pPropertyDescription->getDataType()->type() != DATA_TYPE_ENTITY_COMPONENT)
-					continue;
-
-				EntityComponentType * pEntityComponentType = (EntityComponentType*)pPropertyDescription->getDataType();
-				if (!pEntityComponentType->pScriptDefModule()->useMethodDescrAlias())
-				{
-					sourcefileBody_ += fmt::format("\t\t\t\t\tcase {}:\n", pPropertyDescription->getUType());
-					sourcefileBody_ += fmt::format("\t\t\t\t\t\tuseComponentMethodDescrAlias = false;\n", pPropertyDescription->getName());
-					sourcefileBody_ += fmt::format("\t\t\t\t\t\tbreak;\n");
-				}
-			}
-
-			sourcefileBody_ += fmt::format("\t\t\t\t\tdefault:\n");
-			sourcefileBody_ += fmt::format("\t\t\t\t\t\tbreak;\n");
-			sourcefileBody_ += fmt::format("\t\t\t\t}}\n\n");
-
-			sourcefileBody_ += fmt::format("\t\t\t\tif(!useComponentMethodDescrAlias)\n");
-			sourcefileBody_ += fmt::format("\t\t\t\t{{\n");
-			sourcefileBody_ += fmt::format("\t\t\t\t\tstream.rpos -= 1;\n");
-			sourcefileBody_ += fmt::format("\t\t\t\t\tmethodUtype = stream.ReadUint16();\n");
-			sourcefileBody_ += fmt::format("\t\t\t\t}}\n");
-
-			sourcefileBody_ += fmt::format("\t\t\t}}\n");
-		}
-
-		sourcefileBody_ += fmt::format("\t\t}}\n");
-		sourcefileBody_ += fmt::format("\t\telse\n");
-		sourcefileBody_ += fmt::format("\t\t{{\n");
-		sourcefileBody_ += fmt::format("\t\t\tmethodUtype = stream.ReadUint16();\n");
-		sourcefileBody_ += fmt::format("\t\t}}\n\n");
-
-		sourcefileBody_ += fmt::format("\t\tlet method:Method | null = null;\n\n");
+		// 方法编号由目标模块决定，宿主和组件可以独立启用别名。
+		sourcefileBody_ += "\t\tconst componentPropertyUType = sm.readPropertyID(stream);\n";
+		sourcefileBody_ += "\t\tlet method:Method | null = null;\n\n";
 
 		sourcefileBody_ += fmt::format("\t\tif(componentPropertyUType == 0)\n");
 		sourcefileBody_ += fmt::format("\t\t{{\n");
-		sourcefileBody_ += fmt::format("\t\t\tmethod = sm.idmethods[methodUtype];\n");
+		sourcefileBody_ += "\t\t\tmethod = sm.idmethods[sm.readMethodID(stream)];\n";
 		sourcefileBody_ += fmt::format("\t\t}}\n");
 		sourcefileBody_ += fmt::format("\t\telse\n");
 		sourcefileBody_ += fmt::format("\t\t{{\n");
@@ -3208,7 +3136,8 @@ bool ClientSDKTypeScript::writeEntityProcessMessagesMethod(ScriptDefModule* pEnt
 
 		sourcefileBody_ += fmt::format("\t\t\tswitch(pComponentPropertyDescription.properUtype){{\n");
 
-		for (propIter = clientPropertys.begin(); propIter != clientPropertys.end(); ++propIter)
+		const auto& clientPropertys = pEntityScriptDefModule->getClientPropertyDescriptions();
+		for (auto propIter = clientPropertys.begin(); propIter != clientPropertys.end(); ++propIter)
 		{
 			PropertyDescription* pPropertyDescription = propIter->second;
 
@@ -3216,7 +3145,7 @@ bool ClientSDKTypeScript::writeEntityProcessMessagesMethod(ScriptDefModule* pEnt
 				continue;
 
 			sourcefileBody_ += fmt::format("\t\t\t\tcase {}:\n", pPropertyDescription->getUType());
-			sourcefileBody_ += fmt::format("\t\t\t\t\tthis.{}!.onRemoteMethodCall(methodUtype, stream);\n", pPropertyDescription->getName());
+			sourcefileBody_ += fmt::format("\t\t\t\t\tthis.{0}!.onRemoteMethodCall(this.{0}!.getScriptModule().readMethodID(stream), stream);\n", pPropertyDescription->getName());
 			sourcefileBody_ += fmt::format("\t\t\t\t\tbreak;\n");
 		}
 
@@ -3372,40 +3301,22 @@ bool ClientSDKTypeScript::writeEntityProcessMessagesMethod(ScriptDefModule* pEnt
 
 	sourcefileBody_ += fmt::format("\t\t{{\n");
 
-	sourcefileBody_ += fmt::format("\t\t\tlet _t_utype:number = 0;\n");
+	sourcefileBody_ += "\t\t\tlet prop:Property;\n";
 
 	if (pEntityScriptDefModule->isComponentModule())
 	{
-		sourcefileBody_ += fmt::format("\t\t\tlet _t_child_utype:number = propUtype;\n\n");
-		sourcefileBody_ += fmt::format("\t\t\tif(_t_child_utype == 0)\n");
+		// 快照内部按组件格式读取两个编号，增量的子编号已由宿主分派时读取。
+		sourcefileBody_ += "\t\t\tlet childID = propUtype;\n"
+			"\t\t\tif (childID === 0) {\n"
+			"\t\t\t\tsm.readPropertyID(stream);\n"
+			"\t\t\t\tchildID = sm.readPropertyID(stream);\n\t\t\t}\n"
+			"\t\t\tprop = pdatas[childID];\n";
 	}
 	else
 	{
-		sourcefileBody_ += fmt::format("\t\t\tlet _t_child_utype:number = 0;\n\n");
-	}
-
-	sourcefileBody_ += fmt::format("\t\t\t{{\n");
-	sourcefileBody_ += fmt::format("\t\t\t\tif(sm.usePropertyDescrAlias){{\n");
-	sourcefileBody_ += fmt::format("\t\t\t\t\t_t_utype = stream.ReadUint8();\n");
-	sourcefileBody_ += fmt::format("\t\t\t\t\t_t_child_utype = stream.ReadUint8();\n");
-	sourcefileBody_ += fmt::format("\t\t\t\t}}\n");
-	sourcefileBody_ += fmt::format("\t\t\t\telse\n");
-	sourcefileBody_ += fmt::format("\t\t\t\t{{\n");
-	sourcefileBody_ += fmt::format("\t\t\t\t\t_t_utype = stream.ReadUint16();\n");
-	sourcefileBody_ += fmt::format("\t\t\t\t\t_t_child_utype = stream.ReadUint16();\n");
-	sourcefileBody_ += fmt::format("\t\t\t\t}}\n");
-	sourcefileBody_ += fmt::format("\t\t\t}}\n\n");
-
-	sourcefileBody_ += fmt::format("\t\t\tlet prop:Property | null = null;\n\n");
-
-	if (pEntityScriptDefModule->isComponentModule())
-	{
-		sourcefileBody_ += fmt::format("\t\t\tprop = pdatas[_t_child_utype];\n\n");
-	}
-	else
-	{
+		sourcefileBody_ += "\t\t\tconst _t_utype = sm.readPropertyID(stream);\n";
 		sourcefileBody_ += fmt::format("\t\t\tif(_t_utype == 0){{\n");
-		sourcefileBody_ += fmt::format("\t\t\t\tprop = pdatas[_t_child_utype];\n");
+		sourcefileBody_ += "\t\t\t\tprop = pdatas[sm.readPropertyID(stream)];\n";
 		sourcefileBody_ += fmt::format("\t\t\t}}\n");
 		sourcefileBody_ += fmt::format("\t\t\telse\n");
 		sourcefileBody_ += fmt::format("\t\t\t{{\n");
@@ -3426,7 +3337,7 @@ bool ClientSDKTypeScript::writeEntityProcessMessagesMethod(ScriptDefModule* pEnt
 
 			sourcefileBody_ += fmt::format("\t\t\t\t\tcase {}:\n", pPropertyDescription->getUType());
 			// 这组属性头只描述一个组件字段，下一组属性头由实体读取。
-			sourcefileBody_ += fmt::format("\t\t\t\t\t\tthis.{}!.onUpdatePropertys(_t_child_utype, stream, 1);\n", pPropertyDescription->getName());
+			sourcefileBody_ += fmt::format("\t\t\t\t\t\tthis.{0}!.onUpdatePropertys(this.{0}!.getScriptModule().readPropertyID(stream), stream, 1);\n", pPropertyDescription->getName());
 			sourcefileBody_ += fmt::format("\t\t\t\t\t\tcontinue;\n");
 		}
 

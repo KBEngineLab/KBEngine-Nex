@@ -1,6 +1,7 @@
 
 import { GetEntityScript } from "./ExportEntity";
 import { Method } from "./Method";
+import type { MemoryStream } from "./MemoryStream";
 import { Property } from "./Property";
 
 // 脚本模块描述结构
@@ -23,4 +24,12 @@ export class ScriptModule {
     this.script = GetEntityScript(name);
   }
 
-} 
+  readPropertyID(stream: MemoryStream): number {
+    return this.usePropertyDescrAlias ? stream.ReadUint8() : stream.ReadUint16();
+  }
+
+  readMethodID(stream: MemoryStream): number {
+    return this.useMethodDescrAlias ? stream.ReadUint8() : stream.ReadUint16();
+  }
+
+}

@@ -17,6 +17,12 @@ var idcell_methods: Dictionary[int, Method] = {}
 
 var entityScript: Script = null
 
+func readPropertyID(stream: MemoryStream) -> int:
+	return stream.readUint8() if usePropertyDescrAlias else stream.readUint16()
+
+func readMethodID(stream: MemoryStream) -> int:
+	return stream.readUint8() if useMethodDescrAlias else stream.readUint16()
+
 func _init(_modulename: String):
 	self.name = _modulename
 	self.usePropertyDescrAlias = false

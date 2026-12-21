@@ -2811,14 +2811,23 @@ void EntityComponentType::addCellDataToStream(MemoryStream* mstream, uint32 flag
 //-------------------------------------------------------------------------------------
 PyObject* EntityComponentType::createFromStream(MemoryStream* mstream)
 {
+	return createFromStream(mstream, nullptr);
+}
+
+PyObject* EntityComponentType::createFromStream(MemoryStream* mstream, PropertyDescription* mount)
+{
 	KBE_ASSERT(EntityDef::context().currEntityID > 0);
 
 	PyObject* pyobj = pScriptDefModule_->createObject();
+	if (!pyobj)
+		return nullptr;
 
 	// 执行Entity的构造函数
 	PyObject* pyEntityComponent = new(pyobj) EntityComponent(EntityDef::context().currEntityID, pScriptDefModule_, EntityDef::context().currComponentType);
 
 	EntityComponent* pEntityComponent = static_cast<EntityComponent*>(pyEntityComponent);
+	// 客户端反序列化期间会调用 onAttached，同类型组件也必须能够区分自己的挂载名。
+	pEntityComponent->pPropertyDescription(mount);
 	return pEntityComponent->createFromStream(mstream);
 }
 

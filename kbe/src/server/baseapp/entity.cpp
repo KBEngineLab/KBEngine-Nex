@@ -27,6 +27,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "entity_messages_forward_handler.h"
 #include "pyscript/py_gc.h"
 #include "entitydef/entity_call.h"
+#include "entitydef/client_property.h"
 #include "entitydef/entity_events.h"
 #include "server/script_stage_timing.h"
 #include "network/channel.h"	
@@ -160,23 +161,17 @@ void Entity::onDefDataChanged(EntityComponent* pEntityComponent,
 		setDirty();
 	
 	uint32 flags = propertyDescription->getFlags();
-	ENTITY_PROPERTY_UID componentPropertyUID = 0;
-	int8 componentPropertyAliasID = 0;
+	const PropertyDescription* pComponentPropertyDescription = NULL;
 
 	if(pEntityComponent)
 	{
-		PropertyDescription* pComponentPropertyDescription = pEntityComponent->pPropertyDescription();
+		pComponentPropertyDescription = pEntityComponent->pPropertyDescription();
 		if(!pComponentPropertyDescription)
 		{
 			ERROR_MSG(fmt::format("{}::onDefDataChanged: EntityComponent({}) has no parent property description!\n",
 				pScriptModule_->getName(), pEntityComponent->pComponentScriptDefModuleDescrs()->getName()));
 			return;
 		}
-
-		// 2.8 属性更新协议用父属性标识组件，普通实体属性的父标识保持为零。
-		// The 2.8 property-update protocol identifies components by their parent property; direct entity properties keep parent zero.
-		componentPropertyUID = pComponentPropertyDescription->getUType();
-		componentPropertyAliasID = pComponentPropertyDescription->aliasIDAsUint8();
 	}
 
 	if((flags & ED_FLAG_BASE_AND_CLIENT) <= 0 || clientEntityCall_ == NULL)
@@ -196,16 +191,7 @@ void Entity::onDefDataChanged(EntityComponent* pEntityComponent,
 	(*pBundle).newMessage(ClientInterface::onUpdatePropertys);
 	(*pBundle) << id();
 
-	if(pScriptModule_->usePropertyDescrAlias())
-	{
-		(*pBundle) << componentPropertyAliasID;
-		(*pBundle) << propertyDescription->aliasIDAsUint8();
-	}
-	else
-	{
-		(*pBundle) << componentPropertyUID;
-		(*pBundle) << propertyDescription->getUType();
-	}
+	ClientProperty::writeHeader(*pBundle, *pScriptModule_, pComponentPropertyDescription, *propertyDescription);
 
 	pBundle->append(*mstream);
 	

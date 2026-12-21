@@ -21,6 +21,8 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 
 #include "entity_call.h"
 #include "entity_component_call.h"
+#include "component_lookup.h"
+#include "client_property.h"
 #include "scriptdef_module.h"
 #include "helper/debug_helper.h"
 #include "network/channel.h"	
@@ -294,8 +296,8 @@ void EntityCall::newCall(Network::Bundle& bundle)
 
 	// 客户端别名模式必须与生成 SDK 的一字节父 ID 对齐，其他链路保留完整 UID。
 	// Client alias mode must match the generated SDK's one-byte parent ID; other paths retain the full UID.
-	if (isClient() && pScriptModule_->usePropertyDescrAlias())
-		bundle << static_cast<uint8>(0);
+	if (isClient())
+		ClientProperty::writeID(bundle, *pScriptModule_, nullptr);
 	else
 		bundle << static_cast<ENTITY_PROPERTY_UID>(0);
 }
@@ -303,60 +305,15 @@ void EntityCall::newCall(Network::Bundle& bundle)
 //-------------------------------------------------------------------------------------
 PyObject* EntityCall::pyGetComponent(const std::string& componentName, bool all)
 {
-	std::vector<EntityComponentCall*> founds =
-		EntityComponentCall::getComponents(componentName, this, pScriptModule_);
-
-	if(!all)
-	{
-		if(founds.empty())
-			Py_RETURN_NONE;
-
-		// 属性查询返回新引用；单结果模式必须释放未返回项，避免重复组件类型在每次查询时泄漏代理对象。
-		// Attribute lookup returns new references; single-result mode must release unreturned entries to avoid leaking proxies on repeated component types.
-		for(size_t i = 1; i < founds.size(); ++i)
-			Py_DECREF(founds[i]);
-
-		return founds[0];
-	}
-
-	PyObject* pyComponents = PyTuple_New(static_cast<Py_ssize_t>(founds.size()));
-	if(pyComponents == NULL)
-	{
-		for(size_t i = 0; i < founds.size(); ++i)
-			Py_DECREF(founds[i]);
-
-		return NULL;
-	}
-
-	for(Py_ssize_t i = 0; i < static_cast<Py_ssize_t>(founds.size()); ++i)
-	{
-		// PyTuple_SET_ITEM 接管新引用，成功路径不得再次递减引用计数。
-		// PyTuple_SET_ITEM steals each new reference, so the success path must not decrement it again.
-		PyTuple_SET_ITEM(pyComponents, i, founds[static_cast<size_t>(i)]);
-	}
-
-	return pyComponents;
+	return ComponentLookup::result(EntityComponentCall::getComponents(componentName, this, pScriptModule_), all);
 }
 
 //-------------------------------------------------------------------------------------
 PyObject* EntityCall::__py_pyGetComponent(PyObject* self, PyObject* args)
 {
-	const Py_ssize_t argsSize = PyTuple_Size(args);
-	if(argsSize < 1 || argsSize > 2)
-	{
-		PyErr_SetString(PyExc_TypeError, "EntityCall.getComponent() requires one or two arguments");
-		return NULL;
-	}
-
 	const char* componentName = NULL;
-	PyObject* pyAll = Py_False;
-	if(!PyArg_ParseTuple(args, "s|O:getComponent", &componentName, &pyAll))
-		return NULL;
-
-	// 第二参数遵循 Python 真值语义，同时让无效对象通过标准异常返回给脚本而不是吞掉错误。
-	// The second argument follows Python truth semantics and propagates standard errors instead of swallowing invalid objects.
-	const int all = PyObject_IsTrue(pyAll);
-	if(all < 0)
+	int all;
+	if (!ComponentLookup::parse(args, componentName, all))
 		return NULL;
 
 	return static_cast<EntityCall*>(self)->pyGetComponent(componentName, all != 0);
