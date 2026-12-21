@@ -61,6 +61,7 @@ public:
 		脚本请求获取属性或者方法 
 	*/
 	PyObject* onScriptGetAttribute(PyObject* attr);						
+	EntityCall* switchTarget(const char* name);
 			
 	/** 
 		获得对象的描述 

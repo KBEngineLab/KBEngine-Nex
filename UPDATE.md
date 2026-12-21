@@ -3,6 +3,11 @@
 
 ## 3.1.0.test
 
+### 实体与组件
+
+- Base 实体或组件的同步 `onPreArchive()` 显式返回 `False` 时取消本次写库，未实现或返回 `None` 时继续。已有脚本若曾用 `False` 表示正常完成，需要调整返回值。
+- BaseApp 和 CellApp 上的组件call支持像实体一样换端，例如 `self.component1.cell.base.say(1)`。
+
 ### Space 分区与负载
 
 - 支持固定布局、手动调整分区，并可根据负载自动扩容。（`0de4695`、`b8933d8`、`212e133`、`49e15d1`、`661106c`、`d0a5d5c`）

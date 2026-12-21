@@ -1650,9 +1650,8 @@ void Entity::requestWriteToDB(void* data, void* extra1, void* extra2, bool autoA
 	if(this->cellEntityCall() == NULL) 
 	{
 		isArchiveing_ = true;
-		if (consumeNextArchive)
-			shouldAutoArchive(0);
-		onCellWriteToDBCompleted(callbackID, shouldAutoLoad, -1);
+		// 与有 Cell 的路径一样，归档被否决时保留 NEXT_ONLY，供下一轮重试。
+		onCellWriteToDBCompleted(callbackID, shouldAutoLoad, -1, nullptr, consumeNextArchive);
 		return;
 	}
 
@@ -1829,20 +1828,12 @@ void Entity::onCellWriteToDBCompleted(CALLBACK_ID callbackID, int8 shouldAutoLoa
 			shouldAutoArchive(0);
 	};
 	
-	// 写数据库前会先调用实体和组件的 onPreArchive。回调报错或返回异步任务时，这次写入会取消，避免把旧数据存进去。
-	PyObject* callbackArgs = PyTuple_New(0);
-	if (callbackArgs == NULL)
-	{
-		SCRIPT_ERROR_CHECK();
-		fail();
-		return;
-	}
-
-	bool preArchiveSucceeded = EntityComponent::callSyncMethod(this, "onPreArchive", callbackArgs);
+	// 保留实体和各组件的通知顺序，任一回调返回 False、抛错或返回异步任务都取消本次写入。
+	const auto policy = EntityComponent::SyncResult::RejectFalse;
+	bool preArchiveSucceeded = EntityComponent::callSyncMethod(this, "onPreArchive", nullptr, policy);
 	if (!isDestroyed())
 		preArchiveSucceeded = EntityComponent::callSyncComponents(
-			this, pScriptModule_, "onPreArchive", callbackArgs) && preArchiveSucceeded;
-	Py_DECREF(callbackArgs);
+			this, pScriptModule_, "onPreArchive", nullptr, policy) && preArchiveSucceeded;
 
 	if (!preArchiveSucceeded || !canWrite())
 	{

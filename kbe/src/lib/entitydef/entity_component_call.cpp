@@ -115,6 +115,20 @@ PyObject* EntityComponentCall::onScriptGetAttribute(PyObject* attr)
 		return createRemoteMethod(pMethodDescription);
 	}
 
+	// 仅服务端代理允许换端。同一组件类型可多次挂载，必须沿用原挂载的属性 UID。
+	if ((g_componentType == BASEAPP_TYPE || g_componentType == CELLAPP_TYPE) && !isClient())
+	{
+		if (auto* target = pEntityCall_->switchTarget(ccattr))
+		{
+			const bool available = target->isBase() ? pScriptDefModule->hasBase() :
+				target->isCell() ? pScriptDefModule->hasCell() : pScriptDefModule->hasClient();
+			auto* component = available ? new EntityComponentCall(target, pComponentPropertyDescription_) : nullptr;
+			Py_DECREF(target);
+			if (component)
+				return component;
+		}
+	}
+
 	return ScriptObject::onScriptGetAttribute(attr);
 }
 

@@ -156,49 +156,34 @@ PyObject* EntityCall::onScriptGetAttribute(PyObject* attr)
 			return new EntityComponentCall(this, pComponentPropertyDescription);
 	}
 
-	// 首先要求名称不能为自己  比如：自身是一个cell， 不能使用cell.cell
-	if(strcmp(ccattr, ENTITYCALL_TYPE_TO_NAME_TABLE[type_]) != 0)
-	{
-		int8 mbtype = -1;
+	if (auto* target = switchTarget(ccattr))
+		return target;
 
-		if(strcmp(ccattr, "cell") == 0)
-		{
-			if(type_ == ENTITYCALL_TYPE_BASE_VIA_CELL)
-				mbtype = ENTITYCALL_TYPE_CELL;
-			else
-				mbtype = ENTITYCALL_TYPE_CELL_VIA_BASE;
-		}
-		else if(strcmp(ccattr, "base") == 0)
-		{
-			if(type_ == ENTITYCALL_TYPE_CELL_VIA_BASE)
-				mbtype = ENTITYCALL_TYPE_BASE;
-			else
-				mbtype = ENTITYCALL_TYPE_BASE_VIA_CELL;
-		}
-		else if(strcmp(ccattr, "client") == 0)
-		{
-			if(type_ == ENTITYCALL_TYPE_BASE)
-				mbtype = ENTITYCALL_TYPE_CLIENT_VIA_BASE;
-			else if(type_ == ENTITYCALL_TYPE_CELL)
-				mbtype = ENTITYCALL_TYPE_CLIENT_VIA_CELL;
-		}
-		
-		if(mbtype != -1)
-		{
-			if(g_componentType != CLIENT_TYPE && g_componentType != BOTS_TYPE)
-			{
-				return new EntityCall(pScriptModule_, &addr_, componentID_, 
-					id_, (ENTITYCALL_TYPE)mbtype);
-			}
-			else
-			{
-				Py_INCREF(this);
-				return this;
-			}
-		}
-	}
-	
 	return ScriptObject::onScriptGetAttribute(attr);
+}
+
+// 实体与组件共用同一条物理连接。切回原端时去掉转发标记，不能叠加第二层转发。
+EntityCall* EntityCall::switchTarget(const char* name)
+{
+	if (strcmp(name, ENTITYCALL_TYPE_TO_NAME_TABLE[type_]) == 0)
+		return nullptr;
+
+	ENTITYCALL_TYPE target;
+	if (strcmp(name, "cell") == 0)
+		target = isBaseViaCell() ? ENTITYCALL_TYPE_CELL : ENTITYCALL_TYPE_CELL_VIA_BASE;
+	else if (strcmp(name, "base") == 0)
+		target = isCellViaBase() ? ENTITYCALL_TYPE_BASE : ENTITYCALL_TYPE_BASE_VIA_CELL;
+	else if (strcmp(name, "client") == 0 && (isBaseReal() || isCellReal()))
+		target = isBaseReal() ? ENTITYCALL_TYPE_CLIENT_VIA_BASE : ENTITYCALL_TYPE_CLIENT_VIA_CELL;
+	else
+		return nullptr;
+
+	if (g_componentType == CLIENT_TYPE || g_componentType == BOTS_TYPE)
+	{
+		Py_INCREF(this);
+		return this;
+	}
+	return new EntityCall(pScriptModule_, &addr_, componentID_, id_, target);
 }
 
 //-------------------------------------------------------------------------------------

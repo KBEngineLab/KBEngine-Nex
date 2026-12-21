@@ -203,9 +203,11 @@ public:
 	typedef std::function<void (EntityComponent*, const PropertyDescription*, PyObject*)> OnDataChangedEvent;
 
 	static bool isEntityDestroyed(PyObject* pEntity);
-	static bool callSyncMethod(PyObject* target, const char* methodName, PyObject* args = NULL);
+	enum class SyncResult { Ignore, RejectFalse };
+	static bool callSyncMethod(PyObject* target, const char* methodName, PyObject* args = NULL,
+		SyncResult policy = SyncResult::Ignore);
 	static bool callSyncComponents(PyObject* pEntity, ScriptDefModule* pEntityScriptDescrs,
-		const char* methodName, PyObject* args = NULL);
+		const char* methodName, PyObject* args = NULL, SyncResult policy = SyncResult::Ignore);
 
 	static void onEntityDestroy(PyObject* pEntity, ScriptDefModule* pEntityScriptDescrs, bool callScript, bool beforeDestroy);
 	void onOwnerDestroyBegin(PyObject* pEntity, ScriptDefModule* pEntityScriptDescrs, bool callScript);

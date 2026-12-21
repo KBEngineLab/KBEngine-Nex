@@ -138,7 +138,7 @@ bool EntityComponent::isEntityDestroyed(PyObject* pEntity)
 }
 
 //-------------------------------------------------------------------------------------
-bool EntityComponent::callSyncMethod(PyObject* target, const char* methodName, PyObject* args)
+bool EntityComponent::callSyncMethod(PyObject* target, const char* methodName, PyObject* args, SyncResult policy)
 {
 	if (target == NULL || methodName == NULL)
 		return false;
@@ -146,6 +146,11 @@ bool EntityComponent::callSyncMethod(PyObject* target, const char* methodName, P
 	PyObject* callable = PyObject_GetAttrString(target, const_cast<char*>(methodName));
 	if (callable == NULL)
 	{
+		if (!PyErr_ExceptionMatches(PyExc_AttributeError))
+		{
+			PyErr_PrintEx(0);
+			return false;
+		}
 		PyErr_Clear();
 		return true;
 	}
@@ -160,14 +165,16 @@ bool EntityComponent::callSyncMethod(PyObject* target, const char* methodName, P
 
 	const std::string callbackName = fmt::format("{}.{}",
 		target->ob_type->tp_name, methodName);
-	const bool rejected = AsyncioHelper::rejectAwaitable(result, callbackName.c_str());
+	// 只有声明允许否决的回调才检查 False。不能用真值判断，否则没有 return 的旧脚本也会中止归档。
+	const bool rejected = (policy == SyncResult::RejectFalse && result == Py_False) ||
+		AsyncioHelper::rejectAwaitable(result, callbackName.c_str());
 	Py_DECREF(result);
 	return !rejected;
 }
 
 //-------------------------------------------------------------------------------------
 bool EntityComponent::callSyncComponents(PyObject* pEntity, ScriptDefModule* pEntityScriptDescrs,
-	const char* methodName, PyObject* args)
+	const char* methodName, PyObject* args, SyncResult policy)
 {
 	if (pEntity == NULL || pEntityScriptDescrs == NULL || isEntityDestroyed(pEntity))
 		return false;
@@ -196,7 +203,7 @@ bool EntityComponent::callSyncComponents(PyObject* pEntity, ScriptDefModule* pEn
 			continue;
 		}
 
-		if (!callSyncMethod(component, methodName, args))
+		if (!callSyncMethod(component, methodName, args, policy))
 			success = false;
 		Py_DECREF(component);
 
