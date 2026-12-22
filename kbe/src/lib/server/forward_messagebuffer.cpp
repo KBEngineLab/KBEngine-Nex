@@ -159,19 +159,24 @@ ForwardAnywhere_MessageBuffer::ForwardAnywhere_MessageBuffer(Network::NetworkInt
 //-------------------------------------------------------------------------------------
 ForwardAnywhere_MessageBuffer::~ForwardAnywhere_MessageBuffer()
 {
-	//dispatcher().cancelTask(this);
-
 	clear();
 }
 
 //-------------------------------------------------------------------------------------
 void ForwardAnywhere_MessageBuffer::clear()
 {
-	std::vector<ForwardItem*>::iterator iter = pBundles_.begin();
-	for(; iter != pBundles_.end(); )
+	if (start_)
 	{
-		SAFE_RELEASE((*iter)->pBundle);
-		SAFE_RELEASE((*iter)->pHandler);
+		dispatcher().cancelTask(this);
+		start_ = false;
+	}
+
+	for (ForwardItem* item : pBundles_)
+	{
+		if (item->pBundle)
+			Network::Bundle::reclaimPoolObject(item->pBundle);
+		SAFE_RELEASE(item->pHandler);
+		SAFE_RELEASE(item);
 	}
 
 	pBundles_.clear();
