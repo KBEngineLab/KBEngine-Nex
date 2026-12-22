@@ -224,9 +224,8 @@ EventProfileHandler::~EventProfileHandler()
 	KBE_ASSERT(eventProfileHandlers_[removeHandle_] == this);
 	EventProfileHandler* pBack = eventProfileHandlers_.back();
 	eventProfileHandlers_[removeHandle_] = pBack;
-
-	if(eventProfileHandlers_.size() > 0)
-		eventProfileHandlers_.resize(eventProfileHandlers_.size() - 1);
+	pBack->removeHandle_ = removeHandle_;
+	eventProfileHandlers_.pop_back();
 }
 
 //-------------------------------------------------------------------------------------
