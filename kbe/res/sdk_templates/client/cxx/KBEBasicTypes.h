@@ -492,6 +492,7 @@ struct KBVector4f
     void normalize() { float len = length(); if(len>0) { x/=len; y/=len; z/=len; w/=len; } }
     static float dot(const KBVector4f& a, const KBVector4f& b) { return a.x*b.x + a.y*b.y + a.z*b.z + a.w*b.w; }
 
+    bool operator==(const KBVector4f& b) const { return x == b.x && y == b.y && z == b.z && w == b.w; }
     KBVector4f operator+(const KBVector4f& b) const { return KBVector4f(x+b.x, y+b.y, z+b.z, w+b.w); }
     KBVector4f operator-(const KBVector4f& b) const { return KBVector4f(x-b.x, y-b.y, z-b.z, w-b.w); }
     KBVector4f operator*(float s) const { return KBVector4f(x*s, y*s, z*s, w*s); }

@@ -124,7 +124,7 @@ std::string ClientSDKCXX::typeToType(const std::string& type)
 	}
 	else if (type == "VECTOR4")
 	{
-		return "KBVector3f";
+		return "KBVector4f";
 	}
 #else
 	else if (type == "VECTOR2")
@@ -2105,11 +2105,7 @@ bool ClientSDKCXX::writeTypeItemType_VECTOR3(const std::string& itemName, const 
 //-------------------------------------------------------------------------------------
 bool ClientSDKCXX::writeTypeItemType_VECTOR4(const std::string& itemName, const std::string& childItemName)
 {
-#ifdef CLIENT_NO_FLOAT
-	fileBody() += fmt::format("\tKBVector3f {};\n", itemName);
-#else
-	fileBody() += fmt::format("\tKBVector3f {};\n", itemName);
-#endif
+	fileBody() += fmt::format("\t{} {};\n", typeToType("VECTOR4"), itemName);
 
 	initBody_ += fmt::format("\t{}({}),\n", itemName, "");
 	return true;
