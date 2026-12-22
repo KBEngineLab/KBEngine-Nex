@@ -271,6 +271,7 @@ int process_make_client_sdk(int argc, char* argv[], const std::string clientType
 			if (!script::PyCompression::zipCompressDirectory(path, (path + "." + compressionfile)))
 			{
 				ERROR_MSG("app::initialize(): compress zip error!\n");
+				ret = -1;
 			}
 		}
 		else if (compressionType == 2)
@@ -278,6 +279,7 @@ int process_make_client_sdk(int argc, char* argv[], const std::string clientType
 			if (!script::PyCompression::tarCompressDirectory(path, (path + "." + compressionfile)))
 			{
 				ERROR_MSG("app::initialize(): compress tar error!\n");
+				ret = -1;
 			}
 		}
 		else
