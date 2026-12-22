@@ -593,7 +593,7 @@ namespace KBEngine {
 			if (pTableItem == NULL)
 			{
 				ERROR_MSG(fmt::format("EntityTable::writeTable: not found item[{}].\n", child_pid));
-				return dbid;
+				return 0;
 			}
 
 			static_cast<EntityTableItemMongodbBase*>(pTableItem)->getWriteSqlItem(pdbi, s, context, &doc);

@@ -806,7 +806,7 @@ DBID EntityTableMysql::writeTable(DBInterface* pdbi, DBID dbid, int8 shouldAutoL
 		if(pTableItem == NULL)
 		{
 			ERROR_MSG(fmt::format("EntityTable::writeTable: not found item[{}], parent item[{}].\n", child_pid, pid));
-			return dbid;
+			return 0;
 		}
 		
 		static_cast<EntityTableItemMysqlBase*>(pTableItem)->getWriteSqlItem(pdbi, s, context);
