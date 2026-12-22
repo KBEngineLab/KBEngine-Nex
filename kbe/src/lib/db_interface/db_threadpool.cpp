@@ -54,8 +54,8 @@ public:
 		{
 			_pDBInterface->detach();
 			SAFE_RELEASE(_pDBInterface);
-			DBUtil::finiThread(dbinterfaceName_);
 		}
+		DBUtil::finiThread(dbinterfaceName_);
 
 		DEBUG_MSG(fmt::format("DBThread::onEnd(): {0:p}!\n", (void*)this));
 	}
