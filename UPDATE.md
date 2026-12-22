@@ -50,6 +50,8 @@
 - [fix] `FixedArray.remove()` 忽略多余参数并执行删除  #269 (`7ff86d1f8`)
 - [fix] 数据库接口创建失败时，`DBThread::onEnd()` 跳过线程清理  #270 (`db25457b8`)
 - [fix] `teleport` 将两个 ID 的余数传给了错误格式化函数  #271 (`a6b70a5c9`)
+- [fix] TypeScript SDK 将 BLOB 类型的 RPC 参数声明为 `KBETypes.Uint8Array`  #272 (`3290b27ff`)
+- [fix] TypeScript SDK 将不支持的 Python 类型用于客户端 RPC 和类型注册  #273 (`4aef4ff78`)
 
 ### Space 分区与负载
 
