@@ -279,31 +279,26 @@ PyObject* FixedArray::__py_index(PyObject* self, PyObject* args, PyObject* kwarg
 //-------------------------------------------------------------------------------------
 PyObject* FixedArray::__py_insert(PyObject* self, PyObject* args, PyObject* kwargs)
 {
-	const int argsize = (int)PyTuple_Size(args);
-	if (argsize != 2)
-	{
-		PyErr_SetString(PyExc_ValueError, "FixedArray::insert(): takes exactly 2 arguments (array.insert(i, x))");
+	Py_ssize_t before;
+	PyObject* pyobj;
+	if (!PyArg_ParseTuple(args, "nO:insert", &before, &pyobj))
 		return NULL;
-	}
-
-	int before = PyLong_AsLong(PyTuple_GetItem(args, 0));
-	PyObject* pyobj = PyTuple_GetItem(args, 1);
-	
-	//FixedArray* ary = static_cast<FixedArray*>(self);
-	PyObject* pyTuple = PyTuple_New(1);
-
-	Py_INCREF(pyobj);
-	PyTuple_SET_ITEM(&*pyTuple, 0, pyobj);
-	
-	PyObject* ret = PyBool_FromLong(seq_ass_slice(self, before, before, &*pyTuple) == 0);
+	PyObject* pyTuple = PyTuple_Pack(1, pyobj);
+	if (!pyTuple)
+		return NULL;
+	const int result = seq_ass_slice(self, before, before, pyTuple);
 	Py_DECREF(pyTuple);
-
-	return ret;
+	if (result != 0 && PyErr_Occurred())
+		return NULL;
+	return PyBool_FromLong(result == 0);
 }
 
 //-------------------------------------------------------------------------------------
 PyObject* FixedArray::__py_pop(PyObject* self, PyObject* args, PyObject* kwargs)
 {
+	Py_ssize_t index = -1;
+	if (!PyArg_ParseTuple(args, "|n:pop", &index))
+		return NULL;
 	FixedArray* ary = static_cast<FixedArray*>(self);
 	std::vector<PyObject*>& values = ary->getValues();
 	
@@ -313,25 +308,8 @@ PyObject* FixedArray::__py_pop(PyObject* self, PyObject* args, PyObject* kwargs)
 		return NULL;
 	}
 
-	int index = -1;
-
-	if (PyTuple_Size(args) > 0)
-	{
-		PyObject* pyItem = PyTuple_GetItem(args, 0);
-
-		if (pyItem)
-		{
-			index = PyLong_AsLong(pyItem);
-		}
-		else
-		{
-			SCRIPT_ERROR_CHECK();
-			return NULL;
-		}
-	}
-
-	if (index < 0) index += (int)values.size();
-	if (uint32(index) >= values.size())
+	if (index < 0) index += static_cast<Py_ssize_t>(values.size());
+	if (index < 0 || static_cast<size_t>(index) >= values.size())
 	{
 		PyErr_SetString(PyExc_IndexError, "FixedArray.pop: index out of range");
 		return NULL;
@@ -342,9 +320,10 @@ PyObject* FixedArray::__py_pop(PyObject* self, PyObject* args, PyObject* kwargs)
 
 	PyObject* pyTuple = PyTuple_New(0);
 
-	if (seq_ass_slice(self, index, index + 1, &*pyTuple) != 0)
+	if (!pyTuple || seq_ass_slice(self, index, index + 1, pyTuple) != 0)
 	{
-		Py_DECREF(pyTuple);
+		Py_XDECREF(pyTuple);
+		Py_DECREF(pyValue);
 		return NULL;
 	}
 
