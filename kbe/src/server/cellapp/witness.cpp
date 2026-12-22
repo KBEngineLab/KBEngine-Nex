@@ -1888,7 +1888,7 @@ bool Witness::update()
 
 	Py_INCREF(pEntity_);
 
-	static bool notificationScriptBegin = PyObject_HasAttrString(pEntity_, "onUpdateBegin") > 0;
+	const bool notificationScriptBegin = PyObject_HasAttrString(pEntity_, "onUpdateBegin") > 0;
 	if (notificationScriptBegin)
 	{
 		PyObject* pyResult = PyObject_CallMethod(pEntity_,
@@ -1952,7 +1952,7 @@ bool Witness::update()
 		}
 	}
 
-	static bool notificationScriptEnd = PyObject_HasAttrString(pEntity_, "onUpdateEnd") > 0;
+	const bool notificationScriptEnd = PyObject_HasAttrString(pEntity_, "onUpdateEnd") > 0;
 	if (notificationScriptEnd)
 	{
 		PyObject* pyResult = PyObject_CallMethod(pEntity_,
