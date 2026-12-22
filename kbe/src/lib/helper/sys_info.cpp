@@ -32,7 +32,7 @@ extern "C"
 #endif
 
 #if KBE_PLATFORM == PLATFORM_WIN32
-#include <Iphlpapi.h>
+#include "common/windows_adapters.h"
 #pragma comment (lib,"iphlpapi.lib") 
 #else
 #include <net/if.h>
@@ -447,41 +447,19 @@ std::vector< std::string > SystemInfo::getMacAddresses()
 	std::vector< std::string > mac_addresses;
 
 #if KBE_PLATFORM == PLATFORM_WIN32
-	PIP_ADAPTER_INFO pIpAdapterInfo = new IP_ADAPTER_INFO();
-	unsigned long size = sizeof(IP_ADAPTER_INFO);
-
-	int ret_info = ::GetAdaptersInfo(pIpAdapterInfo, &size);
-
-	if (ERROR_BUFFER_OVERFLOW == ret_info)
+	const auto adapters = getWindowsAdapters();
+	for (auto* adapter = adapters.get(); adapter; adapter = adapter->Next)
 	{
-		delete pIpAdapterInfo;
-		pIpAdapterInfo = (PIP_ADAPTER_INFO)new unsigned char[size];
-		ret_info = ::GetAdaptersInfo(pIpAdapterInfo, &size);
-	}
+		char MAC_BUF[256];
+		std::string MAC;
 
-	if (ERROR_SUCCESS == ret_info)
-	{
-		PIP_ADAPTER_INFO _pIpAdapterInfo = pIpAdapterInfo;
-		while (_pIpAdapterInfo)
+		for (UINT i = 0; i < adapter->AddressLength; i++)
 		{
-			char MAC_BUF[256];
-			std::string MAC;
-
-			for (UINT i = 0; i < _pIpAdapterInfo->AddressLength; i++)
-			{
-				std::snprintf(MAC_BUF, sizeof(MAC_BUF), "%02x", _pIpAdapterInfo->Address[i]);
-				MAC += MAC_BUF;
-			}
-
-			std::transform(MAC.begin(), MAC.end(), MAC.begin(), tolower);
-			mac_addresses.push_back(MAC);
-			_pIpAdapterInfo = _pIpAdapterInfo->Next;
+			std::snprintf(MAC_BUF, sizeof(MAC_BUF), "%02x", adapter->Address[i]);
+			MAC += MAC_BUF;
 		}
-	}
 
-	if (pIpAdapterInfo)
-	{
-		delete pIpAdapterInfo;
+		mac_addresses.push_back(MAC);
 	}
 
 #else

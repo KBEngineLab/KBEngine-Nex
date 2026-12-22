@@ -36,7 +36,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "network/udp_packet_receiver.h"
 
 #if KBE_PLATFORM == PLATFORM_WIN32
-#include <Iphlpapi.h>
+#include "common/windows_adapters.h"
 #pragma comment (lib,"iphlpapi.lib") 
 #else
 #include <net/if.h>
@@ -482,38 +482,15 @@ int EndPoint::getInterfaceAddressByName(const char * name, u_int32_t & address)
 
 #if KBE_PLATFORM == PLATFORM_WIN32
 
-    PIP_ADAPTER_INFO pIpAdapterInfo = new IP_ADAPTER_INFO();
-    unsigned long size = sizeof(IP_ADAPTER_INFO);
-
-    int ret_info = ::GetAdaptersInfo(pIpAdapterInfo, &size);
-
-    if (ERROR_BUFFER_OVERFLOW == ret_info)
-    {
-        delete pIpAdapterInfo;
-        pIpAdapterInfo = (PIP_ADAPTER_INFO)new unsigned char[size];
-        ret_info = ::GetAdaptersInfo(pIpAdapterInfo, &size);    
-    }
-
-    if (ERROR_SUCCESS == ret_info)
-    {
-		PIP_ADAPTER_INFO _pIpAdapterInfo = pIpAdapterInfo;
-		while (_pIpAdapterInfo)
+	const auto adapters = getWindowsAdapters();
+	for (auto* adapter = adapters.get(); adapter; adapter = adapter->Next)
+	{
+		if (strcmp(adapter->AdapterName, name) == 0)
 		{
-			if(!strcmp(_pIpAdapterInfo->AdapterName, name))
-			{
-				IP_ADDR_STRING* pIpAddrString = &(_pIpAdapterInfo->IpAddressList);
-				ret = Address::string2ip(pIpAddrString->IpAddress.String, address);
-				break;
-			}
-
-			_pIpAdapterInfo = _pIpAdapterInfo->Next;
+			ret = Address::string2ip(adapter->IpAddressList.IpAddress.String, address);
+			break;
 		}
-    }
-
-    if (pIpAdapterInfo)
-    {
-        delete pIpAdapterInfo;
-    }
+	}
 
 #else
 
@@ -622,38 +599,15 @@ int EndPoint::getInterfaceAddressByMAC(const char * mac, u_int32_t & address)
 
 #if KBE_PLATFORM == PLATFORM_WIN32
 
-	PIP_ADAPTER_INFO pIpAdapterInfo = new IP_ADAPTER_INFO();
-	unsigned long size = sizeof(IP_ADAPTER_INFO);
-
-	int ret_info = ::GetAdaptersInfo(pIpAdapterInfo, &size);
-
-	if (ERROR_BUFFER_OVERFLOW == ret_info)
+	const auto adapters = getWindowsAdapters();
+	for (auto* adapter = adapters.get(); adapter; adapter = adapter->Next)
 	{
-		delete pIpAdapterInfo;
-		pIpAdapterInfo = (PIP_ADAPTER_INFO)new unsigned char[size];
-		ret_info = ::GetAdaptersInfo(pIpAdapterInfo, &size);    
-	}
-
-	if (ERROR_SUCCESS == ret_info)
-	{
-		PIP_ADAPTER_INFO _pIpAdapterInfo = pIpAdapterInfo;
-		while (_pIpAdapterInfo)
+		if (adapter->AddressLength == sizeof(macAddress) &&
+			memcmp(adapter->Address, macAddress, sizeof(macAddress)) == 0)
 		{
-			if (_pIpAdapterInfo->AddressLength == sizeof(macAddress) &&
-				memcmp(_pIpAdapterInfo->Address, macAddress, sizeof(macAddress)) == 0)
-			{
-				IP_ADDR_STRING* pIpAddrString = &(_pIpAdapterInfo->IpAddressList);
-				ret = Address::string2ip(pIpAddrString->IpAddress.String, address);
-				break;
-			}
-
-			_pIpAdapterInfo = _pIpAdapterInfo->Next;
+			ret = Address::string2ip(adapter->IpAddressList.IpAddress.String, address);
+			break;
 		}
-	}
-
-	if (pIpAdapterInfo)
-	{
-		delete pIpAdapterInfo;
 	}
 
 #else
