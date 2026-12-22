@@ -84,6 +84,7 @@ class LoggerWatcher:
 	def close( self ):
 		"""
 		"""
+		self.msgBuffer = b''
 		if self.socket is not None:
 			self.socket.close()
 			self.socket = None
@@ -189,23 +190,20 @@ class LoggerWatcher:
 		pos = 0
 		result = []
 		while buffLen >= pos + 4:
-			cmdID, dataLen = struct.unpack("=HH", self.msgBuffer[pos:pos + 4])
-			pos += 4
-			if buffLen < pos + dataLen:
-				self.msgBuffer = self.msgBuffer[pos - 4:]
-				return result
-
+			cmdID, dataLen = struct.unpack_from("=HH", self.msgBuffer, pos)
+			end = pos + 4 + dataLen
+			if end > buffLen:
+				break
 			if cmdID != CONSOLE_LOG_MSGID:
 				print( "Unknown command.(id = %s)" % cmdID )
-				pos += dataLen
-				continue
+			elif dataLen >= 4:
+				msgLen, = struct.unpack_from("=I", self.msgBuffer, pos + 4)
+				if msgLen <= dataLen - 4:
+					result.append(self.msgBuffer[pos + 8:pos + 8 + msgLen])
+			pos = end
 
-			msgLen, = struct.unpack("=I", self.msgBuffer[pos:pos + 4])
-			pos += 4
-
-			result.append( self.msgBuffer[pos:pos + msgLen] )
-			pos += msgLen
-
+		# 只保留最后一条未收齐的消息，包括不足四字节的消息头。
+		self.msgBuffer = self.msgBuffer[pos:]
 		return result
 
 	def receiveLog( self, callbackFunc, loop = False ):
