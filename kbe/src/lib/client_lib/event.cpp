@@ -37,7 +37,7 @@ EventHandler::~EventHandler()
 //-------------------------------------------------------------------------------------
 bool EventHandler::registerHandle(EventHandle* pHhandle)
 {
-	if(std::binary_search(eventHandles_.begin(), eventHandles_.end(), pHhandle))
+	if (std::find(eventHandles_.begin(), eventHandles_.end(), pHhandle) != eventHandles_.end())
 	{
 		return false;
 	}
