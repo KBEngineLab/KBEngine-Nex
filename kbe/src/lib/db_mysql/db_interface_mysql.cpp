@@ -20,6 +20,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 
 
 #include "db_interface_mysql.h"
+#include "db_interface/db_query_result.h"
 #include "entity_table_mysql.h"
 #include "kbe_table_mysql.h"
 #include "db_exception.h"
@@ -644,7 +645,7 @@ bool DBInterfaceMysql::write_query_result(MemoryStream * result)
 				{
 					if (arow[i] == NULL)
 					{
-						result->appendBlob("KBE_QUERY_DB_NULL", strlen("KBE_QUERY_DB_NULL"));
+						(*result) << DBQueryResult::nullCellLength;
 					}
 					else
 					{

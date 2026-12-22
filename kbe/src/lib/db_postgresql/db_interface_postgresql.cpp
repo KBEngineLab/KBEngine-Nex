@@ -19,6 +19,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 */
 
 #include "db_interface_postgresql.h"
+#include "db_interface/db_query_result.h"
 #include "db_exception_postgresql.h"
 #include "entity_table_postgresql.h"
 #include "kbe_table_postgresql.h"
@@ -471,7 +472,7 @@ bool DBInterfacePostgresql::write_query_result(PGresult* pgResult, MemoryStream*
 				for (uint32 c = 0; c < nfields; ++c)
 				{
 					if (PQgetisnull(pgResult, r, c))
-						result->appendBlob("KBE_QUERY_DB_NULL", static_cast<ArraySize>(strlen("KBE_QUERY_DB_NULL")));
+						(*result) << DBQueryResult::nullCellLength;
 					else
 						result->appendBlob(PQgetvalue(pgResult, r, c), static_cast<ArraySize>(PQgetlength(pgResult, r, c)));
 				}

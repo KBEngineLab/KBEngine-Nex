@@ -20,6 +20,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 
 
 #include "baseapp.h"
+#include "db_interface/db_query_result.h"
 #include "server/bounded_stream_reader.h"
 #include "server/client_request_guard.h"
 #include "server/component_routing_guard.h"
@@ -4165,20 +4166,8 @@ void Baseapp::onExecuteRawDatabaseCommandCB(Network::Channel* pChannel, KBEngine
 				PyObject* pRow = PyList_New(nfields);
 				for(uint32 j = 0; j < nfields; ++j)
 				{
-					std::string cell;
-					s.readBlob(cell);
-
-					PyObject* pCell = NULL;
-						
-					if(cell == "KBE_QUERY_DB_NULL")
-					{
-						Py_INCREF(Py_None);
-						pCell = Py_None;
-					}
-					else
-					{
-						pCell = PyBytes_FromStringAndSize(cell.data(), cell.length());
-					}
+					const auto cell = DBQueryResult::readCell(s);
+					PyObject* pCell = cell ? PyBytes_FromStringAndSize(cell->data(), cell->size()) : Py_NewRef(Py_None);
 
 					PyList_SET_ITEM(pRow, j, pCell);
 				}

@@ -21,6 +21,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "orders.h"
 #include "profile.h"
 #include "interfaces.h"
+#include "db_interface/db_query_result.h"
 #include "interfaces_tasks.h"
 #include "interfaces_interface.h"
 #include "network/common.h"
@@ -448,20 +449,8 @@ void Interfaces::onExecuteRawDatabaseCommandCB(Network::Channel* pChannel, KBEng
 				PyObject* pRow = PyList_New(nfields);
 				for (uint32 j = 0; j < nfields; ++j)
 				{
-					std::string cell;
-					s.readBlob(cell);
-
-					PyObject* pCell = NULL;
-
-					if (cell == "KBE_QUERY_DB_NULL")
-					{
-						Py_INCREF(Py_None);
-						pCell = Py_None;
-					}
-					else
-					{
-						pCell = PyBytes_FromStringAndSize(cell.data(), cell.length());
-					}
+					const auto cell = DBQueryResult::readCell(s);
+					PyObject* pCell = cell ? PyBytes_FromStringAndSize(cell->data(), cell->size()) : Py_NewRef(Py_None);
 
 					PyList_SET_ITEM(pRow, j, pCell);
 				}
