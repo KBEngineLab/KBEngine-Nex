@@ -26,6 +26,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "common/tasks.h"
 #include "helper/debug_helper.h"
 #include "thread/threadtask.h"
+#include <atomic>
 #include <cstdio>
 // windows include	
 #if KBE_PLATFORM == PLATFORM_WIN32
@@ -148,7 +149,7 @@ public:
 	/**
 		发送条件信号
 	*/
-	int sendCondSignal(void)
+	int sendCondSignal(bool waitForPending = true)
 	{
 #if KBE_PLATFORM == PLATFORM_WIN32
 		return THREAD_SINGNAL_SET(cond_);
@@ -157,7 +158,7 @@ REATTEMPT:
 
 		lock();
 
-		if (state_ == THREAD_STATE_PENDING)
+		if (waitForPending && state_ == THREAD_STATE_PENDING)
 		{       
 			unlock();
 			goto REATTEMPT;
@@ -230,7 +231,7 @@ protected:
 	TPTask * currTask_;				// 该线程的当前执行的任务
 	THREAD_ID tidp_;				// 本线程的ID
 	ThreadPool* threadPool_;		// 线程池指针
-	THREAD_STATE state_;			// 线程状态: -1还未启动, 0睡眠, 1繁忙中
+	std::atomic<THREAD_STATE> state_;
 	uint32 done_tasks_;				// 线程启动一次在未改变到闲置状态下连续执行的任务计数
 };
 
@@ -397,7 +398,7 @@ protected:
 	uint64 suppressedBacklogWarnings_;
 	size_t peakBufferedTaskCount_;
 
-	bool isDestroyed_;
+	std::atomic<bool> isDestroyed_;
 };
 
 }

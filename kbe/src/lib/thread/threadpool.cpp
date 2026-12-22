@@ -223,7 +223,8 @@ void ThreadPool::destroy()
 			{
 				if((*itr)->state() != TPThread::THREAD_STATE_END)
 				{
-					(*itr)->sendCondSignal();
+					// PENDING 线程归还任务时也需要列表锁，关停通知不能等它进入睡眠。
+					(*itr)->sendCondSignal(false);
 					taskaddrs += (fmt::format("{0:p},", (void*)(*itr)));
 				}
 				else
@@ -728,7 +729,7 @@ void* TPThread::threadFunc(void* arg)
 
 	tptd->onStart();
 
-	while(isRun)
+	while(isRun && !pThreadPool->isDestroyed())
 	{
 		if(tptd->task() != NULL)
 		{
@@ -792,8 +793,8 @@ __THREAD_END__:
 		}
 
 		tptd->onEnd();
-		tptd->state_ = THREAD_STATE_END;
 		tptd->reset_done_tasks();
+		tptd->state_ = THREAD_STATE_END;
 	}
 
 #if KBE_PLATFORM == PLATFORM_WIN32
