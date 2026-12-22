@@ -3590,7 +3590,10 @@ void Baseapp::_onCreateEntityRemotelyCallback(Network::Channel* pChannel, CALLBA
 
 	// Validate the callback source before take(); an invalid packet must not consume
 	// the legitimate pending callback. 在 take() 前校验来源，非法封包不得消费合法回调。
-	PyObjectPtr pyCallback = callbackMgr().take(callbackID);
+	const CallbackSourceContext callbackSource = CallbackSourceContext::component(
+		BASEAPP_TYPE, pChannel != NULL ? componentID : g_componentID,
+		pChannel != NULL ? pChannel->sessionEpoch() : 0);
+	PyObjectPtr pyCallback = callbackMgr().take(callbackID, callbackSource);
 	PyObject* pyargs = PyTuple_New(1);
 
 	if (pChannel != NULL)
