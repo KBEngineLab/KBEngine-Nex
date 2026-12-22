@@ -2578,6 +2578,7 @@ void ServerConfig::updateInfos(bool isPrint, COMPONENT_TYPE componentType, COMPO
 		if (info.ids_criticallyLowSize > getDBMgr().ids_increasing_range / 2)
 		{
 			info.ids_criticallyLowSize = getDBMgr().ids_increasing_range / 2;
+			getCellApp().ids_criticallyLowSize = info.ids_criticallyLowSize;
 			ERROR_MSG(fmt::format("kbengine[_defs].xml->cellapp->ids->criticallyLowSize > dbmgr->ids->increasing_range / 2, Force adjustment to criticallyLowSize({})\n", 
 				info.ids_criticallyLowSize));
 		}
@@ -2613,6 +2614,7 @@ void ServerConfig::updateInfos(bool isPrint, COMPONENT_TYPE componentType, COMPO
 		if (info.ids_criticallyLowSize > getDBMgr().ids_increasing_range / 2)
 		{
 			info.ids_criticallyLowSize = getDBMgr().ids_increasing_range / 2;
+			getBaseApp().ids_criticallyLowSize = info.ids_criticallyLowSize;
 			ERROR_MSG(fmt::format("kbengine[_defs].xml->baseapp->ids->criticallyLowSize > dbmgr->ids->increasing_range / 2, Force adjustment to criticallyLowSize({})\n",
 				info.ids_criticallyLowSize));
 		}
