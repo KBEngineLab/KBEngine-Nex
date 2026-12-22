@@ -4616,7 +4616,7 @@ void Entity::teleportRefEntity(Entity* entity, Position3D& pos, Direction3D& dir
 			}
 			else
 			{
-				PyErr_Format(PyExc_Exception, "%s::teleport: %d, not found space(%d)!\n", scriptName(), id() % spaceID);
+				PyErr_Format(PyExc_Exception, "%s::teleport: %d, not found space(%u)!\n", scriptName(), id(), spaceID);
 				PyErr_PrintEx(0);
 			}
 
