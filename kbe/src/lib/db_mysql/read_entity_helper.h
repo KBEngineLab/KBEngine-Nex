@@ -23,6 +23,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 
 // common include	
 // #define NDEBUG
+#include <algorithm>
 #include <sstream>
 #include "common.h"
 #include "sqlstatement.h"
@@ -87,25 +88,7 @@ public:
 				sval >> item_dbid;
 
 				// 将dbid记录到列表中，如果当前表还存在子表引用则会去子表查每一条与此dbid相关的记录
-				std::vector<DBID>& itemDBIDs = context.dbids[context.dbid];
-				int fidx = -100;
-
-				// 如果当前这个item的dbid小于该表下最后一个记录的dbid大小，那么需要在itemDBIDs中指定的位置插入这个dbid，以保证从小到大的顺序
-				if (itemDBIDs.size() > 0 && itemDBIDs[itemDBIDs.size() - 1] > item_dbid)
-				{
-					KBE_ASSERT(itemDBIDs.size() <= static_cast<size_t>(std::numeric_limits<int>::max()));
-					for (fidx = static_cast<int>(itemDBIDs.size()) - 1; fidx > 0; --fidx)
-					{
-						if (itemDBIDs[fidx] < item_dbid)
-							break;
-					}
-
-					itemDBIDs.insert(itemDBIDs.begin() + fidx, item_dbid);
-				}
-				else
-				{
-					itemDBIDs.push_back(item_dbid);
-				}
+				context.dbids[context.dbid].push_back(item_dbid);
 
 				// 如果这条记录除了dbid以外还存在其他数据，则将数据填充到结果集中
 				if(nfields > 1)
@@ -117,15 +100,7 @@ public:
 
 					for (uint32 i = 1; i < nfields; ++i)
 					{
-						KBEShared_ptr<mysql::DBContext::DB_ITEM_DATA> pSotvs = context.items[i - 1];
-						std::string data;
-						data.assign(arow[i], lengths[i]);
-
-						// 如果上面计算加入dbid时是插入方式，那么结果集中也需要插入到对应的位置
-						if (fidx != -100)
-							itemResults.insert(itemResults.begin() + fidx++, data);
-						else
-							itemResults.push_back(data);
+						itemResults.emplace_back(arow[i] ? arow[i] : "", lengths[i]);
 					}
 				}
 			}
@@ -138,6 +113,8 @@ public:
 		// 如果没有数据则查询完毕了
 		if(dbids.size() == 0)
 			return true;
+
+		std::sort(dbids.begin(), dbids.end());
 
 		// 如果当前表存在子表引用则需要继续查询子表
 		// 每一个dbid都需要获得子表上的数据
@@ -203,27 +180,8 @@ public:
 				sval >> parentID;
 
 				// 将dbid记录到列表中，如果当前表还存在子表引用则会去子表查每一条与此dbid相关的记录
-				std::vector<DBID>& itemDBIDs = context.dbids[parentID];
-				int fidx = -100;
-
-				// 如果当前这个item的dbid小于该表下最后一个记录的dbid大小，那么需要在itemDBIDs中指定的位置插入这个dbid，以保证从小到大的顺序
-				if (itemDBIDs.size() > 0 && itemDBIDs[itemDBIDs.size() - 1] > item_dbid)
-				{
-					KBE_ASSERT(itemDBIDs.size() <= static_cast<size_t>(std::numeric_limits<int>::max()));
-					for (fidx = static_cast<int>(itemDBIDs.size()) - 1; fidx > 0; --fidx)
-					{
-						if (itemDBIDs[fidx] < item_dbid)
-							break;
-					}
-
-					itemDBIDs.insert(itemDBIDs.begin() + fidx, item_dbid);
-					t_parentTableDBIDs.insert(t_parentTableDBIDs.begin() + t_parentTableDBIDs.size() - (itemDBIDs.size() - fidx - 1), item_dbid);
-				}
-				else
-				{
-					itemDBIDs.push_back(item_dbid);
-					t_parentTableDBIDs.push_back(item_dbid);
-				}
+				context.dbids[parentID].push_back(item_dbid);
+				t_parentTableDBIDs.push_back(item_dbid);
 
 				// 如果这条记录除了dbid以外还存在其他数据，则将数据填充到结果集中
 				const uint32 const_fields = 2; // id, parentID
@@ -236,15 +194,7 @@ public:
 
 					for (uint32 i = const_fields; i < nfields; ++i)
 					{
-						KBEShared_ptr<mysql::DBContext::DB_ITEM_DATA> pSotvs = context.items[i - const_fields];
-						std::string data;
-						data.assign(arow[i], lengths[i]);
-
-						// 如果当前这个item的dbid大于该表下所有记录集的dbid大小，那么需要在itemDBIDs中指定的位置插入这个dbid，以保证从小到大的顺序
-						if (fidx != -100)
-							itemResults.insert(itemResults.begin() + fidx++, data);
-						else
-							itemResults.push_back(data);
+						itemResults.emplace_back(arow[i] ? arow[i] : "", lengths[i]);
 					}
 				}
 			}
@@ -255,6 +205,14 @@ public:
 		// 如果没有数据则查询完毕了
 		if(t_parentTableDBIDs.size() == 0)
 			return true;
+
+		// 数组顺序由同一父记录下的子 ID 决定，单行内的字段仍按查询列顺序读取。
+		for (auto& group : context.dbids)
+		{
+			auto& ids = group.second;
+			if (!std::is_sorted(ids.begin(), ids.end()))
+				std::sort(ids.begin(), ids.end());
+		}
 
 		// 如果当前表存在子表引用则需要继续查询子表
 		// 每一个dbid都需要获得子表上的数据
