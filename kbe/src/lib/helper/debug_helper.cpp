@@ -687,11 +687,10 @@ void DebugHelper::clearBufferedLog(bool destroy)
 	Network::g_trace_packet = v;
 
 	hasBufferedLogPackets_ = 0;
-	noSyncLog_ = true;
+	// 运行时丢弃积压后仍需接收新日志，只有退出时才永久停止同步。
+	if (destroy)
+		noSyncLog_ = true;
 	canLogFile_ = true;
-
-	if(!destroy)
-		g_pDebugHelperSyncHandler->cancel();
 }
 
 //-------------------------------------------------------------------------------------
