@@ -21,6 +21,8 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "pickler.h"
 #include "py_memorystream.h"
 #include "py_gc.h"
+#include <cmath>
+#include <limits>
 
 #ifndef CODE_INLINE
 #include "py_memorystream.inl"
@@ -276,86 +278,82 @@ PyObject* PyMemoryStream::__py_bytes(PyObject* self, PyObject* args, PyObject* k
 }
 
 //-------------------------------------------------------------------------------------
+// Python 转换失败时返回的数值也可能是合法数据，必须在缩窄和写入之前检查异常。
+template<typename T, typename Value>
+static PyObject* appendNumber(MemoryStream& stream, Value value, const char* type)
+{
+	if (PyErr_Occurred())
+		return nullptr;
+	if ((value < (std::numeric_limits<T>::lowest)() || value > (std::numeric_limits<T>::max)()) &&
+		(std::numeric_limits<T>::is_integer || std::isfinite(value)))
+	{
+		PyErr_Format(PyExc_OverflowError, "MemoryStream.append: value out of range for %s", type);
+		return nullptr;
+	}
+	stream << static_cast<T>(value);
+	Py_RETURN_NONE;
+}
+
 PyObject* PyMemoryStream::__py_append(PyObject* self, PyObject* args, PyObject* kwargs)
 {
 	PyMemoryStream* pyobj = static_cast<PyMemoryStream*>(self);
 	if(pyobj->readonly())
 	{
 		PyErr_Format(PyExc_AssertionError, "PyMemoryStream::append: read only!");
-		PyErr_PrintEx(0);
-		S_Return;
-	}
-
-	Py_ssize_t argCount = PyTuple_Size(args);
-	if(argCount != 2)
-	{
-		PyErr_Format(PyExc_AssertionError, "PyMemoryStream::append: args error! arg1 is type[UINT8|STRING|...], arg2 is val.");
-		PyErr_PrintEx(0);
+		return nullptr;
 	}
 	
 	char* type;
 	PyObject* pyVal = NULL;
 
-	if(!PyArg_ParseTuple(args, "s|O", &type, &pyVal))
-	{
-		PyErr_Format(PyExc_TypeError, "PyMemoryStream::append: args error!");
-		PyErr_PrintEx(0);
-		S_Return;
-	}
+	if (!PyArg_ParseTuple(args, "sO:append", &type, &pyVal))
+		return nullptr;
 
 	if(strcmp(type, "UINT8") == 0)
 	{
-		uint8 v = (uint8)PyLong_AsUnsignedLong(pyVal);
-		pyobj->stream() << v;
+		return appendNumber<uint8>(pyobj->stream(), PyLong_AsUnsignedLongLong(pyVal), type);
 	}
 	else if(strcmp(type, "UINT16") == 0)
 	{
-		uint16 v = (uint16)PyLong_AsUnsignedLong(pyVal);
-		pyobj->stream() << v;
+		return appendNumber<uint16>(pyobj->stream(), PyLong_AsUnsignedLongLong(pyVal), type);
 	}
 	else if(strcmp(type, "UINT32") == 0)
 	{
-		uint32 v = PyLong_AsUnsignedLong(pyVal);
-		pyobj->stream() << v;
+		return appendNumber<uint32>(pyobj->stream(), PyLong_AsUnsignedLongLong(pyVal), type);
 	}
 	else if(strcmp(type, "UINT64") == 0)
 	{
-		uint64 v = PyLong_AsUnsignedLongLong(pyVal);
-		pyobj->stream() << v;
+		return appendNumber<uint64>(pyobj->stream(), PyLong_AsUnsignedLongLong(pyVal), type);
 	}
 	else if(strcmp(type, "INT8") == 0)
 	{
-		int8 v = (int8)PyLong_AsLong(pyVal);
-		pyobj->stream() << v;
+		return appendNumber<int8>(pyobj->stream(), PyLong_AsLongLong(pyVal), type);
 	}
 	else if(strcmp(type, "INT16") == 0)
 	{
-		int16 v = (int16)PyLong_AsLong(pyVal);
-		pyobj->stream() << v;
+		return appendNumber<int16>(pyobj->stream(), PyLong_AsLongLong(pyVal), type);
 	}
 	else if(strcmp(type, "INT32") == 0)
 	{
-		int32 v = PyLong_AsLong(pyVal);
-		pyobj->stream() << v;
+		return appendNumber<int32>(pyobj->stream(), PyLong_AsLongLong(pyVal), type);
 	}
 	else if(strcmp(type, "INT64") == 0)
 	{
-		int64 v = PyLong_AsLongLong(pyVal);
-		pyobj->stream() << v;
+		return appendNumber<int64>(pyobj->stream(), PyLong_AsLongLong(pyVal), type);
 	}
 	else if(strcmp(type, "FLOAT") == 0)
 	{
-		float v = (float)PyFloat_AsDouble(pyVal);
-		pyobj->stream() << v;
+		return appendNumber<float>(pyobj->stream(), PyFloat_AsDouble(pyVal), type);
 	}
 	else if(strcmp(type, "DOUBLE") == 0)
 	{
-		double v = (double)PyFloat_AsDouble(pyVal);
-		pyobj->stream() << v;
+		return appendNumber<double>(pyobj->stream(), PyFloat_AsDouble(pyVal), type);
 	}
 	else if(strcmp(type, "STRING") == 0)
 	{
 		const char* s = PyUnicode_AsUTF8AndSize(pyVal, NULL);
+		if (!s)
+			return nullptr;
 		pyobj->stream() << s;
 	}
 	else if(strcmp(type, "UNICODE") == 0)
@@ -363,11 +361,7 @@ PyObject* PyMemoryStream::__py_append(PyObject* self, PyObject* args, PyObject* 
 		Py_ssize_t size;
 		const char* s = PyUnicode_AsUTF8AndSize(pyVal, &size);
 		if(s == NULL)
-		{
-			PyErr_Format(PyExc_TypeError, "PyMemoryStream::append: val is not UNICODE!");
-			PyErr_PrintEx(0);
-			S_Return;
-		}	
+			return nullptr;
 
 		pyobj->stream().appendBlob(s, size);
 	}
@@ -375,6 +369,11 @@ PyObject* PyMemoryStream::__py_append(PyObject* self, PyObject* args, PyObject* 
 		 || strcmp(type, "PY_TUPLE") == 0  || strcmp(type, "PY_LIST") == 0)
 	{
 		std::string datas = Pickler::pickle(pyVal);
+		if (datas.empty())
+		{
+			PyErr_SetString(PyExc_ValueError, "MemoryStream.append: pickle failed");
+			return nullptr;
+		}
 		pyobj->stream().appendBlob(datas);
 	}
 	else if(strcmp(type, "BLOB") == 0)
@@ -382,8 +381,7 @@ PyObject* PyMemoryStream::__py_append(PyObject* self, PyObject* args, PyObject* 
 		if(!PyObject_TypeCheck(pyVal, PyMemoryStream::getScriptType()) && !PyBytes_Check(pyVal))
 		{
 			PyErr_Format(PyExc_TypeError, "PyMemoryStream::append: val is not BLOB!");
-			PyErr_PrintEx(0);
-			S_Return;
+			return nullptr;
 		}
 
 		if(PyBytes_Check(pyVal))
@@ -392,10 +390,7 @@ PyObject* PyMemoryStream::__py_append(PyObject* self, PyObject* args, PyObject* 
 			Py_ssize_t length;
 			
 			if(PyBytes_AsStringAndSize(pyVal, &buffer, &length) < 0)
-			{
-				SCRIPT_ERROR_CHECK();
-				S_Return;
-			}
+				return nullptr;
 
 			pyobj->stream().appendBlob(buffer, length);
 		}
@@ -408,8 +403,7 @@ PyObject* PyMemoryStream::__py_append(PyObject* self, PyObject* args, PyObject* 
 	else
 	{
 		PyErr_Format(PyExc_TypeError, "PyMemoryStream::append: type %s no support!", type);
-		PyErr_PrintEx(0);
-		S_Return;
+		return nullptr;
 	}
 
 	S_Return;	
