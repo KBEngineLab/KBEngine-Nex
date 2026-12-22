@@ -1788,7 +1788,7 @@ DWORD Machine::startWindowsProcess(int32 uid, COMPONENT_TYPE componentType, uint
 	// 使用machine当前的工作目录作为新进程的工作目录，
 	// 为一些与相对目录的文件操作操作一致的工作目录（如日志）
 	wchar_t currdir[1024];
-	GetCurrentDirectory(sizeof(currdir), currdir);
+	GetCurrentDirectory(_countof(currdir), currdir);
 
 	ZeroMemory( &si, sizeof(si));
 	si.cb = sizeof(si);
@@ -1806,8 +1806,9 @@ DWORD Machine::startWindowsProcess(int32 uid, COMPONENT_TYPE componentType, uint
 		&pi )           // Pointer to PROCESS_INFORMATION structure
 		)
 	{
-		ERROR_MSG(fmt::format("Machine::startWindowsProcess: CreateProcess failed ({}).\n",
-			GetLastError()));
+		const DWORD error = GetLastError();
+		free(szCmdline);
+		ERROR_MSG(fmt::format("Machine::startWindowsProcess: CreateProcess failed ({}).\n", error));
 
 		return 0;
 	}
