@@ -678,7 +678,7 @@ int16 Proxy::streamFileToClient(PyObjectPtr objptr,
 	DataDownload* pDataDownload = DataDownloadFactory::create(
 		DataDownloadFactory::DATA_DOWNLOAD_STREAM_FILE, objptr, descr, id);
 
-	pDataDownload->entityID(this->id());
+	pDataDownload->bindProxy(*this);
 	return dataDownloads_.pushDownload(pDataDownload);
 }
 
@@ -757,9 +757,9 @@ PyObject* Proxy::__py_pyStreamStringToClient(PyObject* self, PyObject* args)
 						(pDescr == NULL ? "" : pDescr),  
 						id);
 
-	if (rid != id)
+	if (id != -1 && rid != -1 && rid != id)
 	{
-		WARNING_MSG(fmt::format("Proxy::streamFileToClient: the id({}) has been used, a new id({}) is assigned!\n", id, rid));
+		WARNING_MSG(fmt::format("Proxy::streamStringToClient: the id({}) has been used, a new id({}) is assigned!\n", id, rid));
 	}
 
 	return PyLong_FromLong(rid);
@@ -772,7 +772,7 @@ int16 Proxy::streamStringToClient(PyObjectPtr objptr,
 	DataDownload* pDataDownload = DataDownloadFactory::create(
 		DataDownloadFactory::DATA_DOWNLOAD_STREAM_STRING, objptr, descr, id);
 
-	pDataDownload->entityID(this->id());
+	pDataDownload->bindProxy(*this);
 	return dataDownloads_.pushDownload(pDataDownload);
 }
 
@@ -867,6 +867,8 @@ void Proxy::onStreamComplete(int16 id, bool success)
 {
 	SCOPED_PROFILE(SCRIPTCALL_PROFILE);
 
+	// 脚本可能在回调里用原编号立即重试，成功和失败都要先解除登记。
+	dataDownloads_.remove(id);
 	CALL_ENTITY_AND_COMPONENTS_METHOD(this,
 		SCRIPT_OBJECT_CALL_ARGS2(pyTempObj, const_cast<char*>("onStreamComplete"),
 			const_cast<char*>("hO"), id, success ? Py_True : Py_False, false));

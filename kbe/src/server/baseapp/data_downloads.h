@@ -32,18 +32,14 @@ class DataDownload;
 class DataDownloads
 {
 public:
-	DataDownloads();
-	~DataDownloads();
-	
 	int16 pushDownload(DataDownload* pdl);
-
-	void onDownloadCompleted(DataDownload* pdl);
-
-	int16 freeID(int16 id);
+	bool contains(const DataDownload& task) const;
+	void remove(int16 id) { downloads_.erase(id); }
 private:
-	std::map<int16, DataDownload*> downloads_;
+	int16 freeID(int16 id) const;
 
-	std::set< uint16 > usedIDs_;
+	// 线程池持有任务，主线程仅用任务地址核对编号归属。
+	std::map<int16, const DataDownload*> downloads_;
 };
 
 class DataDownloadFactory

@@ -42,53 +42,51 @@ DataDownload * DataDownloadFactory::create(DataDownloadType dltype, PyObjectPtr 
 }
 	
 //-------------------------------------------------------------------------------------
-DataDownloads::DataDownloads():
-downloads_(),
-usedIDs_()
+bool DataDownloads::contains(const DataDownload& task) const
 {
+	const auto it = downloads_.find(task.id());
+	return it != downloads_.end() && it->second == &task;
 }
 
 //-------------------------------------------------------------------------------------
-DataDownloads::~DataDownloads()
+int16 DataDownloads::freeID(int16 id) const
 {
-}
-
-//-------------------------------------------------------------------------------------
-int16 DataDownloads::freeID(int16 id)
-{
-	if(id > 0 && usedIDs_.find(id) == usedIDs_.end())
+	if (id != -1 && downloads_.count(id) == 0)
 		return id;
 
-	for(int16 i=2; i< 32767; ++i)
+	// 按序寻找第一个空位，避免编号回绕后覆盖仍在传输的任务。
+	int32 next = 1;
+	for (const auto& entry : downloads_)
 	{
-		if(usedIDs_.find(id + i) == usedIDs_.end())
-			return id + i;
+		if (entry.first > next)
+			break;
+		if (entry.first == next)
+			++next;
 	}
 
-	return id;
+	return next <= INT16_MAX ? static_cast<int16>(next) : -1;
 }
 
 //-------------------------------------------------------------------------------------
 int16 DataDownloads::pushDownload(DataDownload* pdl)
 {
-	pdl->id(freeID(pdl->id()));
-	usedIDs_.insert(pdl->id());
-	downloads_[pdl->id()] = pdl;
+	const int16 id = freeID(pdl->id());
+	if (id == -1)
+	{
+		ERROR_MSG(fmt::format("DataDownloads::pushDownload: no free ID for proxy({}).\n", pdl->entityID()));
+		delete pdl;
+		return -1;
+	}
 
-	pdl->pDataDownloads(this);
-
-	Baseapp::getSingleton().threadPool().addTask(pdl);
-	return pdl->id();
-}
-
-//-------------------------------------------------------------------------------------
-void DataDownloads::onDownloadCompleted(DataDownload* pdl)
-{
-	INFO_MSG(fmt::format("DataDownloads::onDownloadCompleted: proxy({0}), downloadID({1}), type({3}), sentTotalBytes={2}.\n", 
-		pdl->entityID(), pdl->id(), pdl->totalBytes(), (int)pdl->type()));
-
-	downloads_.erase(pdl->id());
-	usedIDs_.erase(pdl->id());
+	pdl->id(id);
+	downloads_.emplace(id, pdl);
+	auto& pool = Baseapp::getSingleton().threadPool();
+	// 字符串在脚本线程已经转成 UTF-8，无需再占用工作线程执行空任务。
+	if (pdl->type() == DataDownloadFactory::DATA_DOWNLOAD_STREAM_STRING)
+		pool.addFiniTask(pdl);
+	else
+		pool.addTask(pdl);
+	return id;
 }
 
 //-------------------------------------------------------------------------------------

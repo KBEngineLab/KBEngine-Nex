@@ -99,9 +99,7 @@ public:
 	*/
 	void onClientEnabled(void);
 	
-	/**
-		一个数据下载任务完成
-	*/
+	bool ownsDownload(const DataDownload& task) const { return dataDownloads_.contains(task); }
 	void onStreamComplete(int16 id, bool success);
 
 	/**

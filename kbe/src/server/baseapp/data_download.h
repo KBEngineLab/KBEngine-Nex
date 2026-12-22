@@ -21,65 +21,45 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #ifndef KBE_DATA_DOWNLOAD_H
 #define KBE_DATA_DOWNLOAD_H
 
-#include "helper/debug_helper.h"
-#include "common/common.h"
-#include "common/memorystream.h"
-#include "thread/threadtask.h"
-#include "network/message_handler.h"
 #include <fstream>
+#include <vector>
+
+#include "common/common.h"
+#include "pyscript/pyobject_pointer.h"
+#include "thread/threadtask.h"
 
 namespace KBEngine{
 
-class DataDownloads;
+class Proxy;
 
 class DataDownload : public thread::TPTask
 {
 public:
-	DataDownload(PyObjectPtr objptr, 
-		const std::string & descr, int16 id);
+	DataDownload(const std::string& descr, int16 id);
 
-	virtual ~DataDownload();
-	
-	virtual bool checkDescr(){ return true; }
+	thread::TPTask::TPTaskState presentMainThread() override;
 
-	void pDataDownloads(DataDownloads* pDataDownloads){ pDataDownloads_ = pDataDownloads; }
-	DataDownloads* pDataDownloads(){ return pDataDownloads_; }
-
-	virtual thread::TPTask::TPTaskState presentMainThread();
-
-	void entityID(ENTITY_ID entityID){ entityID_ = entityID; }
-	ENTITY_ID entityID(){ return entityID_; }
-
-	bool send(const Network::MessageHandler& msgHandler, Network::Bundle* pBundle);
+	void bindProxy(Proxy& proxy);
+	ENTITY_ID entityID() const{ return entityID_; }
 
 	void id(int16 i){ id_ = i; }
 	int16 id() const{ return id_; }
 
-	uint32 totalBytes() const{ return totalBytes_; }
-
-	virtual char* getOutStream(){ return stream_; }
-
 	virtual int8 type() = 0;
+
 protected:
-	PyObjectPtr objptr_;
+	std::vector<char> chunk_;
+	uint32 totalBytes_ = 0;
+	uint32 totalSentBytes_ = 0;
+	uint32 chunkOffset_ = 0;
+	bool error_ = false;
+
+private:
 	std::string descr_;
 	int16 id_;
-	DataDownloads* pDataDownloads_;
-
-	bool sentStart_;
-
-	uint32 totalBytes_;
-
-	// 总共发送的字节数
-	uint32 totalSentBytes_;
-	uint32 remainSent_;
-	uint32 currSent_;
-
-	char* stream_;
-
-	ENTITY_ID entityID_;
-
-	bool error_;
+	ENTITY_ID entityID_ = 0;
+	uint64 sessionEpoch_ = 0;
+	bool sentStart_ = false;
 };
 
 class StringDataDownload : public DataDownload
@@ -88,13 +68,8 @@ public:
 	StringDataDownload(PyObjectPtr objptr, 
 		const std::string & descr, int16 id);
 
-	virtual ~StringDataDownload();
-
-	virtual bool process();
-
-	virtual char* getOutStream();
-
-	virtual int8 type();
+	bool process() override;
+	int8 type() override;
 };
 
 class FileDataDownload : public DataDownload
@@ -103,15 +78,12 @@ public:
 	FileDataDownload(PyObjectPtr objptr, 
 		const std::string & descr, int16 id);
 
-	virtual ~FileDataDownload();
+	bool process() override;
+	int8 type() override;
 
-	virtual bool process();
-
-	virtual int8 type();
-protected:
+private:
 	std::string path_;
 	std::ifstream file_;
-	
 };
 
 }

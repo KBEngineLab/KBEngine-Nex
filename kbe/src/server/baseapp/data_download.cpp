@@ -28,203 +28,106 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 namespace KBEngine{	
 
 //-------------------------------------------------------------------------------------
-DataDownload::DataDownload(PyObjectPtr objptr, 
-						   const std::string & descr, int16 id):
-objptr_(objptr),
+DataDownload::DataDownload(const std::string& descr, int16 id):
 descr_(descr),
-id_(id),
-pDataDownloads_(NULL),
-sentStart_(false),
-totalBytes_(0),
-totalSentBytes_(0),
-remainSent_(0),
-currSent_(0),
-stream_(NULL),
-entityID_(0),
-error_(false)
+id_(id)
 {
 }
 
 //-------------------------------------------------------------------------------------
-DataDownload::~DataDownload()
+void DataDownload::bindProxy(Proxy& proxy)
 {
-	SAFE_RELEASE_ARRAY(stream_);
-
-	Proxy* proxy = static_cast<Proxy*>(Baseapp::getSingleton().findEntity(entityID_));
-
-	if(proxy)
-	{
-		proxy->onStreamComplete(id_, totalBytes_ > 0 ? totalSentBytes_ == totalBytes_ : false);
-	}
-}
-
-//-------------------------------------------------------------------------------------
-bool DataDownload::send(const Network::MessageHandler& msgHandler, Network::Bundle* pBundle)
-{
-	Proxy* proxy = static_cast<Proxy*>(Baseapp::getSingleton().findEntity(entityID_));
-	
-	if(proxy && proxy->clientEntityCall())
-	{
-		proxy->sendToClient(msgHandler, pBundle);
-	}
+	entityID_ = proxy.id();
+	// 重连时 Proxy 可能不变，旧任务的剩余分片不能发给新连接。
+	auto* channel = proxy.pChannel();
+	if (channel)
+		sessionEpoch_ = channel->sessionEpoch();
 	else
-	{
-		Network::Bundle::reclaimPoolObject(pBundle);
-		return false;
-	}
-
-	return true;
+		error_ = true;
 }
 
 //-------------------------------------------------------------------------------------
 thread::TPTask::TPTaskState DataDownload::presentMainThread()
 {
-	if(error_)
-	{
-		ERROR_MSG(fmt::format("DataDownload::presentMainThread: proxy({}), downloadID({}), type({}), thread error.\n", 
-			entityID(), id(), (int)type()));
+	// 读文件期间原 Proxy 可能已销毁，即使实体编号被复用也不能向新实体发送数据。
+	SmartPointer<Entity> entity(Baseapp::getSingleton().findEntity(entityID_));
+	if (!entity || entity->isDestroyed() || !PyObject_TypeCheck(entity.get(), Proxy::getScriptType()))
+		return TPTASK_STATE_COMPLETED;
 
-		return thread::TPTask::TPTASK_STATE_COMPLETED; 
+	auto* proxy = static_cast<Proxy*>(entity.get());
+	if (!proxy->ownsDownload(*this))
+		return TPTASK_STATE_COMPLETED;
+
+	const auto finish = [this, proxy](bool success)
+	{
+		proxy->onStreamComplete(id_, success);
+		return TPTASK_STATE_COMPLETED;
+	};
+
+	auto* channel = proxy->pChannel();
+	if (error_ || !channel || channel->isDestroyed() || channel->condemn() > 0 ||
+		channel->sessionEpoch() != sessionEpoch_)
+		return finish(false);
+
+	auto* bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
+	if (!sentStart_)
+	{
+		bundle->newMessage(ClientInterface::onStreamDataStarted);
+		(*bundle) << id_ << totalBytes_ << descr_ << type();
+		if (!proxy->sendToClient(ClientInterface::onStreamDataStarted, bundle))
+			return finish(false);
+
+		sentStart_ = true;
+		return TPTASK_STATE_CONTINUE_MAINTHREAD;
 	}
 
-	uint32 datasize = GAME_PACKET_MAX_SIZE_TCP - sizeof(int16) - sizeof(uint32);
+	// 每个 Tick 最多发送一个数据分片，只有成功加入发送队列后才推进偏移量。
+	constexpr uint32 maxPayload = GAME_PACKET_MAX_SIZE_TCP - sizeof(int16) - sizeof(uint32);
+	const uint32 size = std::min(maxPayload, static_cast<uint32>(chunk_.size()) - chunkOffset_);
+	bundle->newMessage(ClientInterface::onStreamDataRecv);
+	(*bundle) << id_ << size;
+	if (size > 0)
+		bundle->append(chunk_.data() + chunkOffset_, size);
 
-	if ((remainSent_ > 0 && currSent_ < remainSent_) || totalBytes_ == 0)
-	{
-		Network::Bundle* pBundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
+	if (!proxy->sendToClient(ClientInterface::onStreamDataRecv, bundle))
+		return finish(false);
 
-		if(!sentStart_)
-		{
-			pBundle->newMessage(ClientInterface::onStreamDataStarted);
-			(*pBundle) << this->id();
-			(*pBundle) << totalBytes_;
-			(*pBundle) << descr_;
-			(*pBundle) << type();
+	chunkOffset_ += size;
+	totalSentBytes_ += size;
+	if (chunkOffset_ < chunk_.size())
+		return TPTASK_STATE_CONTINUE_MAINTHREAD;
+	if (totalSentBytes_ < totalBytes_)
+		return TPTASK_STATE_CONTINUE_CHILDTHREAD;
 
-			sentStart_ = true;
-			if(!send(ClientInterface::onStreamDataStarted, pBundle))
-			{
-				DEBUG_MSG(fmt::format("DataDownload::presentMainThread: proxy({}), downloadID({}), type({}), thread exit.\n",
-					entityID(), id(), (int)type()));
-
-				return thread::TPTask::TPTASK_STATE_COMPLETED; 
-			}
-
-			return thread::TPTask::TPTASK_STATE_CONTINUE_MAINTHREAD; 
-		}
-
-		pBundle->newMessage(ClientInterface::onStreamDataRecv);
-		(*pBundle) << id();
-
-		if(remainSent_ - currSent_ > datasize)
-		{
-			(*pBundle) << datasize;
-			(*pBundle).append(getOutStream() + currSent_, datasize);
-
-			currSent_ += datasize;
-			totalSentBytes_ += datasize;
-
-			if(!send(ClientInterface::onStreamDataRecv, pBundle))
-			{
-				DEBUG_MSG(fmt::format("DataDownload::presentMainThread: proxy({}), downloadID({}), type({}), thread exit.\n",
-					entityID(), id(), (int)type()));
-
-				error_ = true;
-				return thread::TPTask::TPTASK_STATE_COMPLETED; 
-			}
-		}
-		else
-		{
-			datasize = remainSent_ - currSent_;
-			(*pBundle) << datasize;
-			(*pBundle).append(getOutStream() + currSent_, datasize);
-
-			if(!send(ClientInterface::onStreamDataRecv, pBundle))
-			{
-				DEBUG_MSG(fmt::format("DataDownload::presentMainThread: proxy({}), downloadID({}), type({}), thread exit.\n",
-					entityID(), id(), (int)type()));
-
-				error_ = true;
-				return thread::TPTask::TPTASK_STATE_COMPLETED; 
-			}
-
-			totalSentBytes_ += datasize;
-			currSent_ = remainSent_;
-		}
-	}
-
-	if(totalSentBytes_ == totalBytes_)
-	{
-		DEBUG_MSG(fmt::format("DataDownload::presentMainThread: proxy({0}), downloadID({1}), type({6}), sentBytes={5},{2}/{3} ({4:.2f}%).\n",
-			entityID(), id(), totalSentBytes_, this->totalBytes(), 100.0f, datasize, (int)type()));
-
-		pDataDownloads_->onDownloadCompleted(this);
-
-		Network::Bundle* pBundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
-
-
-		pBundle->newMessage(ClientInterface::onStreamDataCompleted);
-		(*pBundle) << this->id();
-
-		send(ClientInterface::onStreamDataCompleted, pBundle);
-		return thread::TPTask::TPTASK_STATE_COMPLETED; 
-	}
-	
-	DEBUG_MSG(fmt::format("DataDownload::presentMainThread: proxy({0}), downloadID({1}), type({6}), sentBytes={5},{2}/{3} ({4:.2f}%).\n",
-		entityID(), id(), totalSentBytes_, this->totalBytes(), 
-		(((float)totalSentBytes_ / (float)this->totalBytes()) * 100.0f), datasize, type()));
-
-	if(currSent_ == remainSent_)
-	{
-		DEBUG_MSG(fmt::format("DataDownload::presentMainThread: proxy({}), downloadID({}), type({}), thread-continue.\n",
-			entityID(), id(), (int)type()));
-
-		return thread::TPTask::TPTASK_STATE_CONTINUE_CHILDTHREAD; 
-	}
-
-	return thread::TPTask::TPTASK_STATE_CONTINUE_MAINTHREAD; 
+	bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
+	bundle->newMessage(ClientInterface::onStreamDataCompleted);
+	(*bundle) << id_;
+	return finish(proxy->sendToClient(ClientInterface::onStreamDataCompleted, bundle));
 }
 
 //-------------------------------------------------------------------------------------
 StringDataDownload::StringDataDownload(PyObjectPtr objptr, 
 							const std::string & descr, int16 id):
-DataDownload(objptr, descr, id)
+DataDownload(descr, id)
 {
-	PyObject* pyobj = PyUnicode_AsUTF8String(objptr.get());
-	if(pyobj == NULL)
+	Py_ssize_t size = 0;
+	const char* data = PyUnicode_AsUTF8AndSize(objptr.get(), &size);
+	if (!data || static_cast<uint64>(size) > UINT32_MAX)
 	{
-		SCRIPT_ERROR_CHECK();
+		if (!data)
+			SCRIPT_ERROR_CHECK();
 		error_ = true;
-	}	
-	else
-	{
-		totalBytes_ = (uint32)PyBytes_GET_SIZE(pyobj);
-		stream_ = new char[totalBytes_ + 1];
-		memcpy(getOutStream(), PyBytes_AS_STRING(pyobj), totalBytes_);
-		Py_DECREF(pyobj);
+		return;
 	}
-}
 
-//-------------------------------------------------------------------------------------
-StringDataDownload::~StringDataDownload()
-{
+	totalBytes_ = static_cast<uint32>(size);
+	chunk_.assign(data, data + size);
 }
 
 //-------------------------------------------------------------------------------------
 bool StringDataDownload::process()
 {
 	return false;
-}
-
-//-------------------------------------------------------------------------------------
-char* StringDataDownload::getOutStream()
-{
-	remainSent_ = totalBytes_ - totalSentBytes_;
-	if(remainSent_ > 65535)
-		remainSent_ = 65535;
-	
-	currSent_ = 0;
-	return stream_ + totalSentBytes_;
 }
 
 //-------------------------------------------------------------------------------------
@@ -236,7 +139,7 @@ int8 StringDataDownload::type()
 //-------------------------------------------------------------------------------------
 FileDataDownload::FileDataDownload(PyObjectPtr objptr, 
 							const std::string & descr, int16 id):
-DataDownload(objptr, descr, id)
+DataDownload(descr, id)
 {
 	const char* path = PyUnicode_AsUTF8(objptr.get());
 	if (!path)
@@ -246,12 +149,6 @@ DataDownload(objptr, descr, id)
 		return;
 	}
 	path_ = path;
-	stream_ = new char[65535];
-}
-
-//-------------------------------------------------------------------------------------
-FileDataDownload::~FileDataDownload()
-{
 }
 
 //-------------------------------------------------------------------------------------
@@ -275,11 +172,18 @@ bool FileDataDownload::process()
 	}
 
 	constexpr uint32 chunkSize = 65535;
-	remainSent_ = std::min(chunkSize, totalBytes_ - totalSentBytes_);
-	currSent_ = 0;
-	if (remainSent_ > 0 && !file_.read(stream_, remainSent_))
+	const uint32 size = std::min(chunkSize, totalBytes_ - totalSentBytes_);
+	chunk_.resize(size);
+	chunkOffset_ = 0;
+	// 文件可能在传输期间被截短，不能把未读到的部分算作下一批有效数据。
+	if (size > 0 && !file_.read(chunk_.data(), size))
+	{
+		ERROR_MSG(fmt::format("FileDataDownload::process: short read {} at {}, expected {}, got {}.\n",
+			path_, totalSentBytes_, size, file_.gcount()));
 		error_ = true;
-	if (error_ || totalSentBytes_ + remainSent_ == totalBytes_)
+	}
+
+	if (error_ || totalSentBytes_ + size == totalBytes_)
 		file_.close();
 
 	return false;
