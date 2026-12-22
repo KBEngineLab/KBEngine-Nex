@@ -919,7 +919,7 @@ int Entity::pySetShouldAutoArchive(PyObject *value)
 		return 0;	
 	}
 
-	shouldAutoArchive_ = (int8)PyLong_AsLong(value);
+	shouldAutoArchive((int8)PyLong_AsLong(value));
 	return 0;
 }
 
@@ -1546,6 +1546,8 @@ void Entity::writeToDB(void* data, void* extra1, void* extra2)
 //-------------------------------------------------------------------------------------
 void Entity::archiveToDB()
 {
+	if (nextArchiveWrite_ && shouldAutoArchive() == KBE_NEXT_ONLY && callbackMgr().pending(nextArchiveWrite_))
+		return;
 	requestWriteToDB(nullptr, nullptr, nullptr, true);
 }
 
@@ -1740,6 +1742,23 @@ void Entity::onWriteToDBCallback(ENTITY_ID eid,
 								int8 shouldAutoLoad,
 								bool success)
 {
+	// 已有 DBID 的实体可以连续写入，旧回执只负责通知自己的脚本回调。
+	if (callbackID && callbackID == nextArchiveWrite_)
+	{
+		nextArchiveWrite_ = 0;
+		if (success && shouldAutoArchive() == KBE_NEXT_ONLY)
+			shouldAutoArchive(0);
+	}
+	if (callbackID != latestWrite_)
+	{
+		invokeWriteToDBCallback(callbackID, success);
+		return;
+	}
+	latestWrite_ = 0;
+	if (success && pendingDigestValid_)
+		setDirty(pendingDigest_);
+	else
+		setDirty();
 	isArchiveing_ = false;
 
 	if(dbid() <= 0)
@@ -1761,6 +1780,8 @@ void Entity::invokeWriteToDBCallback(CALLBACK_ID callbackID, bool success)
 	if (callbackID > 0)
 	{
 		const PyObjectPtr pyCallback = callbackMgr().take(callbackID);
+		if (pyCallback.get() == Py_None)
+			return;
 		PyObject* pyargs = PyTuple_New(2);
 
 		Py_INCREF(this);
@@ -1889,6 +1910,9 @@ void Entity::onCellWriteToDBCompleted(CALLBACK_ID callbackID, int8 shouldAutoLoa
 	Network::Bundle* pBundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
 	(*pBundle).newMessage(DbmgrInterface::writeEntity);
 
+	// 无脚本回调时也需要独立的回执编号，避免不同批次的自动存档混用同一个 0。
+	if (!callbackID)
+		callbackID = callbackMgr().save(Py_None);
 	(*pBundle) << g_componentID;
 	(*pBundle) << this->id();
 	(*pBundle) << this->dbid();
@@ -1915,8 +1939,13 @@ void Entity::onCellWriteToDBCompleted(CALLBACK_ID callbackID, int8 shouldAutoLoa
 
 	(*pBundle).append(*s);
 
-	setDirty(digest);
-	consume();
+	// 数据库确认前不能按本次摘要跳过后续写入。等待期间的属性修改会使待确认摘要失效。
+	setDirty();
+	memcpy(pendingDigest_, digest, sizeof(pendingDigest_));
+	pendingDigestValid_ = true;
+	latestWrite_ = callbackID;
+	if (consumeNextArchive && shouldAutoArchive() == KBE_NEXT_ONLY)
+		nextArchiveWrite_ = callbackID;
 	// 已有数据库编号的实体不必等 DBMgr 回执才允许下一次写入。
 	if (dbid() > 0)
 		isArchiveing_ = false;

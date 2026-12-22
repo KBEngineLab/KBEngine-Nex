@@ -470,6 +470,10 @@ protected:
 	
 	// 需要持久化的数据是否变脏（内存sha1），如果没有变脏不需要持久化
 	uint32									persistentDigest_[5];
+	uint32									pendingDigest_[5]{};
+	CALLBACK_ID								latestWrite_ = 0;
+	CALLBACK_ID								nextArchiveWrite_ = 0;
+	bool									pendingDigestValid_ = false;
 
 	// 如果这个实体已经写到数据库，那么这个属性就是对应的数据库接口的索引
 	uint16									dbInterfaceIndex_;

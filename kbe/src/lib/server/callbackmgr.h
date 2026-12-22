@@ -170,6 +170,12 @@ public:
 		return take(cbID, CallbackSourceContext());
 	}
 
+	bool pending(CALLBACK_ID cbID) const
+	{
+		auto it = cbMap_.find(cbID);
+		return it != cbMap_.end() && timestamp() <= it->second.second;
+	}
+
 	T take(CALLBACK_ID cbID, const CallbackSourceContext& actual)
 	{
 		typename CALLBACKS::iterator itr = cbMap_.find(cbID);

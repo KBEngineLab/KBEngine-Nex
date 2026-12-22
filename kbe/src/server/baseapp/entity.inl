@@ -108,6 +108,7 @@ INLINE int8 Entity::shouldAutoArchive() const
 //-------------------------------------------------------------------------------------
 INLINE void Entity::shouldAutoArchive(int8 v)
 {
+	nextArchiveWrite_ = 0;
 	shouldAutoArchive_ = v;
 }
 
@@ -126,6 +127,7 @@ INLINE void Entity::shouldAutoBackup(int8 v)
 //-------------------------------------------------------------------------------------
 INLINE void Entity::setDirty(uint32* digest)
 {
+	pendingDigestValid_ = false;
 	if (digest)
 	{
 		memcpy((void*)&persistentDigest_[0], (void*)digest, sizeof(persistentDigest_));
