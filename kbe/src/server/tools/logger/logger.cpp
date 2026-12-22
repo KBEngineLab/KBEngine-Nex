@@ -328,14 +328,15 @@ void Logger::writeLog(Network::Channel* pChannel, KBEngine::MemoryStream& s)
 				Py_ssize_t size = 0;
 				const char* data = PyUnicode_AsUTF8AndSize(pyResult, &size);
 
-				if (size > 0)
+				if (data)
 				{
-					if (data)
-						sLog.assign(data, size);
+					sLog.assign(data, size);
+					// 实时订阅和历史回放都从日志对象取文本，空字符串也要替换原文。
+					pLogItem->logstream.str(sLog);
 				}
 				else
 				{
-					sLog = "";
+					SCRIPT_ERROR_CHECK();
 				}
 			}
 
@@ -363,9 +364,11 @@ void Logger::writeLog(Network::Channel* pChannel, KBEngine::MemoryStream& s)
 	}
 
 	LOG_WATCHERS::iterator iter = logWatchers_.begin();
-	for(; iter != logWatchers_.end(); ++iter)
+	while (iter != logWatchers_.end())
 	{
-		iter->second.onMessage(pLogItem);
+		// 查找通道时可能同步注销当前订阅，分发前先保存下一项的位置。
+		LOG_WATCHERS::iterator current = iter++;
+		current->second.onMessage(pLogItem);
 	}
 
 	// 缓存一部分log，提供工具查看log时能快速获取初始上下文
@@ -381,10 +384,12 @@ void Logger::writeLog(Network::Channel* pChannel, KBEngine::MemoryStream& s)
 //-------------------------------------------------------------------------------------
 void Logger::sendInitLogs(LogWatcher& logWatcher)
 {
+	// 回放期间通道可能注销，不能跨多条日志持有订阅表中元素的引用。
+	LogWatcher watcher = logWatcher;
 	std::deque<LOG_ITEM*>::iterator iter = buffered_logs_.begin();
 	for(; iter != buffered_logs_.end(); ++iter)
 	{
-		logWatcher.onMessage((*iter));
+		watcher.onMessage(*iter);
 	}
 }
 
@@ -402,7 +407,7 @@ void Logger::registerLogWatcher(Network::Channel* pChannel, KBEngine::MemoryStre
 		return;
 	}
 
-	pLogwatcher->addr(pChannel->addr());
+	pLogwatcher->addr(pChannel->addr(), pChannel->protocoltype());
 
 	INFO_MSG(fmt::format("Logger::registerLogWatcher: addr={0} is successfully!\n",
 		pChannel->addr().c_str()));

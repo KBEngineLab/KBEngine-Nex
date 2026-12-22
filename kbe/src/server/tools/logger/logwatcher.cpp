@@ -116,18 +116,20 @@ void LogWatcher::onMessage(LOG_ITEM* pLogItem)
 	if(filterOptions_.groupOrder > 0 && filterOptions_.groupOrder != pLogItem->componentGroupOrder)
 		return;
 
-	Network::Channel* pChannel = Logger::getSingleton().networkInterface().findChannel(addr_);
+	// 失效连接注销后，不能再用同一地址回退到另一种协议的连接。
+	Network::Channel* pChannel = Logger::getSingleton().networkInterface().findChannel(addr_, protocol_);
 
 	if(pChannel == NULL)
 		return;
 
-	if(!validDate_(pLogItem->logstream.str()) || !containKeyworlds_(pLogItem->logstream.str()))
+	const std::string text = pLogItem->logstream.str();
+	if(!validDate_(text) || !containKeyworlds_(text))
 		return;
 
 	Network::Bundle* pBundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
 	ConsoleInterface::ConsoleLogMessageHandler msgHandler;
 	(*pBundle).newMessage(msgHandler);
-	(*pBundle).appendBlob(pLogItem->logstream.str());
+	(*pBundle).appendBlob(text);
 	pChannel->send(pBundle);
 }
 

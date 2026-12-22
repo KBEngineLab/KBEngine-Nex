@@ -64,7 +64,11 @@ public:
 	bool updateSetting(MemoryStream * s);
 
 	void reset();
-	void addr(const Network::Address& address) { addr_ = address; }
+	void addr(const Network::Address& address, Network::ProtocolType protocol = Network::PROTOCOL_TCP)
+	{
+		addr_ = address;
+		protocol_ = protocol;
+	}
 	
 	void onMessage(LOG_ITEM* pLogItem);
 
@@ -76,6 +80,7 @@ protected:
 
 protected:
 	Network::Address addr_;
+	Network::ProtocolType protocol_ = Network::PROTOCOL_TCP;
 	FilterOptions filterOptions_;
 	STATES state_;
 };
