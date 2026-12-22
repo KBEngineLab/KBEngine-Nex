@@ -292,11 +292,7 @@ int FixedDict::mp_ass_subscript(PyObject* self, PyObject* key, PyObject* value)
 	const char* dictKeyName = PyUnicode_AsUTF8AndSize(key, NULL);
 	if (dictKeyName == NULL)
 	{
-		char err[255];
-		kbe_snprintf(err, 255, "FixedDict::mp_ass_subscript: key not is string!\n");
-		PyErr_SetString(PyExc_TypeError, err);
-		PyErr_PrintEx(0);
-		return 0;
+		return -1;
 	}
 
 	FixedDict* fixedDict = static_cast<FixedDict*>(self);
@@ -304,7 +300,7 @@ int FixedDict::mp_ass_subscript(PyObject* self, PyObject* key, PyObject* value)
 	{
 		if(!fixedDict->checkDataChanged(dictKeyName, value, true))
 		{
-			return 0;
+			return -1;
 		}
 
 		return PyDict_DelItem(fixedDict->pyDict_, key);
@@ -312,11 +308,15 @@ int FixedDict::mp_ass_subscript(PyObject* self, PyObject* key, PyObject* value)
 	
 	if(!fixedDict->checkDataChanged(dictKeyName, value))
 	{
-		return 0;
+		if (!PyErr_Occurred())
+			PyErr_Format(PyExc_TypeError, "Invalid value for FIXED_DICT key '%s'", dictKeyName);
+		return -1;
 	}
 
 	PyObject* val1 = 
 		static_cast<FixedDictType*>(fixedDict->getDataType())->createNewItemFromObj(dictKeyName, value);
+	if (!val1)
+		return -1;
 
 	int ret = PyDict_SetItem(fixedDict->pyDict_, key, val1);
 	
@@ -341,7 +341,6 @@ bool FixedDict::checkDataChanged(const char* keyName, PyObject* value, bool isDe
 				char err[255];
 				kbe_snprintf(err, 255, "can't delete from FIXED_DICT key[%s].\n", keyName);
 				PyErr_SetString(PyExc_TypeError, err);
-				PyErr_PrintEx(0);
 				return false;
 			}
 			else
@@ -356,10 +355,7 @@ bool FixedDict::checkDataChanged(const char* keyName, PyObject* value, bool isDe
 		}
 	}
 
-	char err[255];
-	kbe_snprintf(err, 255, "set FIXED_DICT to a unknown key[%s].\n", keyName);
-	PyErr_SetString(PyExc_TypeError, err);
-	PyErr_PrintEx(0);
+	PyErr_Format(PyExc_TypeError, "Unknown FIXED_DICT key '%s'", keyName);
 	return false;
 }
 	
