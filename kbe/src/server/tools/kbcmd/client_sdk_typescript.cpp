@@ -2303,10 +2303,11 @@ bool ClientSDKTypeScript::writeEntityDefsModuleInitScript_PropertyDescr(ScriptDe
 			sourcefileBody_ += fmt::format("\t\tlet {}_{}_defval = \"\";\n",  pScriptDefModule->getName(),
 				pDescr->getName());
 		}
-		else if (readName == "PYTHON" || readName == "PY_DICT" || readName == "PY_TUPLE" || readName == "PY_LIST" || readName == "byte[]")
+		else if (readName == "Uint8Array")
 		{
-			sourcefileBody_ += fmt::format("\t\tlet {}_{}_defval = new number[0];\n", pScriptDefModule->getName(),
-				pDescr->getName());
+			const char* defaultValue = pDescr->getDefaultValStr();
+			sourcefileBody_ += fmt::format("\t\tlet {}_{}_defval:Uint8Array = {};\n", pScriptDefModule->getName(),
+				pDescr->getName(), *defaultValue ? defaultValue : "new Uint8Array(0)");
 		}
 		else if (pDescr->getDataType()->type() == DATA_TYPE_ENTITY_COMPONENT)
 		{
