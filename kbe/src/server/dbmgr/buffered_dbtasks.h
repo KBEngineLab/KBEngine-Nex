@@ -27,6 +27,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "common/common.h"
 #include "common/memorystream.h"
 #include "thread/threadtask.h"
+#include "thread/threadguard.h"
 #include "helper/debug_helper.h"
 
 namespace KBEngine { 
@@ -48,56 +49,40 @@ public:
 
 	EntityDBTask* tryGetNextTask(EntityDBTask* pTask);
 
-	size_t size() { return dbid_tasks_.size() + entityid_tasks_.size(); }
-
-	std::string getTasksinfos() 
+	size_t size()
 	{
-		std::string ret;
+		thread::ThreadGuard guard(&mutex_);
+		return dbid_tasks_.size() + entityid_tasks_.size();
+	}
 
+	std::string getTasksinfos(size_t* count = nullptr)
+	{
+		// 任务出队后可能立即销毁，锁内只复制日志需要的数据。
+		std::vector<std::pair<uint64, std::string>> tasks;
+		size_t dbidCount;
 		{
-			for (DBID_TASKS_MAP::iterator iter = dbid_tasks_.begin(); iter != dbid_tasks_.end(); iter = dbid_tasks_.upper_bound(iter->first))
-			{
-				std::string names;
-				std::pair<DBID_TASKS_MAP::iterator, DBID_TASKS_MAP::iterator> res = dbid_tasks_.equal_range(iter->first);
-
-				for (DBID_TASKS_MAP::iterator i = res.first; i != res.second; ++i)
-				{
-					if (i == dbid_tasks_.end())
-						break;
-
-					if (i->second)
-						names += i->second->name();
-					else
-						names = "Null";
-
-					names += ",";
-				}
-
-				ret += fmt::format("{}:({}), ", iter->first, names);
-			}
+			thread::ThreadGuard guard(&mutex_);
+			dbidCount = dbid_tasks_.size();
+			tasks.reserve(dbidCount + entityid_tasks_.size());
+			for (const auto& entry : dbid_tasks_)
+				tasks.emplace_back(entry.first, entry.second ? entry.second->name() : "Null");
+			for (const auto& entry : entityid_tasks_)
+				tasks.emplace_back(entry.first, entry.second ? entry.second->name() : "Null");
 		}
 
+		if (count)
+			*count = tasks.size();
+
+		std::string ret;
+		for (size_t i = 0; i < tasks.size(); ++i)
 		{
-			for (ENTITYID_TASKS_MAP::iterator iter = entityid_tasks_.begin(); iter != entityid_tasks_.end(); iter = entityid_tasks_.upper_bound(iter->first))
-			{
-				std::string names;
-				std::pair<ENTITYID_TASKS_MAP::iterator, ENTITYID_TASKS_MAP::iterator> res = entityid_tasks_.equal_range(iter->first);
-
-				for (ENTITYID_TASKS_MAP::iterator i = res.first; i != res.second; ++i)
-				{
-					if (i == entityid_tasks_.end())
-						break;
-
-					if (i->second)
-						names += i->second->name();
-					else
-						names = "Null";
-
-					names += ",";
-				}
-
-				ret += fmt::format("{}:({}), ", iter->first, names);
-			}
+			if (i == 0 || i == dbidCount || tasks[i - 1].first != tasks[i].first)
+				ret += fmt::format("{}:(", tasks[i].first);
+			ret += tasks[i].second;
+			if (i + 1 == tasks.size() || i + 1 == dbidCount || tasks[i + 1].first != tasks[i].first)
+				ret += "), ";
+			else
+				ret += ",";
 		}
 
 		return ret;

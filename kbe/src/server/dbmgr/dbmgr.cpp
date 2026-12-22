@@ -267,13 +267,15 @@ ShutdownHandler::CAN_SHUTDOWN_STATE Dbmgr::canShutdown()
 	KBEUnordered_map<std::string, Buffered_DBTasks>::iterator bditer = bufferedDBTasksMaps_.begin();
 	for (; bditer != bufferedDBTasksMaps_.end(); ++bditer)
 	{
-		if (bditer->second.size() > 0)
+		size_t taskCount = 0;
+		const std::string taskNames = bditer->second.getTasksinfos(&taskCount);
+		if (taskCount > 0)
 		{
 			thread::ThreadPool* pThreadPool = DBUtil::pThreadPool(bditer->first);
 			KBE_ASSERT(pThreadPool);
 
 			INFO_MSG(fmt::format("Dbmgr::canShutdown(): Wait for the task to complete, dbInterface={}, tasks{}=[{}], threads={}/{}, threadpoolDestroyed={}!\n",
-				bditer->first, bditer->second.size(), bditer->second.getTasksinfos(), (pThreadPool->currentThreadCount() - pThreadPool->currentFreeThreadCount()),
+				bditer->first, taskCount, taskNames, (pThreadPool->currentThreadCount() - pThreadPool->currentFreeThreadCount()),
 				pThreadPool->currentThreadCount(), pThreadPool->isDestroyed()));
 
 			return ShutdownHandler::CAN_SHUTDOWN_STATE_FALSE;
