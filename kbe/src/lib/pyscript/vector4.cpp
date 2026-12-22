@@ -368,8 +368,8 @@ PyObject* ScriptVector4::__reduce_ex__(PyObject* self, PyObject* protocol)
 	PyObject* args1 = PyTuple_New(VECTOR_SIZE);
 	PyTuple_SET_ITEM(args1, 0, PyFloat_FromDouble(v.x));
 	PyTuple_SET_ITEM(args1, 1, PyFloat_FromDouble(v.y));
-	PyTuple_SET_ITEM(args1, 1, PyFloat_FromDouble(v.z));
-	PyTuple_SET_ITEM(args1, 1, PyFloat_FromDouble(v.w));
+	PyTuple_SET_ITEM(args1, 2, PyFloat_FromDouble(v.z));
+	PyTuple_SET_ITEM(args1, 3, PyFloat_FromDouble(v.w));
 	PyTuple_SET_ITEM(args, 1, args1);
 
 	if(unpickleMethod == NULL){
