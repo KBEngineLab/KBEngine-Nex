@@ -503,17 +503,16 @@ PyObject* ScriptVector3::py_subtract(PyObject *a, PyObject *b)
 //-------------------------------------------------------------------------------------
 PyObject* ScriptVector3::py_multiply(PyObject *a, PyObject *b)
 {
-	if(!check(a))
-	{
-		PyErr_Clear();
-		Py_INCREF(Py_NotImplemented);
-		return Py_NotImplemented;
-	}
+	if (!PyObject_TypeCheck(a, getScriptType()))
+		std::swap(a, b);
+	if (!PyObject_TypeCheck(a, getScriptType()) || !PyNumber_Check(b))
+		Py_RETURN_NOTIMPLEMENTED;
 
-	Vector3 av;
-	convertPyObjectToVector3(av, a);
-	float f = float(PyFloat_AsDouble(b));
-	return new ScriptVector3(av * f);
+	const double scalar = PyFloat_AsDouble(b);
+	if (PyErr_Occurred())
+		return NULL;
+
+	return new ScriptVector3(static_cast<ScriptVector3*>(a)->getVector() * float(scalar));
 }
 
 //-------------------------------------------------------------------------------------
