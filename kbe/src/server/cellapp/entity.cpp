@@ -4314,7 +4314,7 @@ PyObject* Entity::entitiesInView(bool pending)
 	{
 		Entity* pEntity = (*iter)->pEntity();
 
-		if (pEntity && (pending || (pEntity->flags() & ENTITYREF_FLAG_ENTER_CLIENT_PENDING) <= 0))
+		if (pEntity && (pending || ((*iter)->flags() & ENTITYREF_FLAG_ENTER_CLIENT_PENDING) == 0))
 		{
 			PyList_Append(pyList, pEntity);
 		}
