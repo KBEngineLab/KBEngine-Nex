@@ -874,28 +874,11 @@ bool DBInterfaceMysql::processException(std::exception & e)
 			dbe->errorNumber(),
 			dbe->what()));
 
-		int attempts = 1;
-
-		while (!this->reattach())
-		{
-			ERROR_MSG(fmt::format("DBInterfaceMysql::processException: "
-							"Thread {:p} reconnect({}) attempt {} failed({}).\n",
-						(void*)this,
-						db_name_,
-						attempts,
-						getLastError()));
-
-			KBEngine::sleep(30);
-			++attempts;
-		}
-
-		INFO_MSG(fmt::format("DBInterfaceMysql::processException: "
-					"Thread {:p} reconnected({}). Attempts = {}\n",
-				(void*)this,
-				db_name_,
-				attempts));
-
-		retry = true;
+		// 单次重连失败就结束本次任务，后续事务仍可通过 lock() 恢复连接。
+		retry = reattach();
+		if (!retry)
+			ERROR_MSG(fmt::format("DBInterfaceMysql::processException: reconnect({}) failed: {}\n",
+				db_name_, getLastError()));
 	}
 	else if (dbe->shouldRetry())
 	{

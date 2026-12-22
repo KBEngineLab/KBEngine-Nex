@@ -640,26 +640,13 @@ int DBInterfacePostgresql::getlasterror()
 // Begin a PostgreSQL transaction and track local ownership.
 bool DBInterfacePostgresql::lock()
 {
-	while (true)
-	{
-		try
-		{
-			if (query("BEGIN"))
-			{
-				inTransaction(true);
-				return true;
-			}
-
-			return false;
-		}
-		catch (std::exception& e)
-		{
-			// BEGIN 尚未执行用户数据操作，可以在连接恢复后安全地重新开始事务。
-			// BEGIN has not executed user data, so starting a fresh transaction after reconnect is safe.
-			if (!processException(e))
-				return false;
-		}
-	}
+	// BEGIN 的异常交给数据库线程统一限次重试。
+	if (!pConn_ && !reattach())
+		return false;
+	if (!query("BEGIN"))
+		return false;
+	inTransaction(true);
+	return true;
 }
 
 // 提交事务。
@@ -734,17 +721,12 @@ bool DBInterfacePostgresql::processException(std::exception& e)
 		WARNING_MSG(fmt::format("DBInterfacePostgresql::processException: lost connection, SQLSTATE={}, error={}, lastquery={}. Attempting to reconnect.\n",
 			lastSqlState_.empty() ? "<none>" : lastSqlState_, pException->what(), lastquery_));
 
-		int attempts = 1;
-		while (!reattach())
+		if (!reattach())
 		{
-			ERROR_MSG(fmt::format("DBInterfacePostgresql::processException: reconnect({}) attempt {} failed({}).\n",
-				db_name_, attempts, getstrerror()));
-			KBEngine::sleep(30);
-			++attempts;
+			ERROR_MSG(fmt::format("DBInterfacePostgresql::processException: reconnect({}) failed: {}\n",
+				db_name_, getstrerror()));
+			return false;
 		}
-
-		INFO_MSG(fmt::format("DBInterfacePostgresql::processException: reconnected({}). Attempts = {}\n",
-			db_name_, attempts));
 		return true;
 	}
 
