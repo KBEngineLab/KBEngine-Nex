@@ -25,6 +25,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <filesystem>
 
 #if KBE_PLATFORM != PLATFORM_WIN32
 #include <unistd.h>
@@ -675,7 +676,7 @@ ResourceObjectPtr Resmgr::openResource(const char* res, const char* model, uint3
 {
 	std::string respath = matchRes(res);
 
-	if (respool_checktick == 0 || respool_timeout == 0)
+	if (respool_checktick == 0 || respool_timeout == 0 || respool_buffersize == 0)
 	{
 		return new FileObject(respath.c_str(), flags, model);
 	}
@@ -684,8 +685,14 @@ ResourceObjectPtr Resmgr::openResource(const char* res, const char* model, uint3
 	KBEUnordered_map< std::string, ResourceObjectPtr >::iterator iter = respool_.find(respath);
 	if(iter == respool_.end())
 	{
-		FileObject* fobj = new FileObject(respath.c_str(), flags, model);
-		if (fobj->valid())
+		ResourceObjectPtr fobj = new FileObject(respath.c_str(), flags, model);
+		if (!fobj->valid())
+			return fobj;
+
+		// 只在首次入池时检查大小，无法取得大小或超限的文件仍可由本次调用使用。
+		std::error_code error;
+		const auto size = std::filesystem::file_size(respath, error);
+		if (!error && size <= uint64(respool_buffersize) * 1024)
 			respool_[respath] = fobj;
 		return fobj;
 	}
