@@ -690,6 +690,30 @@ Vector2Type::~Vector2Type()
 }
 
 //-------------------------------------------------------------------------------------
+static bool checkVectorItems(PyObject* value, int dimensions)
+{
+	for (int i = 0; i < dimensions; ++i)
+	{
+		PyObject* item = PySequence_GetItem(value, i);
+		if (!item)
+		{
+			PyErr_Clear();
+			return false;
+		}
+
+		// 与写流使用相同的转换，合法的 -1 不能作为失败标志。
+		PyFloat_AsDouble(item);
+		Py_DECREF(item);
+		if (PyErr_Occurred())
+		{
+			PyErr_Clear();
+			return false;
+		}
+	}
+
+	return true;
+}
+
 bool Vector2Type::isSameType(PyObject* pyValue)
 {
 	if(pyValue == NULL)
@@ -710,22 +734,7 @@ bool Vector2Type::isSameType(PyObject* pyValue)
 		return false;
 	}
 
-	for(uint32 index=0; index<2; ++index)
-	{
-		PyObject* pyVal = PySequence_GetItem(pyValue, index);
-		if(!PyFloat_Check(pyVal) && !PyLong_Check(pyVal) && !PyLong_AsLongLong(pyVal))
-		{
-			PyErr_Format(PyExc_TypeError, 
-				"VECTOR2 item is not digit.");
-			
-			PyErr_PrintEx(0);
-			return false;
-		}
-
-		Py_DECREF(pyVal);
-	}
-
-	return true;
+	return checkVectorItems(pyValue, 2);
 }
 
 //-------------------------------------------------------------------------------------
@@ -813,22 +822,7 @@ bool Vector3Type::isSameType(PyObject* pyValue)
 		return false;
 	}
 
-	for (uint32 index = 0; index<3; ++index)
-	{
-		PyObject* pyVal = PySequence_GetItem(pyValue, index);
-		if (!PyFloat_Check(pyVal) && !PyLong_Check(pyVal) && !PyLong_AsLongLong(pyVal))
-		{
-			PyErr_Format(PyExc_TypeError,
-				"VECTOR3 item is not digit.");
-
-			PyErr_PrintEx(0);
-			return false;
-		}
-
-		Py_DECREF(pyVal);
-	}
-
-	return true;
+	return checkVectorItems(pyValue, 3);
 }
 
 //-------------------------------------------------------------------------------------
@@ -917,22 +911,7 @@ bool Vector4Type::isSameType(PyObject* pyValue)
 		return false;
 	}
 
-	for (uint32 index = 0; index<4; ++index)
-	{
-		PyObject* pyVal = PySequence_GetItem(pyValue, index);
-		if (!PyFloat_Check(pyVal) && !PyLong_Check(pyVal) && !PyLong_AsLongLong(pyVal))
-		{
-			PyErr_Format(PyExc_TypeError,
-				"VECTOR4 item is not digit.");
-
-			PyErr_PrintEx(0);
-			return false;
-		}
-
-		Py_DECREF(pyVal);
-	}
-
-	return true;
+	return checkVectorItems(pyValue, 4);
 }
 
 //-------------------------------------------------------------------------------------
