@@ -774,7 +774,7 @@ void Loginapp::reqAccountResetPassword(Network::Channel* pChannel, std::string& 
 	INFO_MSG(fmt::format("Loginapp::reqAccountResetPassword: accountName({})\n",
 		accountName));
 
-	if (!g_kbeSrvConfig.getDBMgr().account_registration_enable)
+	if (!g_kbeSrvConfig.getDBMgr().account_reset_password_enable)
 	{
 		ERROR_MSG(fmt::format("Loginapp::reqAccountResetPassword({}): not available! modify kbengine[_defs].xml->dbmgr->account_resetPassword.\n",
 			accountName));
