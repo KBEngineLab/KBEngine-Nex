@@ -1068,6 +1068,9 @@ void Cellappmgr::onCellappInitProgress(Network::Channel* pChannel, COMPONENT_ID 
 //-------------------------------------------------------------------------------------
 void Cellappmgr::addCellappComponentID(COMPONENT_ID cid)
 {
+	if (std::find(cellapp_cids_.begin(), cellapp_cids_.end(), cid) != cellapp_cids_.end())
+		return;
+
 	COMPONENT_ORDER newGOID = getCellapp(cid).groupOrderID();
 
 	DEBUG_MSG(fmt::format("Cellappmgr::addCellappComponentID: cellapp component id {}, group order id {}\n", cid, newGOID));
