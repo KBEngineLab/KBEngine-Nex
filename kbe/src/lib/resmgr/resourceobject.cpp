@@ -52,7 +52,8 @@ void ResourceObject::update()
 //-------------------------------------------------------------------------------------
 bool ResourceObject::valid() const
 {
-	return !invalid_ && timestamp() < timeout_;
+	// 禁用缓存只影响资源复用，不能使刚打开的文件失效。
+	return !invalid_ && (Resmgr::respool_timeout == 0 || timestamp() < timeout_);
 }
 
 //-------------------------------------------------------------------------------------

@@ -675,7 +675,7 @@ ResourceObjectPtr Resmgr::openResource(const char* res, const char* model, uint3
 {
 	std::string respath = matchRes(res);
 
-	if(Resmgr::respool_checktick == 0)
+	if (respool_checktick == 0 || respool_timeout == 0)
 	{
 		return new FileObject(respath.c_str(), flags, model);
 	}
