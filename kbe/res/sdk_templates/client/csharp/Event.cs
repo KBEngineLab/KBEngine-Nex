@@ -792,10 +792,9 @@ namespace KBEngine
 			
 			if(eventsImmediately && !_isPauseOut)
 			{
-				for(int i=0; i<lst.Count; i++)
+				// 回调可以重入并修改注册表，本轮只遍历触发时的监听项。
+				foreach (Pair info in lst.ToArray())
 				{
-					Pair info = lst[i];
-
 					try
 					{
 						info.method.Invoke (info.obj, args);

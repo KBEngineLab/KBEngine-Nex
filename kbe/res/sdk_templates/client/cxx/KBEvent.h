@@ -299,7 +299,8 @@ protected:
 	// 单个事件监听项。
 	struct EventObj
 	{
-		std::function<void(std::shared_ptr<UKBEventData>)> method;
+		using Callback = std::function<void(std::shared_ptr<UKBEventData>)>;
+		std::shared_ptr<Callback> method;
 		KBString funcName;
 		void* objPtr;
 	};

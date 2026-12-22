@@ -319,7 +319,8 @@ export default class KBEEvent
 
         if(eventsImmediately)
         {
-            this.fireEventList(eventName, params, eventList);
+            // 回调可在执行时注销自己，本轮派发仍按触发时的顺序执行。
+            this.fireEventList(eventName, params, eventList.slice());
         }
         else
         {

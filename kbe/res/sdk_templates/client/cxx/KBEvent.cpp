@@ -116,7 +116,7 @@ bool KBEvent::register_(KBMap<KBString, KBArray<EventObj>>& events, const KBStri
 
 	EventObj eo;
 	eo.funcName = funcName;
-	eo.method = func;
+	eo.method = std::make_shared<EventObj::Callback>(std::move(func));
 	eo.objPtr = objPtr;
 	eo_array->Add(eo);
 	return true;
@@ -258,11 +258,16 @@ void KBEvent::fire_(KBMap<KBString, KBArray<EventObj>>& events, KBArray<FiredEve
 
 	if (eventsImmediately && !isPauseOut_)
 	{
-		// 即时模式：直接调用当前注册表中的监听者。
-		// 注意：这里和原 C++ 版本保持一致，直接遍历当前注册列表。
+		// 回调可能注销自身或销毁下一个监听对象。弱引用只固定派发顺序，不延长注册的生命周期。
+		KBArray<std::weak_ptr<EventObj::Callback>> callbacks;
+		callbacks.Reserve(eo_array_find->Num());
 		for (auto& item : (*eo_array_find))
+			callbacks.Emplace(item.method);
+
+		for (auto& callback : callbacks)
 		{
-			item.method(pEventData);
+			if (auto method = callback.lock())
+				(*method)(pEventData);
 		}
 	}
 	else
@@ -311,7 +316,7 @@ void KBEvent::processFiredEvents_(KBArray<FiredEvent*>& firedEvents, KBArray<Fir
 
 		// 执行并释放 FiredEvent。
 		// args 是 shared_ptr，多个监听者可能共享同一个事件数据对象。
-		event->evt.method(event->args);
+		(*event->evt.method)(event->args);
 		event->args = nullptr;
 		delete event;
 	}
