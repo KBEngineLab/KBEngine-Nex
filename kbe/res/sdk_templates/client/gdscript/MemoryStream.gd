@@ -115,12 +115,13 @@ func readStream():
 	self.rpos = self.wpos
 	return MemoryStream.new(_buf)
 
+# ENTITYCALL 直接写入实体 ID、组件 ID、调用类型和实体类型，没有 BLOB 长度前缀。
+const ENTITYCALL_SIZE := 16
+
 func readEntitycall()-> PackedByteArray:
-	readUint64()
-	readInt32()
-	readUint16()
-	readUint16()
-	return PackedByteArray()
+	var start := self.rpos
+	self.rpos += ENTITYCALL_SIZE
+	return self.buffer.slice(start, self.rpos)
 
 func readVector2()-> Vector2:
 	var x:float = readFloat()
@@ -267,14 +268,17 @@ func writeVector4(_v:Vector4)-> void:
 	writeFloat(_v.w)
 
 func writeEntitycall(_v:PackedByteArray)-> void:
-	var cid:int = 0
-	var id:int = 0
-	var type:int = 0
-	var utype:int = 0
-	writeUint64(cid)
-	writeInt32(id)
-	writeUint16(type)
-	writeUint16(utype)
+	if _v.is_empty():
+		writeUint64(0)
+		writeUint64(0)
+		return
+	if _v.size() != ENTITYCALL_SIZE:
+		push_error("Invalid ENTITYCALL size")
+		return
+	ensureWriteSpace(ENTITYCALL_SIZE)
+	for i in range(ENTITYCALL_SIZE):
+		self.buffer[self.wpos + i] = _v[i]
+	self.wpos += ENTITYCALL_SIZE
 
 #---------------------------------------------------------------------------------
 # endregion

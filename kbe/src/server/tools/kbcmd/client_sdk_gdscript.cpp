@@ -58,7 +58,8 @@ static std::string readFunc(const std::string& type)
 	if (type == "VECTOR3") return "readVector3";
 	if (type == "VECTOR4") return "readVector4";
 	if (type == "PYTHON" || type == "PY_DICT" || type == "PY_TUPLE" || type == "PY_LIST") return "readPython";
-	if (type == "BLOB" || type == "ENTITYCALL") return "readBlob";
+	if (type == "BLOB") return "readBlob";
+	if (type == "ENTITYCALL") return "readEntitycall";
 	return "";
 }
 

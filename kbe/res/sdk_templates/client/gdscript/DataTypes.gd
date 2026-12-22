@@ -286,45 +286,18 @@ class DATATYPE_UNICODE extends DATATYPE_BASE:
 
 
 class DATATYPE_ENTITYCALL extends DATATYPE_BASE:
-	
-	# var cid:int
-	# var id:int
-	# var vtype:int
-	# var utype:int
-	
-	# func _init():
-	# 	self.reset()
-		
-	# func reset():
-	# 	self.cid = 0
-	# 	self.id = 0
-	# 	self.vtype = 0
-	# 	self.utype = 0
-	
-	# func createFromStream(_stream:MemoryStream):
-	# 	self.cid = _stream.readUint64()
-	# 	self.id = _stream.readInt32()
-	# 	self.vtype = _stream.readUint16()
-	# 	self.utype = _stream.readUint16()
-	
-	# func addToStream(_bundle:Bundle, _v)-> void:
-	# 	_stream.writeUint64(self.cid)
-	# 	_stream.writeInt32(self.id)
-	# 	_stream.writeUint16(self.vtype)
-	# 	_stream.writeUint16(self.utype)
-	# 	self.reset()
-	
+
 	func createFromStream(_stream:MemoryStream)-> PackedByteArray:
-		return _stream.readBlob()
-	
-	func addToStream(_bundle:Bundle, _v:PackedByteArray)-> void:
-		_bundle.writeBlob(_v)
+		return _stream.readEntitycall()
+
+	func addToStream(_bundle:Bundle, _v)-> void:
+		_bundle.writeEntitycall(PackedByteArray() if _v == null else _v)
 
 	func parseDefaultValStr(_v:String)-> PackedByteArray:
 		return PackedByteArray()
 
 	func isSameType(_v)-> bool:
-		return _v is PackedByteArray or _v == null
+		return _v == null or (_v is PackedByteArray and (_v.is_empty() or _v.size() == MemoryStream.ENTITYCALL_SIZE))
 
 
 class DATATYPE_BLOB extends DATATYPE_BASE:

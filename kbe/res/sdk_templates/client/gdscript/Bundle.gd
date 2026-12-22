@@ -141,12 +141,5 @@ func writeVector4(_v:Vector4)-> void:
 	self.stream.writeVector4(_v)
 
 func writeEntitycall(_v:PackedByteArray)-> void:
-	self.checkStream(16)
-	var cid:int = 0
-	var id:int = 0
-	var type:int = 0
-	var utype:int = 0
-	self.stream.writeUint64(cid)
-	self.stream.writeInt32(id)
-	self.stream.writeUint16(type)
-	self.stream.writeUint16(utype)
+	self.checkStream(MemoryStream.ENTITYCALL_SIZE)
+	self.stream.writeEntitycall(_v)
