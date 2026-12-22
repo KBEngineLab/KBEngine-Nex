@@ -355,19 +355,27 @@ PyObject* FixedArray::__py_pop(PyObject* self, PyObject* args, PyObject* kwargs)
 //-------------------------------------------------------------------------------------
 PyObject* FixedArray::__py_remove(PyObject* self, PyObject* args, PyObject* kwargs)
 {
+	PyObject* pyItem = NULL;
+	if (!PyArg_UnpackTuple(args, "remove", 1, 1, &pyItem))
+		return NULL;
+
 	FixedArray* ary = static_cast<FixedArray*>(self);
-	PyObject* pyItem = PyTuple_GetItem(args, 0);
-	int index = ary->findFrom(0, &*pyItem);
+	int index = ary->findFrom(0, pyItem);
 	if (index == -1)
 	{
-		PyErr_SetString(PyExc_ValueError, "FixedArray.remove: value not found");
-		return PyLong_FromLong(-1);
+		if (!PyErr_Occurred())
+			PyErr_SetString(PyExc_ValueError, "FixedArray.remove: value not found");
+		return NULL;
 	}
 
 	PyObject* pyTuple = PyTuple_New(0);
-	PyObject* ret = PyBool_FromLong(seq_ass_slice(self, index, index + 1, &*pyTuple) == 0);
+	if (!pyTuple)
+		return NULL;
+	const int ret = seq_ass_slice(self, index, index + 1, pyTuple);
 	Py_DECREF(pyTuple);
-	return ret;
+	if (ret != 0)
+		return NULL;
+	Py_RETURN_TRUE;
 }
 
 //-------------------------------------------------------------------------------------
