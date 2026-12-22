@@ -160,8 +160,8 @@ class LoggerWatcher:
 		if not isinstance(logStr, bytes):
 			logStr = logStr.encode( "utf-8" )
 
-		if logStr[-1] != '\n'.encode():
-			logStr += '\n'.encode()
+		if not logStr.endswith(b'\n'):
+			logStr += b'\n'
 
 		logSize = len( logStr )
 
