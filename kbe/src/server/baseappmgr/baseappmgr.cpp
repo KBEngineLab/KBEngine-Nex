@@ -410,6 +410,21 @@ void Baseappmgr::onChannelDeregister(Network::Channel * pChannel)
 				baseapps_.erase(iter);
 				updateBestBaseapp();
 			}
+
+			if (cinfo->componentType == BASEAPP_TYPE)
+			{
+				for (auto pending = pending_logins_.begin(); pending != pending_logins_.end(); )
+				{
+					auto current = pending++;
+					if (current->second.baseappID != cinfo->cid)
+						continue;
+
+					// 空地址通知 LoginApp 结束本次登录，发送函数同时移除等待项。
+					std::string loginName = current->first;
+					std::string accountName;
+					sendAllocatedBaseappAddr(pChannel, loginName, accountName, "", 0, 0);
+				}
+			}
 		}
 	}
 
@@ -1076,11 +1091,9 @@ void Baseappmgr::registerPendingAccountToBaseapp(Network::Channel* pChannel, Mem
 
 	// 待确认登录必须独立于 BaseApp 周期上报保留，否则状态覆盖会让突发登录持续命中同一实例。
 	// Pending logins stay separate from periodic BaseApp reports so a status update cannot erase burst reservations.
+	pending_logins_[loginName].baseappID = bestBaseappID_;
 	if (baseapps_iter != baseapps_.end())
-	{
 		baseapps_iter->second.reservePendingLogin(timestamp());
-		pending_logins_[loginName].baseappID = bestBaseappID_;
-	}
 }
 
 //-------------------------------------------------------------------------------------
@@ -1147,17 +1160,21 @@ void Baseappmgr::registerPendingAccountToBaseappAddr(Network::Channel* pChannel,
 	cinfos->pChannel->send(pBundle);
 
 	std::map<COMPONENT_ID, Baseapp>::iterator baseappIter = baseapps_.find(componentID);
+	pending_logins_[loginName].baseappID = componentID;
 	if (baseappIter != baseapps_.end())
-	{
 		baseappIter->second.reservePendingLogin(timestamp());
-		pending_logins_[loginName].baseappID = componentID;
-	}
 }
 
 //-------------------------------------------------------------------------------------
 void Baseappmgr::onPendingAccountGetBaseappAddr(Network::Channel* pChannel, 
 							  std::string& loginName, std::string& accountName, std::string& addr, uint16 tcp_port, uint16 udp_port)
 {
+	auto pending = pending_logins_.find(loginName);
+	auto* source = Components::getSingleton().findComponent(pChannel);
+	if (pending == pending_logins_.end() || !source || source->componentType != BASEAPP_TYPE ||
+		(pending->second.baseappID != 0 && pending->second.baseappID != source->cid))
+		return;
+
 	sendAllocatedBaseappAddr(pChannel, loginName, accountName, addr, tcp_port, udp_port);
 }
 
