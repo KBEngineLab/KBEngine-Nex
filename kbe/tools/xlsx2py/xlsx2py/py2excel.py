@@ -125,7 +125,7 @@ class py2excel(object):
             sys.exit(1)
             
         if allDatas is None and len(sheetCNames) > 1:   #这个主要处理，没有allDatas的时候
-            for k,v in sheetCNames.iteritems():
+            for k,v in sheetCNames.items():
                 print( "%d:%s"%(k,v) )
 
             while True:
