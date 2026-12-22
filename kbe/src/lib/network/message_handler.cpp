@@ -158,7 +158,7 @@ bool MessageHandlers::initializeWatcher()
 		WATCH_OBJECT(buf, iter->second, &MessageHandler::recvsize);
 
 		kbe_snprintf(buf, MAX_BUF * 2, "network/messages/%s/recvCount", sname.c_str());
-		WATCH_OBJECT(buf, iter->second, &MessageHandler::recvsize);
+		WATCH_OBJECT(buf, iter->second, &MessageHandler::recvcount);
 
 		kbe_snprintf(buf, MAX_BUF * 2, "network/messages/%s/recvAvgSize", sname.c_str());
 		WATCH_OBJECT(buf, iter->second, &MessageHandler::recvavgsize);
