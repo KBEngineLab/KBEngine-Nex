@@ -52,7 +52,7 @@ void ResourceObject::update()
 //-------------------------------------------------------------------------------------
 bool ResourceObject::valid() const
 {
-	return invalid_ || timestamp() < timeout_;
+	return !invalid_ && timestamp() < timeout_;
 }
 
 //-------------------------------------------------------------------------------------

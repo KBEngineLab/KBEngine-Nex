@@ -685,8 +685,8 @@ ResourceObjectPtr Resmgr::openResource(const char* res, const char* model, uint3
 	if(iter == respool_.end())
 	{
 		FileObject* fobj = new FileObject(respath.c_str(), flags, model);
-		respool_[respath] = fobj;
-		fobj->update();
+		if (fobj->valid())
+			respool_[respath] = fobj;
 		return fobj;
 	}
 
