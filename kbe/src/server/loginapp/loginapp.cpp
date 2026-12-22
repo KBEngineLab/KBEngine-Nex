@@ -21,6 +21,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 
 #include "jwsmtp.h"
 #include "loginapp.h"
+#include <memory>
 #include "profile.h"	
 #include "http_cb_handler.h"
 #include "loginapp_interface.h"
@@ -640,7 +641,7 @@ void Loginapp::onReqCreateAccountResult(Network::Channel* pChannel, MemoryStream
 	DEBUG_MSG(fmt::format("Loginapp::onReqCreateAccountResult: accountName={}, failedcode={}.\n",
 		accountName.c_str(), failedcode));
 
-	PendingLoginMgr::PLInfos* ptinfos = pendingCreateMgr_.remove(accountName);
+	std::unique_ptr<PendingLoginMgr::PLInfos> ptinfos(pendingCreateMgr_.remove(accountName));
 	if(ptinfos == NULL)
 		return;
 
@@ -656,7 +657,6 @@ void Loginapp::onReqCreateAccountResult(Network::Channel* pChannel, MemoryStream
 	(*pBundle).appendBlob(retdatas);
 
 	pClientChannel->send(pBundle);
-	SAFE_RELEASE(ptinfos);
 }
 
 //-------------------------------------------------------------------------------------
@@ -705,7 +705,7 @@ void Loginapp::onReqCreateMailAccountResult(Network::Channel* pChannel, MemorySt
 			g_kbeSrvConfig.getLoginApp().http_cbport));
 	}
 
-	PendingLoginMgr::PLInfos* ptinfos = pendingCreateMgr_.remove(accountName);
+	std::unique_ptr<PendingLoginMgr::PLInfos> ptinfos(pendingCreateMgr_.remove(accountName));
 	if(ptinfos == NULL)
 		return;
 
@@ -722,8 +722,6 @@ void Loginapp::onReqCreateMailAccountResult(Network::Channel* pChannel, MemorySt
 	(*pBundle).appendBlob(retdatas);
 
 	pClientChannel->send(pBundle);
-
-	SAFE_RELEASE(ptinfos);
 }
 
 //-------------------------------------------------------------------------------------
