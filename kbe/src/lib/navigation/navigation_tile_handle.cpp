@@ -23,6 +23,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "resmgr/resmgr.h"
 #include "thread/threadguard.h"
 #include "math/math.h"
+#include <algorithm>
 
 namespace KBEngine{	
 NavTileHandle* NavTileHandle::pCurrNavTileHandle = NULL;
@@ -203,7 +204,9 @@ void NavTileHandle::bresenhamLine(int x0, int y0, int x1, int y1, std::vector<Ma
 		swap(x0, y0);
 		swap(x1, y1);
 	}
-	if (x0 > x1) {
+	const bool reversed = x0 > x1;
+	const auto first = results.size();
+	if (reversed) {
 		swap(x0, x1);
 		swap(y0, y1);
 	}
@@ -230,6 +233,9 @@ void NavTileHandle::bresenhamLine(int x0, int y0, int x1, int y1, std::vector<Ma
 			error -= deltax;
 		}
 	}
+	// raycast 按调用方的起点跳过首格，并从该端开始检查障碍物。
+	if (reversed)
+		std::reverse(results.begin() + first, results.end());
 }
 
 //-------------------------------------------------------------------------------------
@@ -257,12 +263,9 @@ int NavTileHandle::raycast(int layer, const Position3D& start, const Position3D&
 	std::vector<MapSearchNode> vec;
 	bresenhamLine(nodeStart, nodeEnd, vec);
 	
-	if(vec.size() > 0)
-	{
-		vec.erase(vec.begin());
-	}
-
 	std::vector<MapSearchNode>::iterator iter = vec.begin();
+	if (iter != vec.end())
+		++iter;
 	for(; iter != vec.end(); iter++)
 	{
 		if(getMap((*iter).x, (*iter).y) == TILE_STATE_CLOSED)
