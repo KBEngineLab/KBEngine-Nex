@@ -1854,6 +1854,11 @@ bool ClientSDKTypeScript::writeCustomDataType(const DataType* pDataType)
 
 		FixedDictType* dictdatatype = const_cast<FixedDictType*>(static_cast<const FixedDictType*>(pDataType));
 
+		// DataTypeWriter 只提供分量写入接口，向量字段复用普通属性的序列化实现。
+		const auto isVector = [](DATATYPE type) {
+			return type == DATA_TYPE_VECTOR2 || type == DATA_TYPE_VECTOR3 || type == DATA_TYPE_VECTOR4;
+		};
+
 		// 先创建属性
 		{
 			FixedDictType::FIXEDDICT_KEYTYPE_MAP& keys = dictdatatype->getKeyTypes();
@@ -1891,8 +1896,10 @@ bool ClientSDKTypeScript::writeCustomDataType(const DataType* pDataType)
 							 keyiter->first, className, className);
 					}
 				}
-				else
+				else if (isVector(pKeyDataType->type()))
 				{
+					sourcefileBody_ += fmt::format("\tprivate readonly {}_DataType = new DataTypes.DATATYPE_{}();\n",
+						keyiter->first, pKeyDataType->getName());
 				}
 			}
 		}
@@ -1954,6 +1961,10 @@ bool ClientSDKTypeScript::writeCustomDataType(const DataType* pDataType)
 				else if (strcmp(pKeyDataType->getName(), "ARRAY") == 0)
 				{
 					sourcefileBody_ += fmt::format("\t\tthis.{}_DataType.addToStreamEx(stream, v.{});\n", keyiter->first, keyiter->first);
+				}
+				else if (isVector(pKeyDataType->type()))
+				{
+					sourcefileBody_ += fmt::format("\t\tthis.{}_DataType.AddToStream(stream, v.{});\n", keyiter->first, keyiter->first);
 				}
 				else
 				{
