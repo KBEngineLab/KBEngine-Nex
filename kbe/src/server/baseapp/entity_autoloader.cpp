@@ -76,6 +76,17 @@ void EntityAutoLoader::onEntityAutoLoadCBFromDBMgr(Network::Channel* pChannel, M
 
 	int size = 0;
 	s >> size;
+	ENTITY_SCRIPT_UID entityType;
+	s >> entityType;
+	querying_ = false;
+	if (size < 0)
+	{
+		ERROR_MSG(fmt::format("EntityAutoLoader: query failed, dbInterface={}, entityType={}, start={}.\n",
+			dbInterfaceIndex, entityType, start_));
+		if (pInitProgressHandler_)
+			pInitProgressHandler_->setError();
+		return;
+	}
 
 	if(size >= LOAD_ENTITY_SIZE)
 	{
@@ -89,11 +100,6 @@ void EntityAutoLoader::onEntityAutoLoadCBFromDBMgr(Network::Channel* pChannel, M
 
 		(*entityTypes_.begin()).erase((*entityTypes_.begin()).begin());
 	}
-
-	querying_ = false;
-
-	ENTITY_SCRIPT_UID entityType;
-	s >> entityType;
 
 	for(int i=0; i<size; ++i)
 	{

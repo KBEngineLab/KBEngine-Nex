@@ -269,6 +269,8 @@ public:
 	virtual ~DBTaskEntityAutoLoad();
 	virtual bool db_thread_process();
 	virtual thread::TPTask::TPTaskState presentMainThreadCommitted();
+	thread::TPTask::TPTaskState presentMainThreadFailed() override;
+	thread::TPTask::TPTaskState sendResult(int size);
 
 	virtual std::string name() const {
 		return "DBTaskEntityAutoLoad";

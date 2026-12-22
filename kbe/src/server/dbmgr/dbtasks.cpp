@@ -618,6 +618,7 @@ DBTaskEntityAutoLoad::~DBTaskEntityAutoLoad()
 //-------------------------------------------------------------------------------------
 bool DBTaskEntityAutoLoad::db_thread_process()
 {
+	outs_.clear();
 	ScriptDefModule* pModule = EntityDef::findScriptModule(entityType_);
 	EntityTables::findByInterfaceName(pdbi_->name()).queryAutoLoadEntities(this->pdbi_, pModule, start_, end_, outs_);
 	return false;
@@ -626,11 +627,21 @@ bool DBTaskEntityAutoLoad::db_thread_process()
 //-------------------------------------------------------------------------------------
 thread::TPTask::TPTaskState DBTaskEntityAutoLoad::presentMainThreadCommitted()
 {
-	int size = (int)outs_.size();
-	ScriptDefModule* pModule = EntityDef::findScriptModule(entityType_);
+	return sendResult(static_cast<int>(outs_.size()));
+}
 
+thread::TPTask::TPTaskState DBTaskEntityAutoLoad::presentMainThreadFailed()
+{
+	// 零条记录代表正常结束。失败时不能让 BaseApp 跳过整批实体继续启动。
+	outs_.clear();
+	return sendResult(-1);
+}
+
+thread::TPTask::TPTaskState DBTaskEntityAutoLoad::sendResult(int size)
+{
 	if(size > 0)
 	{
+		ScriptDefModule* pModule = EntityDef::findScriptModule(entityType_);
 		DEBUG_MSG(fmt::format("Dbmgr::DBTaskEntityAutoLoad: {}, size({}).\n", 
 			pModule->getName(), size));
 	}
