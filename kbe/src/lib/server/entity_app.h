@@ -952,14 +952,14 @@ PyObject* EntityApp<E>::__py_getWatcher(PyObject* self, PyObject* args)
 		{
 			float v;
 			(*stream) >> v;
-			pyval = PyLong_FromDouble(v);
+			pyval = PyFloat_FromDouble(v);
 		}
 		break;
 	case WATCHER_VALUE_TYPE_DOUBLE:
 		{
 			double v;
 			(*stream) >> v;
-			pyval = PyLong_FromDouble(v);
+			pyval = PyFloat_FromDouble(v);
 		}
 		break;
 	case WATCHER_VALUE_TYPE_CHAR:
