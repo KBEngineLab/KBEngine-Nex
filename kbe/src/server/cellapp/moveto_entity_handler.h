@@ -35,8 +35,8 @@ public:
 	MoveToEntityHandler();
 	virtual ~MoveToEntityHandler();
 	
-	void addToStream(KBEngine::MemoryStream& s);
-	void createFromStream(KBEngine::MemoryStream& s);
+	void addToStream(KBEngine::MemoryStream& s) override;
+	void createFromStream(KBEngine::MemoryStream& s, std::string* deferredUserArg = nullptr) override;
 
 	virtual bool update();
 

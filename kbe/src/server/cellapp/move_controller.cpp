@@ -31,6 +31,7 @@ namespace {
 // 使用独立的流类型，旧快照仍可按原长度读取。
 constexpr uint8 pointNavigationSnapshot = 4;
 constexpr uint8 detourNavigationSnapshot = 5;
+constexpr uint8 followEntitySnapshot = 6;
 }
 
 //-------------------------------------------------------------------------------------
@@ -61,6 +62,8 @@ void MoveController::addToStream(KBEngine::MemoryStream& s)
 		utype == MoveToPointHandler::MOVE_TYPE_NAV_DETOUR;
 	if (navigation)
 		utype = utype == MoveToPointHandler::MOVE_TYPE_NAV ? pointNavigationSnapshot : detourNavigationSnapshot;
+	else if (utype == MoveToPointHandler::MOVE_TYPE_ENTITY)
+		utype = followEntitySnapshot;
 	s << utype;
 
 	pMoveToPointHandler_->addToStream(s);
@@ -89,14 +92,18 @@ std::unique_ptr<MoveToPointHandler> MoveController::readHandler(MemoryStream& s,
 	if (navigation)
 		handler = std::make_unique<NavigateHandler>(
 			utype == detourNavigationSnapshot || utype == MoveToPointHandler::MOVE_TYPE_NAV_DETOUR);
-	else if(utype == MoveToPointHandler::MOVE_TYPE_ENTITY)
+	else if (utype == followEntitySnapshot || utype == MoveToPointHandler::MOVE_TYPE_ENTITY)
 		handler = std::make_unique<MoveToEntityHandler>();
 	else if(utype == MoveToPointHandler::MOVE_TYPE_POINT)
 		handler = std::make_unique<MoveToPointHandler>();
 	else
 		throw MemoryStreamException(false, s.rpos(), sizeof(utype), s.length());
 
-	handler->createFromStream(s, deferredUserArg);
+	// 旧跟随快照只写了基类字段，不能将下一个控制器的数据读作目标和偏移。
+	if (utype == MoveToPointHandler::MOVE_TYPE_ENTITY)
+		handler->MoveToPointHandler::createFromStream(s, deferredUserArg);
+	else
+		handler->createFromStream(s, deferredUserArg);
 	if (navigation)
 		static_cast<NavigateHandler*>(handler.get())->readNavigationState(s, extendedNavigation);
 	return handler;

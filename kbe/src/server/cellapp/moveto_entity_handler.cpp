@@ -38,7 +38,8 @@ offsetPos_(offsetPos)
 //-------------------------------------------------------------------------------------
 MoveToEntityHandler::MoveToEntityHandler():
 MoveToPointHandler(),
-pTargetID_(0)
+pTargetID_(0),
+offsetPos_(0.f, 0.f, 0.f)
 {
 	updatableName = "MoveToEntityHandler";
 }
@@ -52,14 +53,14 @@ MoveToEntityHandler::~MoveToEntityHandler()
 void MoveToEntityHandler::addToStream(KBEngine::MemoryStream& s)
 {
 	MoveToPointHandler::addToStream(s);
-	s << pTargetID_;
+	s << pTargetID_ << offsetPos_.x << offsetPos_.y << offsetPos_.z;
 }
 
 //-------------------------------------------------------------------------------------
-void MoveToEntityHandler::createFromStream(KBEngine::MemoryStream& s)
+void MoveToEntityHandler::createFromStream(KBEngine::MemoryStream& s, std::string* deferredUserArg)
 {
-	MoveToPointHandler::createFromStream(s);
-	s >> pTargetID_;
+	MoveToPointHandler::createFromStream(s, deferredUserArg);
+	s >> pTargetID_ >> offsetPos_.x >> offsetPos_.y >> offsetPos_.z;
 }
 
 //-------------------------------------------------------------------------------------
