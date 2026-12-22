@@ -382,6 +382,7 @@ success_(false)
 	// 回调路由字段必须在事务开始前解析，BEGIN 失败时才能释放 BaseApp 中等待的回调。
 	// Callback routing fields are parsed before BEGIN so a begin failure can release the waiting BaseApp callback.
 	(*pDatas_) >> sid_ >> callbackID_ >> shouldAutoLoad_;
+	payloadStart_ = pDatas_->rpos();
 }
 
 //-------------------------------------------------------------------------------------
@@ -392,6 +393,10 @@ DBTaskWriteEntity::~DBTaskWriteEntity()
 //-------------------------------------------------------------------------------------
 bool DBTaskWriteEntity::db_thread_process()
 {
+	// 事务回滚不会复原读游标或撤销本地保存的自增 ID。重试必须从同一份输入开始。
+	pDatas_->rpos(payloadStart_);
+	entityDBID_ = EntityDBTask_entityDBID();
+	success_ = false;
 	ScriptDefModule* pModule = EntityDef::findScriptModule(sid_);
 	bool writeEntityLog = (entityDBID_ == 0);
 

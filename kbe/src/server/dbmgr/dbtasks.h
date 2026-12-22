@@ -201,6 +201,7 @@ protected:
 	ENTITY_SCRIPT_UID sid_;
 	CALLBACK_ID callbackID_;
 	int8 shouldAutoLoad_;
+	size_t payloadStart_;
 	bool success_;
 };
 
