@@ -1869,7 +1869,7 @@ bool ClientSDKCXX::writeTypeEnd(std::string typeName, FixedArrayType* pDataType)
 	fileBody() += "\n};\n\n";
 
 	fileBody() += fmt::format("inline bool operator ==(const {}& a, const {}& b)\n{{\n", typeName, typeName);
-	fileBody() += "\treturn a == b";
+	fileBody() += "\treturn a.operator==(b)";
 	fileBody() += ";\n};\n\n";
 	return true;
 }
