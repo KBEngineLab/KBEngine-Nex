@@ -118,7 +118,7 @@ export class MemoryStream
         let buf = new Uint8Array(this.buffer, this.rpos);
         this.rpos += 4;
 
-        return (buf[3] << 24) + (buf[2] << 16) + (buf[1] << 8) + buf[0];
+        return ((buf[3] << 24) | (buf[2] << 16) | (buf[1] << 8) | buf[0]) >>> 0;
     }
 
     ReadInt32(): number
