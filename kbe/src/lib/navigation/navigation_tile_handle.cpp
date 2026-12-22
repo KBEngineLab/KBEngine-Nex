@@ -159,7 +159,7 @@ int NavTileHandle::findStraightPath(int layer, const Position3D& start, const Po
 			}
 
 			//node->PrintNodeInfo();
-			paths.push_back(Position3D((float)node->x * pTilemap->GetTileWidth(), 0, (float)node->y * pTilemap->GetTileWidth()));
+			paths.push_back(Position3D((float)node->x * pTilemap->GetTileWidth(), 0, (float)node->y * pTilemap->GetTileHeight()));
 		};
 
 		// DEBUG_MSG(fmt::format("NavTileHandle::findStraightPath: Solution steps {}\n", steps));
@@ -269,7 +269,7 @@ int NavTileHandle::raycast(int layer, const Position3D& start, const Position3D&
 		if(getMap((*iter).x, (*iter).y) == TILE_STATE_CLOSED)
 			break;
 
-		hitPointVec.push_back(Position3D(float((*iter).x * pTilemap->GetTileWidth()), start.y, float((*iter).y * pTilemap->GetTileWidth())));
+		hitPointVec.push_back(Position3D(float((*iter).x * pTilemap->GetTileWidth()), start.y, float((*iter).y * pTilemap->GetTileHeight())));
 	}
 
 	return 1;
