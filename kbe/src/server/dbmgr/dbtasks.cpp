@@ -2007,7 +2007,8 @@ bool DBTaskQueryEntity::db_thread_process()
 
 			try
 			{
-				pELTable->queryEntity(pdbi_, dbid_, entitylog, pModule->getUType());
+				if (!pELTable->queryEntity(pdbi_, dbid_, entitylog, pModule->getUType()))
+					return false;
 			}
 			catch (std::exception & e)
 			{
@@ -2017,10 +2018,7 @@ bool DBTaskQueryEntity::db_thread_process()
 				{
 					return true;
 				}
-				else
-				{
-					success_ = false;
-				}
+				return false;
 			}
 
 			wasActive_ = true;

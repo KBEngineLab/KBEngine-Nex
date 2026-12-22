@@ -217,13 +217,19 @@ bool KBEEntityLogTablePostgresql::syncToDB(DBInterface* pdbi)
 bool KBEEntityLogTablePostgresql::logEntity(DBInterface* pdbi, const char* ip, uint32 port, DBID dbid,
 	COMPONENT_ID componentID, ENTITY_ID entityID, ENTITY_SCRIPT_UID entityType)
 {
-	// 和 MySQL 一样直接插入；主键冲突表示同一个实体已经有在线记录，调用方会按登录冲突处理。
-	// Insert directly as MySQL does; a primary-key conflict means the entity is already online and is handled as a login conflict.
+	// 重复登记时保留原记录，避免主键异常使同一事务内的回查失败。
 	std::string sql = fmt::format(
 		"INSERT INTO kbe_entitylog(dbid, entityType, entityID, ip, port, componentID, serverGroupID) "
-		"VALUES({}, {}, {}, '{}', {}, {}, {})",
+		"VALUES({}, {}, {}, '{}', {}, {}, {}) "
+		"ON CONFLICT (dbid, entityType) DO NOTHING RETURNING entityID",
 		dbid, entityType, entityID, pg(pdbi)->escapeString(ip, strlen(ip)), port, componentID, (uint64)getUserUID());
-	return pdbi->query(sql);
+	PGresult* result = execSystemTableQuery(pdbi, sql, "KBEEntityLogTablePostgresql::logEntity");
+	if (result == NULL)
+		return false;
+
+	const bool inserted = PQntuples(result) == 1;
+	PQclear(result);
+	return inserted;
 }
 
 // 按 dbid 和实体类型查询实体在线记录。
