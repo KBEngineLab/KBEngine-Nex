@@ -153,27 +153,38 @@ bool BundleBroadcast::broadcast(uint16 port)
 	this->finiMessage();
 	KBE_ASSERT(packets().size() == 1);
 
-	epBroadcast_.sendto(packets()[0]->data(), packets()[0]->length(), htons(port), Network::BROADCAST);
+	auto* packet = packets()[0];
+	const bool broadcastSent = epBroadcast_.sendto(packet->data(), packet->length(), htons(port), Network::BROADCAST) >= 0;
+	if (machine_addresses_.empty())
+		return broadcastSent;
 
-	// 如果指定了地址池，则向所有地址发送消息
-	std::vector< std::string >::iterator addr_iter = machine_addresses_.begin();
-	for (; addr_iter != machine_addresses_.end(); ++addr_iter)
+	// 配置地址可能跨网段，局域网广播成功并不代表已发送给指定的 Machine。
+	bool sent = false;
+	for (const auto& address : machine_addresses_)
 	{
+		u_int32_t uaddress;
+		if (Network::Address::string2ip(address.c_str(), uaddress) != 0)
+		{
+			ERROR_MSG(fmt::format("BundleBroadcast::broadcast: cannot resolve Machine address '{}'\n", address));
+			continue;
+		}
+
 		Network::EndPoint ep;
 		ep.socket(SOCK_DGRAM);
 
 		if (!ep.good())
 		{
 			ERROR_MSG("BundleBroadcast::broadcast: ep error!\n");
-			break;
+			continue;
 		}
 
-		u_int32_t  uaddress;
-		Network::Address::string2ip((*addr_iter).c_str(), uaddress);
-		ep.sendto(packets()[0]->data(), packets()[0]->length(), htons(KBE_MACHINE_BROADCAST_SEND_PORT), uaddress);
+		if (ep.sendto(packet->data(), packet->length(), htons(KBE_MACHINE_BROADCAST_SEND_PORT), uaddress) >= 0)
+			sent = true;
+		else
+			ERROR_MSG(fmt::format("BundleBroadcast::broadcast: send to {} failed, {}\n", address, kbe_strerror()));
 	}
 
-	return true;
+	return sent;
 }
 
 //-------------------------------------------------------------------------------------
