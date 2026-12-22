@@ -591,15 +591,18 @@ int EndPoint::getInterfaceAddressByMAC(const char * mac, u_int32_t & address)
 	}
 
 	// mac地址转换
-	unsigned char macAddress[16] = {0};
+	unsigned char macAddress[6] = {0};
 	unsigned char macAddressIdx = 0;
-	char szTemp[2] = {0};
+	char szTemp[3] = {0};
 	unsigned char szTempIdx = 0;
-	char* pMac = (char*)mac;
-	while(*pMac && macAddressIdx < sizeof(macAddress))
+	const char* pMac = mac;
+	while (*pMac)
 	{
 		if(('a' <= *pMac && *pMac <= 'f') || ('A' <= *pMac && *pMac <= 'F') || ('0' <= *pMac && *pMac <= '9'))
 		{
+			if (macAddressIdx == sizeof(macAddress))
+				return -1;
+
 			szTemp[szTempIdx++] = *pMac;
 			if(szTempIdx > 1)
 			{
@@ -607,9 +610,15 @@ int EndPoint::getInterfaceAddressByMAC(const char * mac, u_int32_t & address)
 				szTempIdx = 0;
 			}
 		}
+		else if (*pMac != ':' && *pMac != '-' && *pMac != '.')
+			return -1;
 
 		++pMac;
 	}
+
+	// MAC 中的零字节也是地址的一部分，必须收齐并比较全部六个字节。
+	if (macAddressIdx != sizeof(macAddress))
+		return -1;
 
 #if KBE_PLATFORM == PLATFORM_WIN32
 
@@ -630,7 +639,8 @@ int EndPoint::getInterfaceAddressByMAC(const char * mac, u_int32_t & address)
 		PIP_ADAPTER_INFO _pIpAdapterInfo = pIpAdapterInfo;
 		while (_pIpAdapterInfo)
 		{
-			if(!strcmp((char*)_pIpAdapterInfo->Address, (char*)macAddress))
+			if (_pIpAdapterInfo->AddressLength == sizeof(macAddress) &&
+				memcmp(_pIpAdapterInfo->Address, macAddress, sizeof(macAddress)) == 0)
 			{
 				IP_ADDR_STRING* pIpAddrString = &(_pIpAdapterInfo->IpAddressList);
 				ret = Address::string2ip(pIpAddrString->IpAddress.String, address);
@@ -709,7 +719,7 @@ int EndPoint::getInterfaceAddressByMAC(const char * mac, u_int32_t & address)
 		{
 			if(!ioctl(fd, SIOCGIFHWADDR, (char *)(&buf[interfaceNum])))
 			{
-				if(!strcmp((char*)buf[interfaceNum].ifr_hwaddr.sa_data, (char*)macAddress))
+				if (memcmp(buf[interfaceNum].ifr_hwaddr.sa_data, macAddress, sizeof(macAddress)) == 0)
 				{
 					if(!ioctl(fd, SIOCGIFADDR, (char *)&buf[interfaceNum]))
 					{
