@@ -434,6 +434,8 @@ bool ClientObject::initCreate()
 		ERROR_MSG("ClientObject::initNetwork: couldn't create a socket\n");
 		Network::EndPoint::reclaimPoolObject(pEndpoint);
 		error_ = C_ERROR_INIT_NETWORK_FAILED;
+		state_ = C_STATE_INIT;
+		locktime(timestamp() + stampsPerSecond());
 		return false;
 	}
 	
