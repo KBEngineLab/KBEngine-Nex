@@ -35,10 +35,9 @@ AStarSearch<NavTileHandle::MapSearchNode> NavTileHandle::astarsearch;
 #define DEBUG_LIST_LENGTHS_ONLY 0
 
 // Returns a random number [0..1)
-static float frand()
+static double frand()
 {
-//	return ((float)(rand() & 0xffff)/(float)0xffff);
-	return (float)rand()/(float)RAND_MAX;
+	return rand() / (RAND_MAX + 1.0);
 }
 
 
@@ -288,16 +287,13 @@ int NavTileHandle::findRandomPointAroundCircle(int layer, const Position3D& cent
 		return NAV_ERROR;
 	}
 	
-	Position3D currpos;
-	
 	for (uint32 i = 0; i < max_points; i++)
 	{
-		float rnd = frand();
-		float a = maxRadius * rnd;						// 半径在maxRadius米内
-		float b = 360.0f * rnd;							// 随机一个角度
-		currpos.x = centerPos.x + (a * cos(b)); 		// 半径 * 正余玄
-		currpos.z = centerPos.z + (a * sin(b));
-		points.push_back(currpos);
+		// 圆面积与半径的平方成正比，按面积均匀采样，方向单独取弧度值。
+		const double radius = maxRadius * sqrt(frand());
+		const double angle = KBE_2PI * frand();
+		points.emplace_back(centerPos.x + float(radius * cos(angle)), centerPos.y,
+			centerPos.z + float(radius * sin(angle)));
 	}
 
 	return (int)points.size();
