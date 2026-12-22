@@ -236,7 +236,7 @@ export namespace DataTypes{
         }
 
         AddToStream(stream: DataTypeWriter, value: any): void {
-            return stream.WriteUint64(value);
+            return stream.WriteUint64(typeof value === "bigint" ? KB_UINT64.fromBigInt(value) : value);
         }
 
         ParseDefaultValueString(value: string): any {
@@ -244,7 +244,7 @@ export namespace DataTypes{
         }
 
         IsSameType(value: any): boolean {
-            return value instanceof KB_UINT64 || typeof value === "bigint";
+            return value instanceof KB_UINT64 || (typeof value === "bigint" && value >= 0n && value < (1n << 64n));
         }
     }
 
@@ -329,7 +329,7 @@ export namespace DataTypes{
         }
 
         AddToStream(stream: DataTypeWriter, value: any): void {
-            return stream.WriteInt64(value);
+            return stream.WriteInt64(typeof value === "bigint" ? KB_INT64.fromBigInt(value) : value);
         }
 
         ParseDefaultValueString(value: string): any {
@@ -337,7 +337,7 @@ export namespace DataTypes{
         }
 
         IsSameType(value: any): boolean {
-            return value instanceof KB_INT64 || typeof value === "bigint";
+            return value instanceof KB_INT64 || (typeof value === "bigint" && value >= -(1n << 63n) && value < (1n << 63n));
         }
     }
 
