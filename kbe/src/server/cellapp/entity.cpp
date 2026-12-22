@@ -6352,8 +6352,10 @@ void Entity::createMovementHandlerFromStream(KBEngine::MemoryStream& s)
 		if (!pControllers_)
 			pControllers_ = new Controllers(id());
 		
-		pTurnController_ = KBEShared_ptr<Controller>(new TurnController(this));
-		pTurnController_->createFromStream(s);
+		auto turn = std::make_shared<TurnController>(this);
+		auto handler = turn->readHandler(s);
+		pTurnController_ = turn;
+		turn->activateHandler(std::move(handler), pTurnController_);
 		pControllers_->add(pTurnController_);
 	}	
 }
