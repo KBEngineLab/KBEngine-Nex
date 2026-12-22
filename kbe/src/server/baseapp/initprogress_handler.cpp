@@ -111,7 +111,8 @@ bool InitProgressHandler::sendRegisterNewApps()
 	{
 		if (++appInfos.count > 10)
 		{
-			ERROR_MSG(fmt::format("InitProgressHandler::sendRegisterNewApps(): connect to {}({}) error!\n"));
+			ERROR_MSG(fmt::format("InitProgressHandler::sendRegisterNewApps(): connect to {}({}) error!\n",
+				COMPONENT_NAME_EX(appInfos.componentType), appInfos.componentID));
 			Baseapp::getSingleton().dispatcher().breakProcessing();
 			return true;
 		}
