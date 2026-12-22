@@ -117,14 +117,14 @@ DBTaskSyncTable::~DBTaskSyncTable()
 //-------------------------------------------------------------------------------------
 bool DBTaskSyncTable::db_thread_process()
 {
-	success_ = !pEntityTable_->syncToDB(pdbi_);
+	success_ = pEntityTable_->syncToDB(pdbi_);
 	return false;
 }
 
 //-------------------------------------------------------------------------------------
 thread::TPTask::TPTaskState DBTaskSyncTable::presentMainThread()
 {
-	pEntityTables_->onTableSyncSuccessfully(pEntityTable_, success_ && transactionCommitted());
+	pEntityTables_->onTableSyncSuccessfully(pEntityTable_, !success_ || !transactionCommitted());
 	return thread::TPTask::TPTASK_STATE_COMPLETED; 
 }
 
