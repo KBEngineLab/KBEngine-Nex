@@ -60,10 +60,13 @@ public:
 	void transactionResult(DBTransactionResult value){ transactionResult_ = value; }
 	DBTransactionResult transactionResult() const { return transactionResult_; }
 	bool transactionCommitted() const { return transactionResult_ == DB_TRANSACTION_COMMITTED; }
+	bool rollbackRequested() const { return rollbackRequested_; }
 
 	uint64 initTime() const{ return initTime_; }
 
 protected:
+	void requestRollback() { rollbackRequested_ = true; }
+	bool rollbackRequested_ = false;
 	DBInterface* pdbi_;
 	uint64 initTime_;
 	// 工作线程在进入主线程回调前写入最终提交状态，回调不得把 UNKNOWN 当作成功或安全重试。

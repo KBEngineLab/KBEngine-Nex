@@ -139,6 +139,7 @@ public:
 				// 历史 DBTask 的布尔返回语义并不统一，保持线程池原行为，仅由异常分类决定是否重试。
 				// Legacy DBTask boolean results are not semantically uniform, so preserve pool behavior and let exception classification alone request retries.
 				thread::TPThread::processTask(pTask);
+				failed = pDBTask->rollbackRequested();
 			}
 			catch (std::exception & e)
 			{

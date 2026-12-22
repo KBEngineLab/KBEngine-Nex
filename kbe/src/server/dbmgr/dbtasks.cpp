@@ -147,30 +147,28 @@ DBTaskExecuteRawDatabaseCommand::~DBTaskExecuteRawDatabaseCommand()
 }
 
 //-------------------------------------------------------------------------------------
-bool DBTaskExecuteRawDatabaseCommand::db_thread_process()
+void DBTask::executeRawCommand(const std::string& command, MemoryStream* result, std::string& error)
 {
-	if (!pdbi_->checkRawDatabaseCommandAllowed(sdatas_, error_))
-		return false;
-
+	// 原始命令可能包含非幂等写操作。保留首个错误供脚本处理，恢复连接后也不自动重放。
 	try
 	{
-		if (!pdbi_->query(sdatas_.data(), (uint32)sdatas_.size(), false, pExecret_))
-		{
-			error_ = pdbi_->getstrerror();
-		}
+		if (!pdbi_->checkRawDatabaseCommandAllowed(command, error))
+			return;
+		if (pdbi_->query(command.data(), (uint32)command.size(), false, result))
+			return;
+		error = pdbi_->getstrerror();
 	}
-	catch (std::exception & e)
+	catch (std::exception& e)
 	{
-		// 异常恢复由实际数据库后端处理，避免把 PostgreSQL 异常错误转换为 MySQL 类型。
-		// Exception recovery is delegated to the active backend to avoid casting PostgreSQL failures to MySQL types.
-		if (pdbi_->processException(e))
-		{
-			return true;
-		}
-
-		error_ = e.what();
+		error = e.what();
+		pdbi_->processException(e);
 	}
+	requestRollback();
+}
 
+bool DBTaskExecuteRawDatabaseCommand::db_thread_process()
+{
+	executeRawCommand(sdatas_, pExecret_, error_);
 	return false;
 }
 
@@ -200,28 +198,7 @@ DBTaskExecuteRawDatabaseCommandByEntity::~DBTaskExecuteRawDatabaseCommandByEntit
 //-------------------------------------------------------------------------------------
 bool DBTaskExecuteRawDatabaseCommandByEntity::db_thread_process()
 {
-	if (!pdbi_->checkRawDatabaseCommandAllowed(sdatas_, error_))
-		return false;
-
-	try
-	{
-		if (!pdbi_->query(sdatas_.data(), (uint32)sdatas_.size(), false, pExecret_))
-		{
-			error_ = pdbi_->getstrerror();
-		}
-	}
-	catch (std::exception & e)
-	{
-		// 实体原始命令和普通命令必须使用相同的后端恢复语义，否则非 MySQL 后端会产生未定义行为。
-		// Entity-scoped raw commands use the same backend recovery semantics to prevent undefined behavior outside MySQL.
-		if (pdbi_->processException(e))
-		{
-			return true;
-		}
-
-		error_ = e.what();
-	}
-
+	executeRawCommand(sdatas_, pExecret_, error_);
 	return false;
 }
 
@@ -290,7 +267,8 @@ thread::TPTask::TPTaskState DBTaskExecuteRawDatabaseCommandByEntity::presentMain
 //-------------------------------------------------------------------------------------
 thread::TPTask::TPTaskState DBTaskExecuteRawDatabaseCommandByEntity::presentMainThreadFailed()
 {
-	error_ = transactionFailureError();
+	if (error_.empty())
+		error_ = transactionFailureError();
 	pExecret_->clear(false);
 	return presentMainThreadCommitted();
 }
@@ -360,7 +338,8 @@ thread::TPTask::TPTaskState DBTaskExecuteRawDatabaseCommand::presentMainThreadCo
 //-------------------------------------------------------------------------------------
 thread::TPTask::TPTaskState DBTaskExecuteRawDatabaseCommand::presentMainThreadFailed()
 {
-	error_ = transactionFailureError();
+	if (error_.empty())
+		error_ = transactionFailureError();
 	pExecret_->clear(false);
 	return presentMainThreadCommitted();
 }

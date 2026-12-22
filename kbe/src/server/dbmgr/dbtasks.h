@@ -76,6 +76,7 @@ public:
 
 protected:
 	std::string transactionFailureError() const;
+	void executeRawCommand(const std::string& command, MemoryStream* result, std::string& error);
 	void bindRouteComponent(COMPONENT_ID componentID) { routeComponentID_ = componentID; }
 
 	MemoryStream* pDatas_;
