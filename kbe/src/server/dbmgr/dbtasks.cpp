@@ -19,6 +19,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 */
 
 #include "dbtasks.h"
+#include <stdexcept>
 #include "dbmgr.h"
 #include "buffered_dbtasks.h"
 #include "network/common.h"
@@ -947,6 +948,7 @@ DBTaskCreateMailAccount::~DBTaskCreateMailAccount()
 //-------------------------------------------------------------------------------------
 bool DBTaskCreateMailAccount::db_thread_process()
 {
+	success_ = false;
 	ACCOUNT_INFOS info;
 	if(accountName_.size() == 0)
 	{
@@ -954,22 +956,15 @@ bool DBTaskCreateMailAccount::db_thread_process()
 		return false;
 	}
 
-	// 寻找dblog是否有此账号， 如果有则创建失败
+	// 未激活账号只需重发激活邮件，不能重新分配 DBID。
 	EntityTables& entityTables = EntityTables::findByInterfaceName(pdbi_->name());
 	KBEAccountTable* pTable = static_cast<KBEAccountTable*>(entityTables.findKBETable(KBE_TABLE_PERFIX "_accountinfos"));
 	KBE_ASSERT(pTable);
 	
 	info.flags = 0;
-	if(pTable->queryAccount(pdbi_, accountName_, info)  && (info.flags & ACCOUNT_FLAG_NOT_ACTIVATED) <= 0)
-	{
-		if(pdbi_->getlasterror() > 0)
-		{
-			WARNING_MSG(fmt::format("DBTaskCreateMailAccount::db_thread_process(): queryAccount error: {}\n", 
-				pdbi_->getstrerror()));
-		}
-
+	const bool exists = pTable->queryAccount(pdbi_, accountName_, info);
+	if (exists && !(info.flags & ACCOUNT_FLAG_NOT_ACTIVATED))
 		return false;
-	}
 
 	// 生成激活码并存储激活码到数据库
 	// 发送smtp邮件到邮箱， 用户点击确认后即可激活
@@ -977,29 +972,28 @@ bool DBTaskCreateMailAccount::db_thread_process()
 	KBEEmailVerificationTable* pTable1 = static_cast<KBEEmailVerificationTable*>(entityTables.findKBETable(KBE_TABLE_PERFIX "_email_verification"));
 	KBE_ASSERT(pTable1);
 	
-	info.datas = getdatas_;
-	info.name = registerName_;
-	info.password = password_;
-	info.flags |= ACCOUNT_FLAG_NOT_ACTIVATED; 
-	info.email = info.name;
-	info.dbid = KBEngine::genUUID64();
+	if (!exists)
+	{
+		info.datas = getdatas_;
+		info.name = registerName_;
+		info.password = password_;
+		info.flags |= ACCOUNT_FLAG_NOT_ACTIVATED;
+		info.email = info.name;
+		info.dbid = KBEngine::genUUID64();
 
-	try
-	{
-		pTable->logAccount(pdbi_, info);
-	}
-	catch (...)
-	{
-		WARNING_MSG(fmt::format("DBTaskCreateMailAccount::db_thread_process(): logAccount(" KBE_TABLE_PERFIX "_accountinfos) error: {}\n{}\n", 
-			pdbi_->getstrerror(), pdbi_->lastquery()));
+		if (!pTable->logAccount(pdbi_, info))
+			throw std::runtime_error("DBTaskCreateMailAccount: account insert failed");
 	}
 
-	password_ = KBE_MD5::getDigest(password_.data(), (int)password_.length());
+	// 两次写入交给 DBThread 统一提交或回滚，异常重试前保留原始输入。
+	const std::string digest = KBE_MD5::getDigest(password_.data(), (int)password_.length());
+	if (!pTable1->logAccount(pdbi_, (int8)KBEEmailVerificationTable::V_TYPE_CREATEACCOUNT,
+		registerName_, digest, codestr))
+		throw std::runtime_error("DBTaskCreateMailAccount: verification insert failed");
+
+	password_ = digest;
 	getdatas_ = codestr;
-
-	success_ = pTable1->logAccount(pdbi_, (int8)KBEEmailVerificationTable::V_TYPE_CREATEACCOUNT, 
-		registerName_, password_, getdatas_);
-
+	success_ = true;
 	return false;
 }
 
@@ -1015,7 +1009,7 @@ thread::TPTask::TPTaskState DBTaskCreateMailAccount::presentMainThreadCommitted(
 	if(!success_)
 		failedcode = transactionCommitted() ? SERVER_ERR_ACCOUNT_CREATE_FAILED : SERVER_ERR_DB;
 
-	(*pBundle) << failedcode << registerName_ << password_;
+	(*pBundle) << failedcode << registerName_ << (success_ ? password_ : std::string());
 	(*pBundle).appendBlob(getdatas_);
 
 	if(!this->send(pBundle))
