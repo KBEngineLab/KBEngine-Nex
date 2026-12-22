@@ -76,6 +76,7 @@ struct Pending
 	SPACE_ID space = 0;
 	uint64 routeVersion = 0;
 	uint64 deadline = 0;
+	int dbInterface = -1;
 
 	bool waitsOn(uint64 connection) const { return request && session == connection; }
 	bool matches(uint64 connection, RequestID receipt) const

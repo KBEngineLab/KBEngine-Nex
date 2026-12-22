@@ -1575,32 +1575,21 @@ void Entity::requestWriteToDB(void* data, void* extra1, void* extra2, bool autoA
 	if(extra1 != NULL && (*static_cast<int*>(extra1)) != -1)
 		shouldAutoLoad = (*static_cast<int*>(extra1)) > 0 ? 1 : 0;
 
+	int targetInterface = dbInterfaceIndex_;
 	if (extra2)
 	{
 		if (strlen(static_cast<char*>(extra2)) > 0)
 		{
 			DBInterfaceInfo* pDBInterfaceInfo = g_kbeSrvConfig.dbInterface(static_cast<char*>(extra2));
-			if (pDBInterfaceInfo->isPure)
+			if (!pDBInterfaceInfo || pDBInterfaceInfo->isPure || pDBInterfaceInfo->index < 0)
 			{
-				ERROR_MSG(fmt::format("Entity::writeToDB: dbInterface({}) is a pure database does not support Entity! "
-					"kbengine[_defs].xml->dbmgr->databaseInterfaces->*->pure\n",
+				ERROR_MSG(fmt::format("Entity::writeToDB: invalid entity database interface({})!\n",
 					static_cast<char*>(extra2)));
-
+				if (pyCallback)
+					invokeWriteToDBCallback(callbackMgr().save(pyCallback), false);
 				return;
 			}
-
-			int dbInterfaceIndex = pDBInterfaceInfo->index;
-			if (dbInterfaceIndex >= 0)
-			{
-				dbInterfaceIndex_ = dbInterfaceIndex;
-			}
-			else
-			{
-				ERROR_MSG(fmt::format("Entity::writeToDB: not found dbInterface({})!\n",
-					static_cast<char*>(extra2)));
-
-				return;
-			}
+			targetInterface = pDBInterfaceInfo->index;
 		}
 	}
 
@@ -1622,6 +1611,8 @@ void Entity::requestWriteToDB(void* data, void* extra1, void* extra2, bool autoA
 	{
 		WARNING_MSG(fmt::format("{}::writeToDB(): is archiveing! entityid={}, dbid={}.\n",
 			this->scriptName(), this->id(), this->dbid()));
+		if (pyCallback)
+			invokeWriteToDBCallback(callbackMgr().save(pyCallback), false);
 		return;
 	}
 
@@ -1639,7 +1630,7 @@ void Entity::requestWriteToDB(void* data, void* extra1, void* extra2, bool autoA
 	{
 		isArchiveing_ = true;
 		// 与有 Cell 的路径一样，归档被否决时保留 NEXT_ONLY，供下一轮重试。
-		onCellWriteToDBCompleted(callbackID, shouldAutoLoad, -1, nullptr, consumeNextArchive);
+		onCellWriteToDBCompleted(callbackID, shouldAutoLoad, targetInterface, nullptr, consumeNextArchive);
 		return;
 	}
 
@@ -1655,7 +1646,7 @@ void Entity::requestWriteToDB(void* data, void* extra1, void* extra2, bool autoA
 	const auto deadline = timestamp() + 5 * stampsPerSecond();
 	const auto request = Baseapp::getSingleton().trackCellArchive(session, id(), deadline);
 	pendingCellArchive_ = {session, request, callbackID, shouldAutoLoad, consumeNextArchive, spaceID(),
-		cellBackupGeneration_, deadline};
+		cellBackupGeneration_, deadline, targetInterface};
 	auto* bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
 	bundle->newMessage(CellappInterface::reqWriteToDBFromBaseapp);
 	CellArchive::Request{id(), request, spaceID(), shouldAutoLoad}.write(*bundle);
@@ -1730,7 +1721,8 @@ void Entity::onCellArchiveReply(Network::Channel& channel, const CellArchive::Re
 			invokeWriteToDBCallback(archive.callback, false);
 		return;
 	}
-	onCellWriteToDBCompleted(archive.callback, reply.id ? archive.shouldAutoLoad : reply.shouldAutoLoad, reply.dbInterface,
+	onCellWriteToDBCompleted(archive.callback, reply.id ? archive.shouldAutoLoad : reply.shouldAutoLoad,
+		reply.id ? archive.dbInterface : reply.dbInterface,
 		&source, archive.consumeNextArchive);
 }
 
@@ -1848,9 +1840,6 @@ void Entity::onCellWriteToDBCompleted(CALLBACK_ID callbackID, int8 shouldAutoLoa
 		return;
 	}
 
-	if (dbInterfaceIndex >= 0)
-		dbInterfaceIndex_ = dbInterfaceIndex;
-
 	hasDB(true);
 	
 	onWriteToDB();
@@ -1891,6 +1880,7 @@ void Entity::onCellWriteToDBCompleted(CALLBACK_ID callbackID, int8 shouldAutoLoa
 
 	// 有显式回调或自动加载设置时不能跳过 DBMgr，否则没有回执或设置不会更新。
 	if (dbid() > 0 && !callbackID && shouldAutoLoad < 0 &&
+		(dbInterfaceIndex < 0 || dbInterfaceIndex == dbInterfaceIndex_) &&
 		memcmp(persistentDigest_, digest, sizeof(persistentDigest_)) == 0)
 	{
 		isArchiveing_ = false;
@@ -1913,6 +1903,9 @@ void Entity::onCellWriteToDBCompleted(CALLBACK_ID callbackID, int8 shouldAutoLoa
 	// 无脚本回调时也需要独立的回执编号，避免不同批次的自动存档混用同一个 0。
 	if (!callbackID)
 		callbackID = callbackMgr().save(Py_None);
+	// 等待 Cell 快照期间，拒绝或取消的请求不能改变已受理请求的目标库。
+	if (dbInterfaceIndex >= 0)
+		dbInterfaceIndex_ = dbInterfaceIndex;
 	(*pBundle) << g_componentID;
 	(*pBundle) << this->id();
 	(*pBundle) << this->dbid();
