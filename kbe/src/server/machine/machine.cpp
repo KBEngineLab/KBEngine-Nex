@@ -1685,12 +1685,11 @@ void Machine::onSignalled(int sigNum)
 
 //-------------------------------------------------------------------------------------
 #if KBE_PLATFORM != PLATFORM_WIN32
-uint16 Machine::startLinuxProcess(int32 uid, COMPONENT_TYPE componentType, uint64 cid, uint16 gus, 
+pid_t Machine::startLinuxProcess(int32 uid, COMPONENT_TYPE componentType, uint64 cid, uint16 gus,
 	std::string& KBE_ROOT, std::string& KBE_RES_PATH, std::string& KBE_BIN_PATH)
 {
-	uint16 childpid;
-
-	if ((childpid = fork()) == 0)
+	const pid_t childpid = fork();
+	if (childpid == 0)
 	{
 		if (setuid(uid) == -1)
 		{
