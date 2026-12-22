@@ -133,12 +133,12 @@ bool RotatorHandler::update()
 	else if (deltaYaw < -KBE_PI)
 		deltaYaw = (float)((double)deltaYaw + KBE_2PI);
 
-	if (fabs(deltaYaw) < velocity_)
+	if (fabs(deltaYaw) <= velocity_)
 	{
 		deltaYaw = 0.f;
 		currDir.yaw(dstDir.yaw());
 	}
-	else if (fabs(deltaYaw) > velocity_)
+	else
 	{
 		deltaYaw = KBEClamp(deltaYaw, -velocity_, velocity_);
 		currDir.yaw(currDir.yaw() + deltaYaw);
