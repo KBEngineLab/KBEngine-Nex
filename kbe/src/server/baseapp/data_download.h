@@ -26,6 +26,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "common/memorystream.h"
 #include "thread/threadtask.h"
 #include "network/message_handler.h"
+#include <fstream>
 
 namespace KBEngine{
 
@@ -109,6 +110,7 @@ public:
 	virtual int8 type();
 protected:
 	std::string path_;
+	std::ifstream file_;
 	
 };
 

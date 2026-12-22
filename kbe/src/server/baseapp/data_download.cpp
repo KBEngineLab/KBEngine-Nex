@@ -238,8 +238,15 @@ FileDataDownload::FileDataDownload(PyObjectPtr objptr,
 							const std::string & descr, int16 id):
 DataDownload(objptr, descr, id)
 {
-	path_ = PyUnicode_AsUTF8AndSize(objptr.get(), NULL);
-	stream_ = new char[65537];
+	const char* path = PyUnicode_AsUTF8(objptr.get());
+	if (!path)
+	{
+		SCRIPT_ERROR_CHECK();
+		error_ = true;
+		return;
+	}
+	path_ = path;
+	stream_ = new char[65535];
 }
 
 //-------------------------------------------------------------------------------------
@@ -250,29 +257,30 @@ FileDataDownload::~FileDataDownload()
 //-------------------------------------------------------------------------------------
 bool FileDataDownload::process()
 {
-	ResourceObjectPtr fptr = Resmgr::getSingleton().openResource(path_.c_str(), "rb");
-	if(fptr == NULL || !fptr->valid())
-	{
-		ERROR_MSG(fmt::format("FileDataDownload::process(): can't open {}.\n", 
-			Resmgr::getSingleton().matchRes(path_).c_str()));
-		
-		error_ = true;
+	if (error_)
 		return false;
-	}
 
-	FileObject* f = static_cast<FileObject*>(fptr.get());
-	if(totalBytes_ == 0)
+	// 资源池按路径共享读指针。每个任务单独打开一次，后续分块顺序读，不受缓存过期时间影响。
+	if (!file_.is_open())
 	{
-		f->seek(0, SEEK_END);
-		totalBytes_ = f->tell();
+		file_.open(Resmgr::getSingleton().matchRes(path_), std::ios::binary | std::ios::ate);
+		const std::streamoff size = file_.tellg();
+		if (size < 0 || size > UINT32_MAX || !file_.seekg(0))
+		{
+			ERROR_MSG(fmt::format("FileDataDownload::process: cannot read {} (size={}).\n", path_, size));
+			error_ = true;
+			return false;
+		}
+		totalBytes_ = static_cast<uint32>(size);
 	}
 
-	f->seek(totalSentBytes_, SEEK_SET);
-	remainSent_ = f->read(stream_, 65535);
+	constexpr uint32 chunkSize = 65535;
+	remainSent_ = std::min(chunkSize, totalBytes_ - totalSentBytes_);
 	currSent_ = 0;
-
-	if(remainSent_ == 0)
-		remainSent_ = totalBytes_ - totalSentBytes_;
+	if (remainSent_ > 0 && !file_.read(stream_, remainSent_))
+		error_ = true;
+	if (error_ || totalSentBytes_ + remainSent_ == totalBytes_)
+		file_.close();
 
 	return false;
 }
