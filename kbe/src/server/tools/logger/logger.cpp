@@ -420,6 +420,13 @@ void Logger::registerLogWatcher(Network::Channel* pChannel, KBEngine::MemoryStre
 }
 
 //-------------------------------------------------------------------------------------
+void Logger::onChannelDeregister(Network::Channel* pChannel)
+{
+	logWatchers_.erase(pChannel->addr());
+	PythonApp::onChannelDeregister(pChannel);
+}
+
+//-------------------------------------------------------------------------------------
 void Logger::deregisterLogWatcher(Network::Channel* pChannel, KBEngine::MemoryStream& s)
 {
 	if (!validateManagementAdminToken(pChannel, s, "deregisterLogWatcher"))

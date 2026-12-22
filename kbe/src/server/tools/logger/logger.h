@@ -82,6 +82,7 @@ public:
 		COMPONENT_ID componentID);
 
 	~Logger();
+	void onChannelDeregister(Network::Channel* pChannel) override;
 	
 	bool run();
 	
