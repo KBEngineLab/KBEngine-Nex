@@ -21,6 +21,7 @@ public:
 		return "typescript";
 	}
 
+	bool validateDefinitions() const override;
 	virtual bool create(const std::string& path);
 	virtual bool writeTypes();
 	virtual bool saveFile(bool overwrite = true);
@@ -98,10 +99,6 @@ public:
 	virtual bool writeTypeItemType_DOUBLE(const std::string& itemName, const std::string& childItemName);
 	virtual bool writeTypeItemType_STRING(const std::string& itemName, const std::string& childItemName);
 	virtual bool writeTypeItemType_UNICODE(const std::string& itemName, const std::string& childItemName);
-	virtual bool writeTypeItemType_PYTHON(const std::string& itemName, const std::string& childItemName);
-	virtual bool writeTypeItemType_PY_DICT(const std::string& itemName, const std::string& childItemName);
-	virtual bool writeTypeItemType_PY_TUPLE(const std::string& itemName, const std::string& childItemName);
-	virtual bool writeTypeItemType_PY_LIST(const std::string& itemName, const std::string& childItemName);
 	virtual bool writeTypeItemType_BLOB(const std::string& itemName, const std::string& childItemName);
 	virtual bool writeTypeItemType_ARRAY(const std::string& itemName, const std::string& childItemName, DataType* pDataType);
 	virtual bool writeTypeItemType_FIXED_DICT(const std::string& itemName, const std::string& childItemName, DataType* pDataType);

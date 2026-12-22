@@ -21,6 +21,65 @@ static bool isBuiltinRpcArgument(const DataType* pDataType)
 	return pDataType->type() == DATA_TYPE_DIGIT || pDataType->type() == DATA_TYPE_BLOB;
 }
 
+// 别名和原类型共用 DataType。数组和字典的读写依赖成员类型，需要检查到最内层。
+static const DataType* findPythonType(DataType* pDataType)
+{
+	switch (pDataType->type())
+	{
+	case DATA_TYPE_PYTHON:
+	case DATA_TYPE_PYDICT:
+	case DATA_TYPE_PYTUPLE:
+	case DATA_TYPE_PYLIST:
+		return pDataType;
+	case DATA_TYPE_FIXEDARRAY:
+		return findPythonType(static_cast<FixedArrayType*>(pDataType)->getDataType());
+	case DATA_TYPE_FIXEDDICT:
+		for (const auto& field : static_cast<FixedDictType*>(pDataType)->getKeyTypes())
+		{
+			if (const DataType* pythonType = findPythonType(field.second->dataType))
+				return pythonType;
+		}
+		break;
+	}
+
+	return nullptr;
+}
+
+static bool validateClientTypes(ScriptDefModule* module)
+{
+	for (const auto& property : module->getClientPropertyDescriptions())
+	{
+		if (const DataType* pythonType = findPythonType(property.second->getDataType()))
+		{
+			ERROR_MSG(fmt::format("ClientSDKTypeScript::validateDefinitions(): {}.Properties.{} type {} nonsupport!\n",
+				module->getName(), property.second->getName(), pythonType->getName()));
+			return false;
+		}
+	}
+
+	const auto checkMethods = [module](const char* section, const ScriptDefModule::METHODDESCRIPTION_MAP& methods)
+	{
+		for (const auto& method : methods)
+		{
+			const auto& args = method.second->getArgTypes();
+			for (size_t i = 0; i < args.size(); ++i)
+			{
+				if (const DataType* pythonType = findPythonType(args[i]))
+				{
+					ERROR_MSG(fmt::format("ClientSDKTypeScript::validateDefinitions(): {}.{}.{} arg{} type {} nonsupport!\n",
+						module->getName(), section, method.second->getName(), i + 1, pythonType->getName()));
+					return false;
+				}
+			}
+		}
+		return true;
+	};
+
+	return checkMethods("ClientMethods", module->getClientMethodDescriptions()) &&
+		checkMethods("BaseMethods", module->getBaseExposedMethodDescriptions()) &&
+		checkMethods("CellMethods", module->getCellExposedMethodDescriptions());
+}
+
 //-------------------------------------------------------------------------------------
 ClientSDKTypeScript::ClientSDKTypeScript():
 	ClientSDK(),
@@ -84,22 +143,6 @@ std::string ClientSDKTypeScript::typeToType(const std::string& type)
 	else if (type == "UNICODE")
 	{
 		return "string";
-	}
-	else if (type == "PYTHON")
-	{
-		return "Uint8Array";
-	}
-	else if (type == "PY_DICT")
-	{
-		return "Uint8Array";
-	}
-	else if (type == "PY_TUPLE")
-	{
-		return "Uint8Array";
-	}
-	else if (type == "PY_LIST")
-	{
-		return "Uint8Array";
 	}
 	else if (type == "BLOB")
 	{
@@ -210,6 +253,19 @@ bool ClientSDKTypeScript::saveFile(bool overwrite)
 }
 
 //-------------------------------------------------------------------------------------
+bool ClientSDKTypeScript::validateDefinitions() const
+{
+	// 组件也有独立的脚本模块；只检查实体会遗漏组件暴露给客户端的方法。
+	for (const auto& module : EntityDef::getScriptModules())
+	{
+		if (!validateClientTypes(module.get()))
+			return false;
+	}
+
+	return true;
+}
+
+//-------------------------------------------------------------------------------------
 bool ClientSDKTypeScript::create(const std::string& path)
 {
 	basepath_ = path;
@@ -290,6 +346,10 @@ bool ClientSDKTypeScript::writeTypes()
 
 		DataType* pDataType = iter->second.get();
 
+		// types.xml 也包含仅由服务端使用的类型，不为这些 Python 类型生成客户端声明和读写代码。
+		if (findPythonType(pDataType))
+			continue;
+
 		if (pDataType->type() == DATA_TYPE_FIXEDDICT)
 		{
 			FixedDictType* pFixedDictType = static_cast<FixedDictType*>(pDataType);
@@ -363,26 +423,6 @@ bool ClientSDKTypeScript::writeTypes()
 				else if (type == "UNICODE")
 				{
 					if (!writeTypeItemType_UNICODE(itemTypeName, itemTypeAliasName))
-						return false;
-				}
-				else if (type == "PYTHON")
-				{
-					if (!writeTypeItemType_PYTHON(itemTypeName, itemTypeAliasName))
-						return false;
-				}
-				else if (type == "PY_DICT")
-				{
-					if (!writeTypeItemType_PY_DICT(itemTypeName, itemTypeAliasName))
-						return false;
-				}
-				else if (type == "PY_TUPLE")
-				{
-					if (!writeTypeItemType_PY_TUPLE(itemTypeName, itemTypeAliasName))
-						return false;
-				}
-				else if (type == "PY_LIST")
-				{
-					if (!writeTypeItemType_PY_LIST(itemTypeName, itemTypeAliasName))
 						return false;
 				}
 				else if (type == "BLOB")
@@ -503,9 +543,9 @@ bool ClientSDKTypeScript::writeTypes()
 	DataTypes::UID_DATATYPE_MAP::const_iterator customDtiter = customDataTypes.begin();
 	for (; customDtiter != customDataTypes.end(); ++customDtiter)
 	{
-		const DataType* customDataTypes = customDtiter->second;
+		DataType* customDataTypes = customDtiter->second;
 
-		if (customDataTypes->aliasName()[0] == '_')
+		if (customDataTypes->aliasName()[0] == '_' || findPythonType(customDataTypes))
 			continue;
 
 		if (!writeCustomDataType(customDataTypes))
@@ -1228,7 +1268,6 @@ export default class EntityDef {
 		EntityDef.datatypes.set("VECTOR2", new DataTypes.DATATYPE_VECTOR2());
 		EntityDef.datatypes.set("VECTOR3", new DataTypes.DATATYPE_VECTOR3());
 		EntityDef.datatypes.set("VECTOR4", new DataTypes.DATATYPE_VECTOR4());
-		EntityDef.datatypes.set("PYTHON", new DataTypes.DATATYPE_PYTHON());
 		EntityDef.datatypes.set("UNICODE", new DataTypes.DATATYPE_UNICODE());
 		EntityDef.datatypes.set("ENTITYCALL", new DataTypes.DATATYPE_ENTITYCALL());
 		EntityDef.datatypes.set("BLOB", new DataTypes.DATATYPE_BLOB());
@@ -1292,6 +1331,10 @@ bool ClientSDKTypeScript::writeEntityDefsModuleInitDefTypesEnd()
 //-------------------------------------------------------------------------------------
 bool ClientSDKTypeScript::writeEntityDefsModuleInitDefType(const DataType* pDataType)
 {
+	// 四种 Python 类型共用协议 ID，按别名查找未注册的处理器会把 undefined 写入同一项。
+	if (findPythonType(const_cast<DataType*>(pDataType)))
+		return true;
+
 	uint16 typeID = datatype2id(pDataType->getName());
 	if (typeID == 0 || strcmp(pDataType->getName(), "FIXED_DICT") == 0 || strcmp(pDataType->getName(), "ARRAY") == 0)
 	{
@@ -2478,8 +2521,7 @@ bool ClientSDKTypeScript::writeTypeItemType_AliasName(const std::string& itemNam
 		std::string ntype = typeToType(childItemName);
 		sourcefileBody_ += fmt::format("{}; \n", ntype);
 	}
-	else if (childItemName == "PYTHON" || childItemName == "PY_DICT" || childItemName == "PY_TUPLE" || 
-		childItemName == "PY_LIST" || childItemName == "ENTITYCALL" || childItemName == "BLOB")
+	else if (childItemName == "ENTITYCALL" || childItemName == "BLOB")
 	{
 		std::string ntype = "Uint8Array";
 		sourcefileBody_ += fmt::format("{}; \n", ntype);
@@ -2618,30 +2660,6 @@ bool ClientSDKTypeScript::writeTypeItemType_UNICODE(const std::string& itemName,
 {
 	sourcefileBody_ += fmt::format("\tpublic {}:string = \"\";\n", itemName);
 	return true;
-}
-
-//-------------------------------------------------------------------------------------
-bool ClientSDKTypeScript::writeTypeItemType_PYTHON(const std::string& itemName, const std::string& childItemName)
-{
-	return writeTypeItemType_BLOB(itemName, childItemName);
-}
-
-//-------------------------------------------------------------------------------------
-bool ClientSDKTypeScript::writeTypeItemType_PY_DICT(const std::string& itemName, const std::string& childItemName)
-{
-	return writeTypeItemType_BLOB(itemName, childItemName);
-}
-
-//-------------------------------------------------------------------------------------
-bool ClientSDKTypeScript::writeTypeItemType_PY_TUPLE(const std::string& itemName, const std::string& childItemName)
-{
-	return writeTypeItemType_BLOB(itemName, childItemName);
-}
-
-//-------------------------------------------------------------------------------------
-bool ClientSDKTypeScript::writeTypeItemType_PY_LIST(const std::string& itemName, const std::string& childItemName)
-{
-	return writeTypeItemType_BLOB(itemName, childItemName);
 }
 
 //-------------------------------------------------------------------------------------

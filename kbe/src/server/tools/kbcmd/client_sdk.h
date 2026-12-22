@@ -46,6 +46,7 @@ public:
 		return "unknown";
 	}
 
+	virtual bool validateDefinitions() const { return true; }
 	virtual bool create(const std::string& path);
 
 	virtual void onCreateEntityModuleFileName(const std::string& moduleName);

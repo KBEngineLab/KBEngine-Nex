@@ -235,21 +235,21 @@ int process_make_client_sdk(int argc, char* argv[], const std::string clientType
 		compressionfile = tmpvec[1];
 	}
 
-	if (script::PyPlatform::pathExists(path) && !script::PyPlatform::rmdir(path)) {
-		ERROR_MSG(fmt::format("app::initialize(): delete directorys({}) error!\n", path));
-	}
-
 	ClientSDK* pClientSDK = ClientSDK::createClientSDK(clientType);
 	
-	int ret = 0;
+	int ret = -1;
 
 	if (pClientSDK)
 	{
 		try
 		{
-			if (!pClientSDK->create(path))
+			// 先检查目标语言能否表示这些定义，校验失败时保留上次生成的 SDK。
+			if (pClientSDK->validateDefinitions())
 			{
-				ret = -1;
+				if (script::PyPlatform::pathExists(path) && !script::PyPlatform::rmdir(path))
+					ERROR_MSG(fmt::format("app::initialize(): delete directorys({}) error!\n", path));
+				else if (pClientSDK->create(path))
+					ret = 0;
 			}
 		}
 		catch (std::exception &err)
@@ -260,11 +260,10 @@ int process_make_client_sdk(int argc, char* argv[], const std::string clientType
 	else
 	{
 		ERROR_MSG(fmt::format("app::initialize(): create clientsdk error! nonsupport type={}\n", clientType));
-		ret = -1;
 	}
 
 	// 开始打包
-	if (compressionfile.size() > 0)
+	if (ret == 0 && compressionfile.size() > 0)
 	{
 		if (compressionType == 1)
 		{
@@ -293,7 +292,7 @@ int process_make_client_sdk(int argc, char* argv[], const std::string clientType
 	}
 
 	app.finalise();
-	INFO_MSG(fmt::format("{}({}) has shut down. ClientSDK={}\n", COMPONENT_NAME_EX(g_componentType), g_componentID, (pClientSDK ? pClientSDK->good() : false)));
+	INFO_MSG(fmt::format("{}({}) has shut down. ClientSDK={}\n", COMPONENT_NAME_EX(g_componentType), g_componentID, ret == 0 && pClientSDK->good()));
 
 	// 如果还有日志未同步完成， 这里会继续同步完成才结束
 	DebugHelper::getSingleton().finalise();
