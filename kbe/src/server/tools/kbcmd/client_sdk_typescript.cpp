@@ -22,7 +22,7 @@ static bool isBuiltinRpcArgument(const DataType* pDataType)
 }
 
 // 别名和原类型共用 DataType。数组和字典的读写依赖成员类型，需要检查到最内层。
-static const DataType* findPythonType(DataType* pDataType)
+static const DataType* findUnsupportedType(DataType* pDataType)
 {
 	switch (pDataType->type())
 	{
@@ -30,14 +30,15 @@ static const DataType* findPythonType(DataType* pDataType)
 	case DATA_TYPE_PYDICT:
 	case DATA_TYPE_PYTUPLE:
 	case DATA_TYPE_PYLIST:
+	case DATA_TYPE_ENTITYCALL:
 		return pDataType;
 	case DATA_TYPE_FIXEDARRAY:
-		return findPythonType(static_cast<FixedArrayType*>(pDataType)->getDataType());
+		return findUnsupportedType(static_cast<FixedArrayType*>(pDataType)->getDataType());
 	case DATA_TYPE_FIXEDDICT:
 		for (const auto& field : static_cast<FixedDictType*>(pDataType)->getKeyTypes())
 		{
-			if (const DataType* pythonType = findPythonType(field.second->dataType))
-				return pythonType;
+			if (const DataType* unsupported = findUnsupportedType(field.second->dataType))
+				return unsupported;
 		}
 		break;
 	}
@@ -49,10 +50,10 @@ static bool validateClientTypes(ScriptDefModule* module)
 {
 	for (const auto& property : module->getClientPropertyDescriptions())
 	{
-		if (const DataType* pythonType = findPythonType(property.second->getDataType()))
+		if (const DataType* unsupported = findUnsupportedType(property.second->getDataType()))
 		{
 			ERROR_MSG(fmt::format("ClientSDKTypeScript::validateDefinitions(): {}.Properties.{} type {} nonsupport!\n",
-				module->getName(), property.second->getName(), pythonType->getName()));
+				module->getName(), property.second->getName(), unsupported->getName()));
 			return false;
 		}
 	}
@@ -64,10 +65,10 @@ static bool validateClientTypes(ScriptDefModule* module)
 			const auto& args = method.second->getArgTypes();
 			for (size_t i = 0; i < args.size(); ++i)
 			{
-				if (const DataType* pythonType = findPythonType(args[i]))
+				if (const DataType* unsupported = findUnsupportedType(args[i]))
 				{
 					ERROR_MSG(fmt::format("ClientSDKTypeScript::validateDefinitions(): {}.{}.{} arg{} type {} nonsupport!\n",
-						module->getName(), section, method.second->getName(), i + 1, pythonType->getName()));
+						module->getName(), section, method.second->getName(), i + 1, unsupported->getName()));
 					return false;
 				}
 			}
@@ -346,8 +347,8 @@ bool ClientSDKTypeScript::writeTypes()
 
 		DataType* pDataType = iter->second.get();
 
-		// types.xml 也包含仅由服务端使用的类型，不为这些 Python 类型生成客户端声明和读写代码。
-		if (findPythonType(pDataType))
+		// 仅服务端使用的类型无需生成客户端声明和读写代码。
+		if (findUnsupportedType(pDataType))
 			continue;
 
 		if (pDataType->type() == DATA_TYPE_FIXEDDICT)
@@ -545,7 +546,7 @@ bool ClientSDKTypeScript::writeTypes()
 	{
 		DataType* customDataTypes = customDtiter->second;
 
-		if (customDataTypes->aliasName()[0] == '_' || findPythonType(customDataTypes))
+		if (customDataTypes->aliasName()[0] == '_' || findUnsupportedType(customDataTypes))
 			continue;
 
 		if (!writeCustomDataType(customDataTypes))
@@ -1332,7 +1333,7 @@ bool ClientSDKTypeScript::writeEntityDefsModuleInitDefTypesEnd()
 bool ClientSDKTypeScript::writeEntityDefsModuleInitDefType(const DataType* pDataType)
 {
 	// 四种 Python 类型共用协议 ID，按别名查找未注册的处理器会把 undefined 写入同一项。
-	if (findPythonType(const_cast<DataType*>(pDataType)))
+	if (findUnsupportedType(const_cast<DataType*>(pDataType)))
 		return true;
 
 	uint16 typeID = datatype2id(pDataType->getName());

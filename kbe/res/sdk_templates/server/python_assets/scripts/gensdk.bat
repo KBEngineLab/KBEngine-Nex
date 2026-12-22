@@ -22,8 +22,6 @@ echo KBE_BIN_PATH = %KBE_BIN_PATH%
 echo KBE_VENV_PATH = %KBE_VENV_PATH%
 
 
-start "" "%KBE_BIN_PATH%/kbcmd.exe" --clientsdk=unity --outpath="%~dp0/kbengine_unity3d_plugins"
-start "" "%KBE_BIN_PATH%/kbcmd.exe" --clientsdk=ue5 --outpath="%~dp0/kbengine_ue5_plugins"
 start "" "%KBE_BIN_PATH%/kbcmd.exe" --clientsdk=cxx --outpath="%~dp0/kbengine_cxx_plugins"
 start "" "%KBE_BIN_PATH%/kbcmd.exe" --clientsdk=csharp --outpath="%~dp0/kbengine_csharp_plugins"
 start "" "%KBE_BIN_PATH%/kbcmd.exe" --clientsdk=typescript --outpath="%~dp0/kbengine_typescript_plugins"
