@@ -349,9 +349,13 @@ int NavMeshHandle::findRandomPointAroundCircle(int layer, const Position3D& cent
 		return (int)points.size();
 	}
 
-	float* allPolyAreas = new float[polyCount];
+	float* allPolyAreas = new float[polyCount]();
 	Position3D currpos;
-	for (uint32 time = 0; time < max_points; time++)
+	const float radiusSquared = maxRadius * maxRadius;
+	// 外接正方形的四角会落在圆外，限制补采次数以约束单次查询耗时。
+	const uint64 maxAttempts = uint64(max_points) * 2;
+	uint32 accepted = 0;
+	for (uint64 time = 0; time < maxAttempts && accepted < max_points; ++time)
 	{
 		const dtMeshTile* randomTile = 0;
 		const dtPoly* randomPoly = 0;
@@ -464,20 +468,13 @@ int NavMeshHandle::findRandomPointAroundCircle(int layer, const Position3D& cent
 			currpos.y = pt[1];
 			currpos.z = pt[2];
 
-			float src_len = sqrtf(2.f) * squareSize;
-			float xx = centerPos.x - currpos.x;
-			float yy = centerPos.y - currpos.y;
-			float dist_len = sqrt(xx * xx + yy * yy);
-
-			if (dist_len > src_len)
-			{
-				ERROR_MSG(fmt::format("NavMeshHandle::findRandomPointAroundCircle::(Out of range)::centerPos({},{},{}), currpos({},{},{}), errLen({}), {}, {}\n",
-					centerPos.x, centerPos.y, centerPos.z, currpos.x, currpos.y, currpos.z, (dist_len - src_len), dist_len, src_len));
-
+			const float dx = centerPos.x - currpos.x;
+			const float dz = centerPos.z - currpos.z;
+			if (dx * dx + dz * dz > radiusSquared)
 				continue;
-			}
 
 			points.push_back(currpos);
+			++accepted;
 		}
 	}
 
