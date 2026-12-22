@@ -2418,9 +2418,8 @@ export class Entity
         }
         catch(e)
         {
-            KBELog.ERROR_MSG(e.toString());
-            KBELog.ERROR_MSG("KBEngine.Entity::baseCall: args is error!");
             baseEntityCall.bundle = undefined;
+            KBELog.ERROR_MSG("Entity::BaseCall(%s): %s", methodName, String(e));
             return;
         }
 
@@ -2476,15 +2475,14 @@ export class Entity
                 }
                 else
                 {
-                    throw(new Error("KBEngine.Entity::baseCall: arg[" + i + "] is error!"));
+                    throw new Error("Invalid argument at index " + i);
                 }
             }
         }
         catch(e)
         {
-            KBELog.ERROR_MSG(e.tostring());
-            KBELog.ERROR_MSG("KBEngine.Entity::baseCall: args is error!");
             cellEntityCall.bundle = undefined;
+            KBELog.ERROR_MSG("Entity::CellCall(%s): %s", methodName, String(e));
             return;
         }
 
