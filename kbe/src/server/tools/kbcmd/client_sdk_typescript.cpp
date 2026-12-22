@@ -1899,10 +1899,20 @@ bool ClientSDKTypeScript::writeCustomDataType(const DataType* pDataType)
 
 	if (strcmp(pDataType->getName(), "FIXED_DICT") == 0)
 	{
-		sourcefileBody_ += fmt::format("\n\nexport class DATATYPE_{} extends DataTypes.DATATYPE_BASE {{\n", typeName);
+		sourcefileBody_ += fmt::format("\n\nexport class DATATYPE_{} extends DataTypes.DATATYPE_FIXED_DICT {{\n", typeName);
 		std::map<std::string, std::string> allClassName;
 
 		FixedDictType* dictdatatype = const_cast<FixedDictType*>(static_cast<const FixedDictType*>(pDataType));
+		// 动态 RPC 在所有类型注册后通过 Bind 解析字段，嵌套类型也沿用同一份定义。
+		sourcefileBody_ += "\tconstructor() {\n\t\tsuper();\n";
+		for (const auto& field : dictdatatype->getKeyTypes())
+		{
+			auto* fieldType = field.second->dataType;
+			const auto id = fieldType->type() == DATA_TYPE_FIXEDARRAY || fieldType->type() == DATA_TYPE_FIXEDDICT
+				? fieldType->id() : datatype2id(fieldType->getName());
+			sourcefileBody_ += fmt::format("\t\tthis.dictType[\"{}\"] = {};\n", field.first, id);
+		}
+		sourcefileBody_ += "\t}\n\tCreateFromStream(stream: MemoryStream) { return this.createFromStreamEx(stream); }\n";
 
 		// DataTypeWriter 只提供分量写入接口，向量字段复用普通属性的序列化实现。
 		const auto isVector = [](DATATYPE type) {
@@ -2093,7 +2103,9 @@ bool ClientSDKTypeScript::writeCustomDataType(const DataType* pDataType)
 		}
 
 		std::string readName;
-		sourcefileBody_ += fmt::format("\n\nexport class DATATYPE_{} extends DataTypes.DATATYPE_BASE{{\n", className);
+		sourcefileBody_ += fmt::format("\n\nexport class DATATYPE_{} extends DataTypes.DATATYPE_ARRAY{{\n", className);
+		sourcefileBody_ += fmt::format("\tconstructor() {{ super(); this.type = {}; }}\n", typeID);
+		sourcefileBody_ += "\tCreateFromStream(stream: MemoryStream) { return this.createFromStreamEx(stream); }\n";
 
 		bool isFixedType = strcmp(pFixedArrayType->getDataType()->getName(), "FIXED_DICT") == 0 ||
 		strcmp(pFixedArrayType->getDataType()->getName(), "ARRAY") == 0;

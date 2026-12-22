@@ -575,6 +575,8 @@ export namespace DataTypes{
         }
 
         IsSameType(value: any): boolean {
+            if (!Array.isArray(value) || !this.type)
+                return false;
             for (let i = 0; i < value.length; i++) {
                 if (!this.type.IsSameType(value[i]))
                     return false;
@@ -618,8 +620,10 @@ export namespace DataTypes{
         }
 
         IsSameType(value: any): boolean {
+            if (value === null || typeof value !== "object" || Array.isArray(value))
+                return false;
             for (let key in this.dictType) {
-                if (!this.dictType[key].IsSameType(value[key]))
+                if (!this.dictType[key]?.IsSameType(value[key]))
                     return false;
             }
             return true;
