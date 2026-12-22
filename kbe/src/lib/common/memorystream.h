@@ -445,10 +445,12 @@ public:
 
     template <typename T> T read(size_t pos) const
     {
-        if(sizeof(T) > length())
-            throw MemoryStreamException(false, pos, sizeof(T), length());
+        const size_t end = (std::min)(wpos(), data_.size());
+        if (pos > end || sizeof(T) > end - pos)
+            throw MemoryStreamException(false, pos, sizeof(T), pos > end ? 0 : end - pos);
 
-        T val = *((T const*)&data_[pos]);
+        T val;
+        memcpy(&val, &data_[pos], sizeof(T));
         EndianConvert(val);
         return val;
     }
