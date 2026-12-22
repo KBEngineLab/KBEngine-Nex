@@ -8,6 +8,8 @@ import select
 from . import Define
 from . import MessageStream
 
+_MESSAGE_HEADER = struct.Struct("=HH")
+
 
 class ServerApp:
 	def __init__(self):
@@ -31,6 +33,8 @@ class ServerApp:
 	def close(self):
 		"""
 		"""
+		# 半条消息只能由原连接补齐，重连后必须从新的消息头开始。
+		self.buffer_ = "".encode()
 		if self.socket_:
 			self.socket_.close()
 			self.socket_ = None
@@ -73,8 +77,8 @@ class ServerApp:
 		if rl:
 			data = self.socket_.recv(4096)
 			if len(data) == 0:
-				self.socket_.close()
-				self.socket_ = None
+				self.close()
+				return
 
 			self.buffer_ += data
 			return self.processMsg()
@@ -82,14 +86,15 @@ class ServerApp:
 	def processMsg(self):
 		"""
 		"""
-		while len(self.buffer_) > 0:
-			msgID = struct.unpack("=H", self.buffer_[:2])[0]
+		# 一次接收可能只包含下一条消息的部分头部，留给下次接收补齐。
+		while len(self.buffer_) >= _MESSAGE_HEADER.size:
+			msgID, bodyLength = _MESSAGE_HEADER.unpack_from(self.buffer_)
 			assert msgID in self.msgProcesser_, "unknown message id %s" % msgID
 
-			msgLength = struct.unpack("=H", self.buffer_[2:4])[0] + 4
+			msgLength = _MESSAGE_HEADER.size + bodyLength
 			if len(self.buffer_) < msgLength:
 				return
 
-			stream = MessageStream.MessageStreamReader(self.buffer_[4:msgLength])
+			stream = MessageStream.MessageStreamReader(self.buffer_[_MESSAGE_HEADER.size:msgLength])
 			self.buffer_ = self.buffer_[msgLength:]
 			self.msgProcesser_[msgID](stream)
