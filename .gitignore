@@ -74,7 +74,6 @@ venv/
 /kbe/bin/server/*.log
 /kbe/bin/server/CrashDumps/
 # macOS/Linux 服务端产物为无扩展名可执行文件；排除所有已知组件名。
-# macOS/Linux server products are extensionless executables; ignore the known component names.
 /kbe/bin/server/machine
 /kbe/bin/server/baseappmgr
 /kbe/bin/server/cellappmgr
@@ -90,9 +89,6 @@ venv/
 /kbe/tools/server/guiconsole/*.lib
 /kbe/tools/server/guiconsole/*.dll
 /kbe/tools/server/guiconsole/*.log
-/kbe/src/tools/kcp_latency_probe/
-/kbe/tools/kcp_latency_probe/bin/
-/kbe/tools/kcp_latency_probe/obj/
 
 # Python runtime files generated from the source tree
 /kbe/res/scripts/common/lib-dynload/
@@ -136,11 +132,15 @@ logs/
 build.log
 kbe_temp_*
 
-# Test runner caches and legacy nested output / 测试运行缓存与历史嵌套输出
+# 测试运行缓存与历史嵌套输出
 /kbe/src/tests/.pytest_cache/
 /kbe/src/tests/kbe/
 
-# Performance Lab generated runs / 性能实验室生成的运行结果
-/kbe/src/out/performance-runs/
+# Performance 运行产物、采样记录与本地缓存
+/kbe/tools/performance/runs/
+/kbe/tools/performance/**/.pytest_cache/
+/kbe/tools/performance/**/.ruff_cache/
+/kbe/tools/performance/**/*.etl
+/kbe/tools/performance/**/*.diagsession
 
 server_assets

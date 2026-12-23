@@ -26,6 +26,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "network/network_interface.h"
 #include "network/network_stats.h"
 #include "common/timestamp.h"
+#include "common/runtime_health.h"
 
 namespace
 {
@@ -177,7 +178,6 @@ void PacketReader::processMessages(KBEngine::Network::MessageHandlers* pMsgHandl
 				Network::MessageHandler* pLastCompletedHandler =
 					lastCompletedMsgID_ != 0 ? pMsgHandlers->find(lastCompletedMsgID_) : NULL;
 				// 仅在致命协议错误时生成有限窗口，正常收包路径不承担格式化和内存分配开销。
-				// Build a bounded window only for fatal protocol errors, keeping formatting and allocation off the normal receive path.
 				const size_t packetReadPos = pPacket->rpos();
 				const size_t messageIDOffset = !currMsgIDFragmented_ && packetReadPos >= NETWORK_MESSAGE_ID_SIZE ?
 					packetReadPos - NETWORK_MESSAGE_ID_SIZE : packetReadPos;
@@ -185,6 +185,7 @@ void PacketReader::processMessages(KBEngine::Network::MessageHandlers* pMsgHandl
 				size_t byteWindowEnd = 0;
 				const std::string byteWindow = formatPacketByteWindow(*pPacket, messageIDOffset,
 					32, 64, byteWindowStart, byteWindowEnd);
+				RuntimeHealth::unknownMessages.fetch_add(1, std::memory_order_relaxed);
 				ERROR_MSG(fmt::format("PacketReader::processMessages: not found msgID={}, msglen={}, "
 					"lastCompletedMsgID={}, lastCompletedMsgName={}, lastCompletedMsgLen={}, "
 					"messageIDFragmented={}, packetReadPos={}, byteWindow=[{},{}), messageIDOffset={}, bytes={}, from {}.\n",
@@ -351,7 +352,6 @@ void PacketReader::writeFragmentMessage(FragmentDataTypes fragmentDatasFlag, Pac
 
 	size_t opsize = pPacket->length();
 	// 调用方只在当前包不足以填满协议字段时进入，因此转换前已经证明长度可由uint32表示。
-	// Callers enter only when the packet cannot fill the protocol field, so the length is proven to fit uint32 before conversion.
 	KBE_ASSERT(opsize < static_cast<size_t>(datasize));
 	const uint32 fragmentSize = static_cast<uint32>(opsize);
 	pFragmentDatasRemain_ = datasize - fragmentSize;
@@ -423,7 +423,6 @@ void PacketReader::mergeFragmentMessage(Packet* pPacket)
 	{
 		memcpy(pFragmentDatas_ + pFragmentDatasWpos_, pPacket->data(), opsize);
 		// 当前分支已证明opsize小于32位剩余长度，单次转换后同时更新剩余量和写入位置。
-		// This branch proves opsize is below the 32-bit remainder; convert once to update both counters consistently.
 		const uint32 fragmentSize = static_cast<uint32>(opsize);
 		pFragmentDatasRemain_ -= fragmentSize;
 		pFragmentDatasWpos_ += fragmentSize;

@@ -30,6 +30,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "network/endpoint.h"
 #include "helper/debug_helper.h"
 #include "helper/profile_latency.h"
+#include <memory>
 #include "helper/script_loglevel.h"
 #include "xml/xml.h"	
 #include "common/singleton.h"
@@ -56,7 +57,6 @@ extern bool g_botsDevMode;
 extern bool g_botsPublishComponent;
 extern bool g_botsReuseAccounts;
 // 命令行覆盖使用三态值，-1 表示沿用 XML，避免默认参数无意覆盖项目配置。
-// Command-line overrides use tri-state values; -1 preserves XML instead of silently replacing project configuration.
 extern int8 g_botsTransportOverride;
 extern int8 g_botsAllowTcpFallbackOverride;
 
@@ -151,6 +151,20 @@ public:
 	uint32 numClientsBaseappHello() const;
 	uint32 numClientsBaseappLogin() const;
 	uint32 numClientsPlay() const;
+	enum class LoginResult { Success, LoginRejected, BaseRejected, Transport };
+	uint64 beginLogin();
+	void finishLogin(ClientObject& client, LoginResult result);
+	uint64 loginAttempts() const { return loginAttempts_; }
+	uint64 loginSuccesses() const { return loginSuccesses_; }
+	uint64 loginFailures() const { return loginRejected_ + baseRejected_ + loginTransportErrors_; }
+	uint64 loginRejected() const { return loginRejected_; }
+	uint64 baseRejected() const { return baseRejected_; }
+	uint64 loginTransportErrors() const { return loginTransportErrors_; }
+	uint64 loginElapsedMicros() const;
+	uint64 loginSamples() const;
+	double loginP50Micros() const;
+	double loginP95Micros() const;
+	double loginP99Micros() const;
 	uint32 numDestroyedClients() const;
 	uint64 numClientEntities() const;
 	uint64 staleViewMessageDrops() const;
@@ -208,8 +222,6 @@ public:
 	uint64 totalClearedEntityGarbages() const { return totalClearedEntityGarbages_; }
 	uint64 lastBotsTickMicros() const { return lastBotsTickMicros_; }
 	uint64 maxBotsTickMicros() const { return maxBotsTickMicros_; }
-	// The time budget is the primary fairness boundary. A wider count ceiling lets cheap
-	// clients use the remaining slice instead of waiting for another IOCP/KCP loop.
 	// 时间预算是主要公平边界；放宽数量上限可让低开销客户端利用剩余切片，避免再等一轮IOCP/KCP。
 	uint32 clientTickBatchSize() const { return 256; }
 	uint32 clientTickBudgetMicros() const { return 8000; }
@@ -496,12 +508,10 @@ protected:
 	TelnetServer*											pTelnetServer_;
 
 	// 组件发布与 Logger 转发相互独立；该状态用于保证注册 Task 与心跳发送器按同一生命周期成对启停。
-	// Component publishing is independent from Logger forwarding; this state keeps the registration task and heartbeat publisher lifecycle symmetric.
 	bool												componentPublishingEnabled_;
 	BotsActiveReportHandler*							pActiveReportHandler_;
 
 	// 累计计数与 Tick 高水位不在客户端删除时回退，用于定位长压测中的瞬时故障和延迟尖峰。
-	// Cumulative counters and Tick high-water marks do not decrease on client removal, preserving transient failures and latency spikes during long stress runs.
 	uint64											totalKcpHandshakeSuccesses_;
 	uint64											totalKcpHandshakeInvalidPackets_;
 	uint64											totalTcpConnections_;
@@ -532,13 +542,21 @@ protected:
 		PYTHON_LATENCY_OPERATION_COUNT
 	};
 	// 探针默认仅产生约 20 TPS；2,048 槽可覆盖十倍突发，同时避免为稀疏采样保留通用 10,000 槽窗口。
-	// The probe defaults to about 20 TPS; 2,048 slots cover a 10x burst without retaining generic 10,000-slot windows.
 	static const size_t PYTHON_LATENCY_WINDOW_CAPACITY = 2048;
 
 	const ProfileLatencyWindow::Snapshot& pythonLatencySnapshot(PythonLatencyOperation operation) const;
 	static uint64 monotonicNanoseconds();
 
 	bool pythonLatencyEnabled_;
+	uint64 loginAttempts_ = 0;
+	uint64 loginSuccesses_ = 0;
+	uint64 loginRejected_ = 0;
+	uint64 baseRejected_ = 0;
+	uint64 loginTransportErrors_ = 0;
+	uint64 firstLogin_ = 0;
+	uint64 lastLogin_ = 0;
+	// 只在启用探针时分配窗口，读取 Watcher 时才计算分位数。
+	std::unique_ptr<ProfileLatencyWindow> loginLatency_;
 	ProfileLatencyWindow* pythonLatencyWindows_[PYTHON_LATENCY_OPERATION_COUNT];
 	uint64 pythonLatencySuccesses_;
 	uint64 pythonLatencyTimeouts_;

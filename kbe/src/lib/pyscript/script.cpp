@@ -20,6 +20,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 
 
 #include "script.h"
+#include "common/runtime_health.h"
 #include "math.h"
 #include "pickler.h"
 #include "pyprofile.h"
@@ -46,10 +47,29 @@ namespace script{
 namespace
 {
 
+// 保留解释器原有的异常处理器，只统计真正交给 excepthook 的异常，不解析 stderr。
+PyObject* reportUnhandledException(PyObject* handler, PyObject* args)
+{
+	RuntimeHealth::pythonExceptions.fetch_add(1, std::memory_order_relaxed);
+	return PyObject_CallObject(handler, args);
+}
+
+bool installExceptionCounter()
+{
+	static PyMethodDef hook = {"excepthook", reportUnhandledException, METH_VARARGS, nullptr};
+	PyObject* handler = PySys_GetObject("excepthook");
+	if (!handler)
+		return false;
+	PyObject* wrapper = PyCFunction_New(&hook, handler);
+	if (!wrapper)
+		return false;
+	const int result = PySys_SetObject("excepthook", wrapper);
+	Py_DECREF(wrapper);
+	return result == 0;
+}
+
 // 控制台单行需要保留 REPL 回显，例如输入 "a" 时输出 repr(a)；多行块必须按脚本文件编译，
 // 否则 "def ...\n...\nprint(...)" 会被 Py_single_input 当成非法交互输入。
-// Console single-line input must keep REPL echo semantics, while multi-line blocks must be
-// compiled as file input so compound statements followed by more statements are accepted.
 int getConsoleCompileMode(const char* command)
 {
 	if (command == NULL)
@@ -397,6 +417,8 @@ bool Script::install(const wchar_t* pythonHomeDir, std::wstring pyPaths,
 		return false;
 	}
 
+	if (!installExceptionCounter())
+		return false;
 	sysInitModules_ = PyDict_Copy(PySys_GetObject("modules"));
 
 	PyObject *m = PyImport_AddModule("__main__");

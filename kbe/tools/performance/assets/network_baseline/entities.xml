@@ -1,0 +1,6 @@
+<root>
+    <!-- 网络基准仅覆盖登录、进入空 Space 和维持连接。 -->
+    <Account hasClient="true" />
+    <Avatar hasCell="true" hasBase="true" hasClient="true" />
+    <Space hasCell="true" hasBase="true" />
+</root>

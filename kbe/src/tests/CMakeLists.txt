@@ -38,6 +38,14 @@ set_tests_properties(runtime.kbcmd_new_assets PROPERTIES
     TIMEOUT 90
 )
 
+add_test(NAME runtime.kbcmd_version
+    COMMAND "${CMAKE_COMMAND}"
+        "-DKBE_EXECUTABLE=${KBE_RUNTIME_BIN_DIR}/kbcmd${CMAKE_EXECUTABLE_SUFFIX}"
+        "-DKBE_REPOSITORY_ROOT=${CMAKE_SOURCE_DIR}/../.."
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/VerifyKbcmdVersion.cmake"
+)
+set_tests_properties(runtime.kbcmd_version PROPERTIES LABELS "runtime;smoke")
+
 add_test(NAME runtime.relocated_kbcmd
     COMMAND "${CMAKE_COMMAND}"
         "-DKBE_EXECUTABLE=${KBE_RUNTIME_BIN_DIR}/kbcmd${CMAKE_EXECUTABLE_SUFFIX}"
@@ -88,7 +96,6 @@ if(KBE_TEST_ASSETS)
 
     if(KBE_TEST_SERVER_CLUSTER)
         # 普通集群会使用 assets 自身的数据库配置，因此必须显式启用，不能由路径存在间接触发。
-        # The regular cluster uses the assets database configuration and therefore requires explicit opt-in rather than path-based activation.
         add_test(NAME integration.server_cluster
             COMMAND "${Python3_EXECUTABLE}" -B
                 "${CMAKE_CURRENT_SOURCE_DIR}/python/test_server_cluster.py"
@@ -112,7 +119,6 @@ if(KBE_TEST_ASSETS)
         endif()
 
         # 数据库测试必须显式选择；仅配置凭据不会让未启动的后端意外阻断常规 CTest。
-        # Database tests require explicit selection; credentials alone cannot let inactive backends unexpectedly block regular CTest runs.
         set(_kbe_supported_databases mysql mongodb postgresql)
         foreach(_kbe_database_type IN LISTS KBE_TEST_DATABASES)
             if(NOT _kbe_database_type IN_LIST _kbe_supported_databases)
@@ -133,7 +139,6 @@ if(KBE_TEST_ASSETS)
             endif()
 
             # 每个后端使用独立数据库和独立日志目录，避免测试改动项目正在使用的数据。
-            # Each backend uses an isolated database and log directory so tests cannot modify the project's active data.
             add_test(NAME "integration.database_${_kbe_database_type}"
                 COMMAND "${Python3_EXECUTABLE}" -B
                     "${CMAKE_CURRENT_SOURCE_DIR}/python/test_server_cluster.py"

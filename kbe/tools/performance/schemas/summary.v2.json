@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Performance summary v2",
+  "type": "object",
+  "required": ["schema_version", "run_id", "scenario", "status", "quality", "samples", "diagnostics", "counters",
+               "phase_counters", "request_scopes", "requests"],
+  "properties": {
+    "schema_version": {"const": 2},
+    "run_id": {"type": "string", "minLength": 1},
+    "scenario": {"type": "string"},
+    "status": {"enum": ["COMPLETED", "CANCELLED", "FAILED"]},
+    "quality": {"type": "object", "required": ["status", "slow", "blockers"]},
+    "samples": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["count", "unit"],
+        "properties": {"count": {"type": "integer", "minimum": 1}, "unit": {"type": "string"}}
+      }
+    },
+    "diagnostics": {
+      "type": "array",
+      "items": {"type": "object", "required": ["category", "metric", "observed", "condition", "suggestion"]}
+    },
+    "counters": {"type": "object"},
+    "login": {"type": "object", "additionalProperties": {"type": ["number", "null"]}},
+    "transfers": {"type": "object", "additionalProperties": {"type": ["number", "null"]}},
+    "phase_counters": {"type": "object"},
+    "request_scopes": {"type": "object"},
+    "requests": {"type": "object", "required": ["total", "success", "failures", "success_rate_percent"]}
+  }
+}

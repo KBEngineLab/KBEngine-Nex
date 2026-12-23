@@ -5,8 +5,8 @@ from dataclasses import asdict
 import json
 import time
 
-from performance.process_metrics import ProcessGroupCollector
-from performance.watcher_metrics import WatcherCollector, WatcherTarget
+from server.runtime.process_metrics import ProcessGroupCollector
+from server.runtime.watcher_client import WatcherCollector, WatcherTarget
 from space_layout_runtime import require, wait_for
 
 

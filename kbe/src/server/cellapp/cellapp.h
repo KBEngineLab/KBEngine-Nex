@@ -34,6 +34,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "server/cell_handoff.h"
 #include "server/cell_run_lease.h"
 #include "cell_handoff_snapshot.h"
+#include "transfer_metrics.h"
 #include "server/teleport_status.h"
 
 #include <memory>
@@ -319,6 +320,7 @@ public:
 	bool requestTeleportDispatch(Entity& entity, EntityCall& destination, const Position3D& pos,
 		const Direction3D& dir);
 	void trackTeleportSource(Entity& entity, COMPONENT_ID target, uint64 session, MemoryStream& snapshot);
+	TransferMetrics& teleportMetrics() { return teleportMetrics_; }
 	bool deferTeleportWitness(Entity& entity, Network::Channel* base);
 
 	/**
@@ -390,8 +392,12 @@ protected:
 	std::map<COMPONENT_ID, TeleportPeer> teleportPeers_;
 	void sendPendingTeleportDispatch(ENTITY_ID id, PendingTeleportDispatch& pending);
 	void cancelTeleportDispatch(Entity& entity, const PendingTeleportDispatch& pending);
+	// 指标必须比所有在途记录活得更久。
+	TransferMetrics teleportMetrics_;
+	TransferMetrics handoffMetrics_;
 	struct OutgoingTeleport
 	{
+		TransferMeasurement measurement;
 		COMPONENT_ID target = 0;
 		COMPONENT_ID base = 0;
 		uint64 epoch = 0;
@@ -442,6 +448,7 @@ protected:
 		MemoryStream::SmartPoolObjectPtr snapshot;
 		CellRecovery::BackupDigest digest{};
 		bool destroy = false;
+		TransferMeasurement measurement;
 	};
 	void sendLocalTeleport(ENTITY_ID id, LocalTeleport& pending);
 	std::map<ENTITY_ID, LocalTeleport> localTeleports_;
@@ -457,6 +464,7 @@ protected:
 	float cellHandoffMargin_ = 0.f;
 	struct OutgoingCellHandoff
 	{
+		TransferMeasurement measurement;
 		CellHandoff::Route route;
 		CellHandoff::PeerProcesses processes;
 		COMPONENT_ID base = 0;
@@ -542,13 +550,9 @@ protected:
 
 	InitProgressHandler*				pInitProgressHandler_;
 
-	// BaseApp control messages can legitimately outlive a Cell migration target; count those
-	// lifecycle races without turning them into log errors.
 	// BaseApp 控制消息可能晚于 Cell 迁移目标生命周期；计数该正常竞态，避免放大为错误日志。
 	uint64								staleWitnessVolatileControlDrops_;
 
-	// Volatile client movement can arrive at the previous Cell after migration. The
-	// authenticated BaseApp source is checked before these lifecycle races are counted.
 	// 客户端易变移动可能在迁移后到达旧 Cell；先验证 BaseApp 来源，再计数该生命周期竞态。
 	uint64								staleClientInputEntityDrops_;
 	uint64								staleControlledClientInputEntityDrops_;

@@ -169,8 +169,6 @@ bool forwardRemoteRealMethodCall(GhostManager* ghostManager, ENTITY_ID entityID,
 
 	// 旧 Ghost 可以跨越多个迁移代际继续调用 real。每一跳都刷新 route，直到
 	// 上游 Ghost/缓存自然失效；禁止回发给来源 Cell，避免陈旧环路自激。
-	// An old Ghost may call the real entity across several migration generations.
-	// Refresh the route at every hop while rejecting a bounce to the source Cell.
 	ghostManager->pushRouteMessage(entityID, targetCellID, pForwardBundle);
 	stream.done();
 	return true;
@@ -232,13 +230,9 @@ bool bindClientEntityCallForCreatedEntity(Entity* entity, const char* operation)
 		return false;
 	}
 
-	// PyObject_GetAttrString returns a new reference; the Entity owns it after binding.
 	// PyObject_GetAttrString 返回新引用，绑定后由 Entity 持有该引用。
 	entity->clientEntityCall(static_cast<EntityCall*>(clientEntityCall));
 
-	// Keep the client EntityCall visible to initialization scripts, matching the 2.5 lifecycle.
-	// Witness attachment is deliberately deferred because it immediately sends EnterWorld;
-	// BaseApp must process onEntityGetCell and queue the initial Cell properties first.
 	// 保留 2.5 的生命周期：初始化脚本仍可访问客户端 EntityCall。
 	// Witness::attach 会立即发送 EnterWorld，因此必须延迟到 BaseApp 处理
 	// onEntityGetCell 并将 Cell 初始属性排入客户端队列之后。
@@ -357,7 +351,6 @@ bool Cellapp::initializeWatcher()
 	WATCH_OBJECT("spacePartitioning/confirmed", this, &Cellapp::spacePartitioningConfirmed);
 	WATCH_OBJECT("spacePartitioning/viewerProtocolVersion", &SpaceViewer::protocolVersion);
 	ProfileVal::setWarningPeriod(stampsPerSecond() / g_kbeSrvConfig.gameUpdateHertz());
-	// Publish zero-sample latency windows before the first script, timer, or client update.
 	// 在首次脚本、Timer 或客户端更新前发布零样本延迟窗口，避免空载场景缺少指标目录。
 	SCRIPTCALL_PROFILE.initializeWatcher();
 	ONTIMER_PROFILE.initializeWatcher();
@@ -411,6 +404,19 @@ bool Cellapp::initializeWatcher()
 	WATCH_OBJECT("spaces/aoiRelations/total", &Spaces::snapshotTotalAoiRelations);
 	WATCH_OBJECT("spaces/aoiRelations/max", &Spaces::snapshotMaxAoiRelations);
 	WATCH_OBJECT("spaces/aoiRelations/hottestSpaceID", &Spaces::snapshotMaxAoiRelationsSpaceID);
+	if (g_performanceProbesEnabled)
+	{
+		auto watchTransfers = [](const std::string& path, TransferMetrics& metrics)
+		{
+			WATCH_OBJECT(path + "/attempts", metrics.attempts);
+			WATCH_OBJECT(path + "/successes", metrics.successes);
+			WATCH_OBJECT(path + "/failures", metrics.failures);
+			WATCH_OBJECT(path + "/snapshotBytes", metrics.snapshotBytes);
+			WATCH_OBJECT(path + "/elapsedMicros", metrics.elapsedMicros);
+		};
+		watchTransfers("transfers/teleport", teleportMetrics_);
+		watchTransfers("transfers/handoff", handoffMetrics_);
+	}
 	WATCH_OBJECT("stats/runningTime", &runningTime);
 	WATCH_OBJECT("witness/active", &Witness::activeCount);
 	WATCH_OBJECT("witness/dirtyQueued", &Witness::dirtyQueuedCount);
@@ -517,7 +523,6 @@ bool Cellapp::installPyModules()
 	registerScript(Entity::getScriptType());
 	registerScript(SpaceEntity::getScriptType());
 	// 组件默认值会在 Cell 实体属性初始化期间直接构造，必须先注册组件基类并纳入类型校验。
-	// Component defaults are constructed during cell-entity property initialization, so the component base must be registered and included in type validation first.
 	registerScript(EntityComponent::getScriptType());
 	
 	// 将app标记注册到脚本
@@ -541,7 +546,6 @@ bool Cellapp::installPyModules()
 	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),		deregisterReadFileDescriptor,	PyFileDescriptor::__py_deregisterReadFileDescriptor,	METH_VARARGS,			0);
 	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),		deregisterWriteFileDescriptor,	PyFileDescriptor::__py_deregisterWriteFileDescriptor,	METH_VARARGS,			0);
 	// CellApp 同时导出完成式接口，使服务器脚本模块与 Nex 2.8 的公共 API 保持一致。
-	// CellApp exports completion APIs as well, keeping the server script module aligned with the Nex 2.8 public API.
 	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),		registerReadDataFileDescriptor,	PyFileDescriptor::__py_registerReadDataFileDescriptor,	METH_VARARGS,			0);
 	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),		deregisterReadDataFileDescriptor,	PyFileDescriptor::__py_deregisterReadDataFileDescriptor,	METH_VARARGS,			0);
 	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),		registerAcceptFileDescriptor,	PyFileDescriptor::__py_registerAcceptFileDescriptor,	METH_VARARGS,			0);
@@ -600,7 +604,6 @@ bool Cellapp::uninstallPyModules()
 }
 
 // 空间脚本必须构造专用实体子类，才能让 Python 的继承关系和 C++ 对象类型保持一致。
-// Space scripts must construct the dedicated entity subtype so Python inheritance and C++ object layout stay aligned.
 Entity* Cellapp::onCreateEntity(PyObject* pyEntity, ScriptDefModule* sm, ENTITY_ID eid)
 {
 	if (PyType_IsSubtype(sm->getScriptType(), SpaceEntity::getScriptType()))
@@ -1259,7 +1262,6 @@ PyObject* Cellapp::__py_createEntity(PyObject* self, PyObject* args)
 	PyObject* direction = NULL;
 	
 	// spaceID、position和direction是创建Cell实体的必要上下文；params保持可选。
-	// spaceID, position, and direction are required Cell creation context; params remains optional.
 	if(!PyArg_ParseTuple(args, "sIOO|O:createEntity", &entityType, &spaceID, &position, &direction, &params))
 		return NULL;
 	
@@ -1286,7 +1288,6 @@ PyObject* Cellapp::__py_createEntity(PyObject* self, PyObject* args)
 	if(Cellapp::getSingleton().isShuttingdown())
 	{
 		// 运行状态拒绝不是参数类型错误，并且异常必须保留给Python调用方。
-		// A runtime-state rejection is not a type error, and the exception must remain visible to Python.
 		PyErr_Format(PyExc_RuntimeError,
 			"KBEngine.createEntity: cellapp is shutting down, entityType=%s", entityType);
 		return NULL;
@@ -1318,7 +1319,6 @@ PyObject* Cellapp::__py_createEntity(PyObject* self, PyObject* args)
 	else if(!PyErr_Occurred())
 	{
 		// 旧的底层创建路径可能记录并清除具体异常；Python C API返回NULL时仍必须存在异常。
-		// Legacy creation paths may log and clear the specific error; the Python C API still requires an exception with NULL.
 		PyErr_Format(PyExc_RuntimeError,
 			"KBEngine.createEntity: failed to create entityType=%s", entityType);
 	}
@@ -1658,7 +1658,8 @@ bool Cellapp::prepareLocalTeleport(Entity& entity, SPACE_ID target, const Positi
 	// 等待 Base 确认时保留双方 Space，确保通过校验后仍能移动原对象。
 	const TeleportStatus::LocalRoute route{origin, target, ++nextLocalTeleportSequence_, CellRecovery::recoveryProcessID()};
 	auto& pending = localTeleports_.emplace(entity.id(),
-		LocalTeleport{base, route, nearby.id(), pos, dir, 0, std::move(snapshot), digest}).first->second;
+		LocalTeleport{base, route, nearby.id(), pos, dir, 0, std::move(snapshot), digest, false, {}}).first->second;
+	pending.measurement.begin(teleportMetrics_, pending.snapshot->get()->wpos());
 	source->addStagedTeleport();
 	space->addStagedTeleport();
 	stagedCellTransferBytes_ += pending.snapshot->get()->wpos();
@@ -1738,6 +1739,8 @@ void Cellapp::onLocalTeleportResult(Network::Channel* channel, ENTITY_ID id, uin
 		entity->moveToLocalSpace(*source, *target, pos, dir);
 	const auto entry = localTeleports_.find(id);
 	const bool destroy = entry != localTeleports_.end() && entry->second.destroy;
+	if (entry != localTeleports_.end())
+		entry->second.measurement.finish(committed != 0);
 	forgetLocalTeleport(id);
 	// 回调可以立即发起下一轮换图，所以应先移动对象，再解除本轮限制。
 	if (!destroy)
@@ -2079,7 +2082,6 @@ void Cellapp::onCreateCellEntityInNewSpaceFromBaseapp(Network::Channel* pChannel
 		}
 
 		// createCellEntityInNewSpace 允许普通 Entity 脚本创建空间，因此不能只依赖 Python 子类型识别空间实体。
-		// createCellEntityInNewSpace allows regular Entity scripts to create spaces, so space ownership cannot rely only on the Python subtype.
 		e->isSpace(true);
 
 		PyObject* cellData = e->createCellDataFromStream(&s);
@@ -2186,7 +2188,6 @@ void Cellapp::onRestoreSpaceInCellFromBaseapp(Network::Channel* pChannel, KBEngi
 		}
 
 		// 灾难恢复重建空间实体时必须恢复运行时标志，使 KBEngine.spaces() 与首次创建结果一致。
-		// Disaster recovery must restore the runtime flag so KBEngine.spaces() matches the initial creation result.
 		e->isSpace(true);
 		e->routingEpoch(routingEpoch);
 
@@ -2361,7 +2362,6 @@ void Cellapp::onCreateCellEntityFromBaseapp(Network::Channel* pChannel, KBEngine
 		MemoryStream* pCellData = MemoryStream::createPoolObject(OBJECTPOOL_POINT);
 		pCellData->append(s);
 		// 延迟处理使用独立副本；原始网络消息必须在当前 ingress 内完整消费。
-		// Deferred processing owns an independent copy; consume the original network message in this ingress.
 		s.done();
 
 		ForwardItem* pFI = new ForwardItem();
@@ -2379,7 +2379,6 @@ void Cellapp::onCreateCellEntityFromBaseapp(Network::Channel* pChannel, KBEngine
 	_onCreateCellEntityFromBaseapp(entityType, createToEntityID, entityID, 
 					&s, hasClient, inRescore, componentID, spaceID);
 	// Helper 的生命周期失败分支可能无需读取 cellData，但 PacketReader 仍要求变量消息完整消费。
-	// Helper lifecycle failures may not need cellData, while PacketReader still requires full variable-message consumption.
 	s.done();
 
 }
@@ -2417,8 +2416,6 @@ void Cellapp::_onCreateCellEntityFromBaseapp(std::string& entityType, ENTITY_ID 
 	// base部分在向这个space创建entity
 	if(pCreateToEntity == NULL)
 	{
-		// Space destruction may race an already accepted BaseApp create request. The
-		// explicit failure reply completes the protocol, so this is a controlled lifecycle race.
 		// Space 销毁可能与已经接收的 BaseApp 创建请求并发；显式失败回包会闭合协议，因此属于受控生命周期竞态。
 		WARNING_MSG("Cellapp::_onCreateCellEntityFromBaseapp: target space entity was destroyed before creation.\n");
 
@@ -2787,10 +2784,6 @@ void Cellapp::onRemoteCallMethodFromClient(Network::Channel* pChannel, KBEngine:
 		}
 	}
 
-	// BaseApp is the authenticated client boundary. Bind that concrete Channel to
-	// the source Entity and enforce the engine-level relationship before any
-	// Ghost forwarding. Registered CellApp sources are continuations of a request
-	// already admitted at the originating real Cell.
 	// BaseApp 是客户端认证边界。Ghost 转发前必须把具体 Channel 绑定到来源实体，
 	// 并执行引擎级关系授权；已注册 CellApp 来源仅承接起始 real Cell 已放行的请求。
 	if (fromBaseapp)
@@ -2809,10 +2802,6 @@ void Cellapp::onRemoteCallMethodFromClient(Network::Channel* pChannel, KBEngine:
 		const bool inSourceView = sourceEntity != NULL && sourceEntity->pWitness() != NULL &&
 			sourceEntity->pWitness()->entityInView(targetID);
 
-		// BaseApp may still have self-RPC bytes queued on the old CellApp Channel
-		// while migration switches the authoritative route. The old Source Ghost
-		// remains bound to the same Base EntityCall and may forward only that
-		// entity's self call; cross-entity authorization still requires a real Source.
 		// BaseApp 切换权威路由时，旧 CellApp Channel 中可能仍有已排队的 self RPC。
 		// 旧 Source Ghost 仍绑定同一个 Base EntityCall，因此只允许转发该实体的
 		// 自调用；跨实体授权仍必须由 real Source 执行。
@@ -2856,9 +2845,7 @@ void Cellapp::onRemoteCallMethodFromClient(Network::Channel* pChannel, KBEngine:
 				(*pBundle) << targetID;
 				(*pBundle) << e->routingEpoch();
 				pBundle->append(s);
-				// Bundle::append copies bytes without advancing the source stream. Consume
-				// the ingress message so PacketReader does not treat successful forwarding
-				// as a malformed partial read. / Bundle::append 只复制字节，不推进源流；
+				// Bundle::append 只复制字节，不推进源流；
 				// 转发成功后必须消费入口消息，避免 PacketReader 误报部分读取。
 				s.done();
 				gm->pushMessage(e->realCell(), pBundle);
@@ -2910,9 +2897,7 @@ void Cellapp::onUpdateDataFromClient(Network::Channel* pChannel, KBEngine::Memor
 
 	if(e == NULL)
 	{
-		// Movement is volatile and cannot be replayed after the BaseApp route changes.
-		// A missing target from an authenticated BaseApp is therefore a migration/lifecycle
-		// race, not a per-packet warning. / 移动数据不可重放；认证 BaseApp 发来的缺失目标
+		// 移动数据不可重放；认证 BaseApp 发来的缺失目标
 		// 属于迁移或生命周期竞态，不应逐包放大为 WARNING。
 		++staleClientInputEntityDrops_;
 		s.done();
@@ -2945,8 +2930,6 @@ void Cellapp::setWitnessVolatileUpdatesEnabled(Network::Channel* pChannel,
 	Entity* entity = findEntity(entityID);
 	if (entity == NULL)
 	{
-		// Backpressure transitions race with Cell migration and destruction. The next evaluation
-		// targets the current Cell, so a stale control message is idempotently discarded.
 		// 背压状态切换可能与 Cell 迁移或销毁竞态；下一轮评估会命中当前 Cell，因此旧控制消息可幂等丢弃。
 		++staleWitnessVolatileControlDrops_;
 		return;
@@ -3104,9 +3087,7 @@ void Cellapp::onRemoteRealMethodCall(Network::Channel* pChannel, KBEngine::Memor
 			return;
 		}
 
-		// A route can expire after the final real Entity is destroyed while an older
-		// Ghost still has a queued call. This is a terminal lifecycle race, not a
-		// process integrity failure. / 最终 real Entity 销毁后，旧 Ghost 仍可能有
+		// 最终 real Entity 销毁后，旧 Ghost 仍可能有
 		// 已排队调用；路由已失效属于终态生命周期竞态，不是进程完整性错误。
 		WARNING_MSG(fmt::format("Cellapp::onRemoteRealMethodCall: not found entity({})\n",
 			entityID));
@@ -3234,8 +3215,6 @@ void Cellapp::forwardEntityMessageToCellappFromClient(Network::Channel* pChannel
 		return;
 	}
 
-	// BaseApp is the authenticated client boundary. The entity may already be a
-	// Ghost during migration, so bind its Base EntityCall before forwarding it.
 	// BaseApp 是客户端认证边界。迁移期间实体可能已经成为 Ghost，因此必须先把
 	// 实际 BaseApp Channel 绑定到实体的 Base EntityCall，再允许继续转发。
 	if (fromBaseapp && (e->baseEntityCall() == NULL ||
@@ -3442,7 +3421,6 @@ void Cellapp::lookApp(Network::Channel* pChannel)
 PyObject* Cellapp::__py_reloadScript(PyObject* self, PyObject* args)
 {
 	// 无参数默认只刷新行为层，完整定义重建必须显式传 True。
-	// No-argument reload updates behavior only; rebuilding definitions requires an explicit True.
 	bool fullReload = false;
 	int argCount = (int)PyTuple_Size(args);
 	if(argCount == 1)
@@ -3478,7 +3456,6 @@ void Cellapp::onReloadScript(bool fullReload)
 	EntityApp<Entity>::onReloadScript(fullReload);
 
 	// onReload 必须在 Entity、EntityCall 和 EntityComponent 都切换完成后触发。
-	// onReload runs only after Entity, EntityCall, and EntityComponent have all switched.
 	eiter = entities.begin();
 	for(; eiter != entities.end(); ++eiter)
 		callEntityOnReload(static_cast<Entity*>(eiter->second.get()), fullReload);
@@ -3687,6 +3664,7 @@ bool Cellapp::beginCellHandoff(ENTITY_ID id, bool automatic)
 	pending->copyExpiresAt = timestamp() + handoffCopyReservationDuration();
 	pending->copyPeers = space->boundaryGhosts().handoffPeers(id, destination->cellappID);
 	auto& entry = *outgoingCellHandoffs_.emplace(id, std::move(pending)).first->second;
+	entry.measurement.begin(handoffMetrics_);
 	// 仍按普通 Real 处理输入和脚本，直到目标实际持有副本名额。
 	sendCellHandoffCopies(*target, id, CellHandoff::CopyAction::Reserve, entry);
 	return true;
@@ -3798,6 +3776,7 @@ void Cellapp::dispatchCellHandoff(Entity& entity, OutgoingCellHandoff& pending)
 	request->append(body);
 	// 回退只读取实体快照，复用发送缓冲，避免再复制整份状态。
 	body.rpos(snapshotOffset);
+	pending.measurement.sent(body.length());
 	pending.dispatched = true;
 	pending.checkAt = timestamp() + 2 * stampsPerSecond();
 	target->send(request);
@@ -4077,6 +4056,7 @@ void Cellapp::onCellHandoff(Network::Channel* channel, MemoryStream& stream)
 		entity->routingEpoch() == route.epoch)
 	{
 		const auto session = pending.session;
+		pending.measurement.finish(true);
 		outgoingCellHandoffs_.erase(entry);
 		releaseCellHandoffSource(*entity, route, session);
 		sendCellHandoff(channel, id, SOURCE_RELEASED, route);
@@ -4158,6 +4138,7 @@ void Cellapp::onPeerCellHandoff(Network::Channel& channel, ENTITY_ID id, uint8 a
 		if (!pending.released)
 		{
 			pending.released = true;
+			pending.measurement.finish(true);
 			MemoryStream empty(0);
 			pending.snapshot.swap(empty);
 			if (ownsSource)
@@ -4832,6 +4813,7 @@ void Cellapp::trackTeleportSource(Entity& entity, COMPONENT_ID target, uint64 se
 	pending->session = session;
 	pending->checkAt = timestamp() + 2 * stampsPerSecond();
 	pending->snapshot.swap(snapshot);
+	pending->measurement.begin(teleportMetrics_, pending->snapshot.length());
 	auto* base = Components::getSingleton().findComponentChannel(BASEAPP_TYPE, pending->base);
 	sendTeleportBase(base, BaseappInterface::onMigrationCellappStart, entity.id(),
 		componentID_, target, pending->epoch, uint8(0));
@@ -4936,6 +4918,7 @@ void Cellapp::restoreTeleportSource(ENTITY_ID id, COMPONENT_ID target, uint64 ep
 		entity->changeToReal(0, pending.snapshot);
 		entity->restoreProximitys();
 		pending.restored = true;
+		pending.measurement.finish(false);
 		// Base 确认前不允许下一次迁移覆盖本轮编号。
 		if (pending.base)
 			entity->addFlags(ENTITY_FLAGS_TELEPORT_START);
@@ -5056,7 +5039,6 @@ void Cellapp::reqTeleportToCellApp(Network::Channel* pChannel, MemoryStream& s)
 	}
 
 	// 目标 Cell 的反序列化/创建阶段从实体构造开始，到进入新 Space 为止；回调单独计量。
-	// Target-Cell deserialize/create timing starts at construction and stops on entering the new Space; callbacks are measured separately.
 	const uint64 deserializeCreateStart = scriptStageStartStamps();
 	// 创建entity
 	const uint64 entityConstructStart = scriptStageStartStamps();
@@ -5091,9 +5073,7 @@ void Cellapp::reqTeleportToCellApp(Network::Channel* pChannel, MemoryStream& s)
 	// 当前实体做出的任何改变不需要同步到原有cell，这可能会产生网络消息死循环
 	//ghostCell = 0;
 	e->ghostCell(0);
-	// ghostCell must stay clear to avoid replication loops. Retain only the
-	// authenticated predecessor used to drain client RPCs queued before the
-	// BaseApp route switch. / ghostCell 必须保持为空以避免同步回环；这里只
+	// ghostCell 必须保持为空以避免同步回环；这里只
 	// 保留已认证的前驱 Cell，用于排空 BaseApp 切路由前已入队的客户端 RPC。
 	e->migrationRelayCell(ghostCell);
 
@@ -5139,7 +5119,6 @@ void Cellapp::reqTeleportToCellApp(Network::Channel* pChannel, MemoryStream& s)
 	if (e->baseEntityCall())
 	{
 		// Target 的实体、Space、Witness 和脚本回调全部就绪后才能允许 BaseApp 切换 RPC 路由。
-		// BaseApp may switch RPC routing only after Target's Entity, Space, Witness, and script callbacks are ready.
 		Network::Bundle* pBundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
 		(*pBundle).newMessage(BaseappInterface::onMigrationCellappEnd);
 		(*pBundle) << e->id();
@@ -5358,6 +5337,7 @@ void Cellapp::reqTeleportToCellAppCB(Network::Channel* pChannel, MemoryStream& s
 			restoreTeleportSource(teleportEntityID, targetCellappID, epoch);
 		else if (!entityBaseappID)
 		{
+			it->second->measurement.finish(true);
 			outgoingTeleports_.erase(it);
 			auto* entity = findEntity(teleportEntityID);
 			if (entity && entity->isMigrationSource() && entity->realCell() == targetCellappID &&
@@ -5571,6 +5551,7 @@ void Cellapp::reqTeleportToCellAppOver(Network::Channel* pChannel, MemoryStream&
 			auto* entity = findEntity(teleportEntityID);
 			if (entity && (entity->isReal() || entity->routingEpoch() != epoch || entity->realCell() != targetCellAppID))
 				return;
+			pending->second->measurement.finish(true);
 			outgoingTeleports_.erase(pending);
 			if (entity)
 				destroyEntity(teleportEntityID, false);
@@ -5646,7 +5627,12 @@ void Cellapp::reqTeleportToCellAppOver(Network::Channel* pChannel, MemoryStream&
 			return;
 		}
 
-		outgoingTeleports_.erase(teleportEntityID);
+		auto outgoing = outgoingTeleports_.find(teleportEntityID);
+		if (outgoing != outgoingTeleports_.end())
+		{
+			outgoing->second->measurement.finish(true);
+			outgoingTeleports_.erase(outgoing);
+		}
 		destroyEntity(teleportEntityID, false);
 	}
 	else

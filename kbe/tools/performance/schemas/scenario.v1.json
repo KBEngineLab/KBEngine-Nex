@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Performance scenario v1",
+  "type": "object",
+  "propertyNames": {"not": {"pattern": "^(fixture|operation_mix|assets_root|server_readiness|database(_.*)?)$"}},
+  "anyOf": [{"required": ["extends"]}, {"required": ["name", "bots", "watcher_targets", "readiness"]}],
+  "properties": {
+    "extends": {"type": "string", "pattern": "^[A-Za-z0-9_.-]+\\.json$"},
+    "name": {"type": "string", "pattern": "^[A-Za-z0-9_-]+$"},
+    "measure_login": {"type": "boolean"},
+    "bots": {"type": "integer", "minimum": 1},
+    "duration_seconds": {"type": "number", "exclusiveMinimum": 0},
+    "warmup_seconds": {"type": "number", "minimum": 0},
+    "connect_rate_per_second": {"type": "number", "exclusiveMinimum": 0},
+    "bots_tick_time": {"type": "number", "exclusiveMinimum": 0},
+    "bots_tick_count": {"type": "integer", "minimum": 1},
+    "bots_account_suffix_start": {"type": "integer", "minimum": 1},
+    "external_receive_messages": {"type": "integer", "minimum": 1},
+    "external_receive_bytes": {"type": "integer", "minimum": 1},
+    "external_timeout_seconds": {"type": "number", "exclusiveMinimum": 0},
+    "slow_request_threshold_ms": {"type": "number", "minimum": 0},
+    "reliable_udp_tick_interval_ms": {"type": "integer", "minimum": 1, "maximum": 1000},
+    "reliable_udp_min_rto_ms": {"type": "integer", "minimum": 1, "maximum": 60000},
+    "sample_interval": {"type": "number", "minimum": 0.1},
+    "workload_processes": {"type": "integer", "minimum": 1, "maximum": 256},
+    "watcher_concurrency": {"type": "integer", "minimum": 1, "maximum": 128},
+    "watcher_timeout_seconds": {"type": "number", "exclusiveMinimum": 0},
+    "watcher_targets": {"$ref": "#/$defs/strings"},
+    "watcher_targets_add": {"$ref": "#/$defs/strings"},
+    "watcher_intervals": {"type": "object", "additionalProperties": {"type": "number", "minimum": 0.1}},
+    "watcher_component_ids": {"type": "object", "additionalProperties": {"$ref": "#/$defs/counts"}},
+    "capacity_steps": {"$ref": "#/$defs/counts"},
+    "require_activity": {"$ref": "#/$defs/strings"},
+    "bots_transport": {"enum": ["tcp", "kcp"]},
+    "bots_allow_tcp_fallback": {"type": "boolean"},
+    "performance_probes_enabled": {"type": "boolean"},
+    "runtime_log_level": {"$ref": "#/$defs/logLevel"},
+    "server_runtime_log_level": {"$ref": "#/$defs/logLevel"},
+    "workload_environment": {"$ref": "#/$defs/environment"},
+    "cluster_environment": {"$ref": "#/$defs/environment"},
+    "readiness": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "oneOf": [
+          {"type": "number"}, {"const": "$bots"},
+          {"type": "object", "properties": {"min": {"type": "number"}}, "required": ["min"], "additionalProperties": false},
+          {"type": "object", "properties": {"min_fraction": {"type": "number", "exclusiveMinimum": 0, "maximum": 1}}, "required": ["min_fraction"], "additionalProperties": false}
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "logLevel": {"enum": ["debug", "info", "warn", "error", "off"]},
+    "strings": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "counts": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 1, "uniqueItems": true},
+    "environment": {
+      "type": "object",
+      "propertyNames": {"pattern": "^KBE_PERF_(?!DB_|MODE$)[A-Z0-9_]+$"},
+      "additionalProperties": {"type": ["string", "number"]}
+    }
+  }
+}

@@ -20,6 +20,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 
 
 #include "tcp_packet_sender.h"
+#include "common/runtime_health.h"
 #ifndef CODE_INLINE
 #include "tcp_packet_sender.inl"
 #endif
@@ -42,9 +43,6 @@ namespace Network
 
 namespace
 {
-// Internal component links are few and trusted, but one game-thread callback can
-// legitimately generate several MiB before completion callbacks run again. Keep
-// the external per-socket limit unchanged and bound only internal links at 8 MiB.
 // 内部组件链路数量少且受信，但单个游戏线程回调可能在 completion 再次运行前
 // 合法产生数 MiB 数据。外部 socket 仍保持原限制，仅将内部链路有界扩展到 8 MiB。
 const size_t INTERNAL_COMPLETION_TCP_SEND_BACKLOG_BYTES = 8 * 1024 * 1024;
@@ -164,6 +162,7 @@ bool TCPPacketSender::processSend(Channel* pChannel, int userarg)
 
 			if (reason == REASON_RESOURCE_UNAVAILABLE)
 			{
+				RuntimeHealth::sendBackpressure.fetch_add(1, std::memory_order_relaxed);
 				/* 此处输出可能会造成debugHelper处死锁
 					WARNING_MSG(fmt::format("TCPPacketSender::processSend: "
 						"Transmit queue full, waiting for space(kbengine.xml->channelCommon->writeBufferSize->{})...\n",
@@ -172,9 +171,7 @@ bool TCPPacketSender::processSend(Channel* pChannel, int userarg)
 
 				++sendfailCount_;
 				// completion 队列暂满是正常的流控状态，不能因为重试次数达到阈值就断开连接。
-				// A full completion queue is normal flow control; never disconnect merely because retries reached a threshold.
 				// 真正的 socket 错误会在下面的非 RESOURCE_UNAVAILABLE 分支中负责断开。
-				// Actual socket errors are handled by the non-RESOURCE_UNAVAILABLE branch below.
 			}
 			else
 			{
@@ -199,6 +196,7 @@ bool TCPPacketSender::processSend(Channel* pChannel, int userarg)
 #endif
 				}
 
+				RuntimeHealth::sendFailures.fetch_add(1, std::memory_order_relaxed);
 				onGetError(pChannel, fmt::format("TCPPacketSender::processSend: errno={}", kbe_lasterror()));
 			}
 
@@ -236,7 +234,6 @@ Reason TCPPacketSender::processFilterPacket(Channel* pChannel, Packet * pPacket,
 	if(remainingSize > static_cast<size_t>(std::numeric_limits<int>::max()))
 	{
 		// EndPoint 与完成模型的单次发送长度均为 int；拒绝异常超大 Packet，避免截断后错发或错误完成。
-		// EndPoint and completion backends use int-sized sends; reject an abnormal oversized Packet instead of truncating or completing it incorrectly.
 		ERROR_MSG(fmt::format(
 			"TCPPacketSender::processFilterPacket: remaining packet length exceeds socket API limit, remaining={}, channel={}.\n",
 			remainingSize, pChannel->c_str()));
@@ -247,12 +244,10 @@ Reason TCPPacketSender::processFilterPacket(Channel* pChannel, Packet * pPacket,
 	EventPoller* pPoller = this->dispatcher().pPoller();
 	if (pPoller != NULL && pPoller->supportsCompletion())
 	{
-		// Completion backends own a copy of the packet until WSASend completes, so the packet can leave the Channel queue now.
 		// 完成模型会在 WSASend 完成前持有 packet 副本，因此此处可以立即移出 Channel 队列。
 		if (pEndpoint->usesSSLMemoryBIO())
 		{
 			// TLS record 序列号会在 SSL_write 时推进，因此加密或密文入队失败必须关闭连接，不能重放同一明文。
-			// TLS record sequence numbers advance during SSL_write, so encryption or ciphertext enqueue failure must close rather than replay plaintext.
 			if (!pEndpoint->encryptSSLNetworkData(pPacket->data() + pPacket->sentSize, remaining) ||
 				!pChannel->flushSSLNetworkOutput())
 			{
@@ -263,7 +258,6 @@ Reason TCPPacketSender::processFilterPacket(Channel* pChannel, Packet * pPacket,
 			pChannel->isInternal() ? INTERNAL_COMPLETION_TCP_SEND_BACKLOG_BYTES : 0))
 		{
 			// 队列上限会设置 would-block 并保持可重试；无效或已关闭 socket 必须沿用同步发送的错误分类并关闭 Channel。
-			// Queue backpressure sets would-block and remains retryable; an invalid or closed socket follows synchronous-send error mapping and closes the Channel.
 			return checkSocketErrors(pEndpoint);
 		}
 

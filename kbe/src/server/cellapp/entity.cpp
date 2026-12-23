@@ -277,7 +277,6 @@ PyObject* Entity::__py_pyFireEvent(PyObject* self, PyObject* args)
 void Entity::onInitializeScript()
 {
 	// Cell 实体当前无需额外初始化；该钩子保证组件完成 owner 绑定后再扩展空间逻辑。
-	// Cell entities currently need no extra work; this hook allows space logic to extend only after component owners are bound.
 }
 
 //-------------------------------------------------------------------------------------
@@ -336,7 +335,6 @@ void Entity::onDestroy(bool callScript)
 	}
 
 	// 绑定方法会反向持有 Entity，必须在最终 Py_DECREF 前断开事件引用环。
-	// Bound methods retain the Entity, so break the event reference cycle before the final Py_DECREF.
 	EntityEvents::clear(this);
 
 	stopMove();
@@ -370,9 +368,6 @@ void Entity::onDestroy(bool callScript)
 	// Coordinate/AOI 离开通知可以排在 Entity 销毁之后。销毁路径必须同步拆除双方关系，
 	// 否则 observer 仍会保留指向即将释放对象的 EntityRef。该清理是幂等的：已由
 	// onLeaveView 完成的关系会直接跳过，仍活跃的关系通过 Witness::_onLeaveView 正常收口。
-	// Coordinate/AOI leave notifications may trail Entity destruction. Synchronously detach both
-	// sides so observers never retain EntityRefs to freed objects. The cleanup is idempotent: relations
-	// already removed by onLeaveView are skipped, while live relations use Witness::_onLeaveView.
 	if (witnesses_count_ > 0)
 	{
 		WITNESS_IDS witnesses_copy = witnesses_;
@@ -395,8 +390,6 @@ void Entity::onDestroy(bool callScript)
 
 			// 缺失 observer 或半关系表示对端已先完成生命周期清理。只移除本地残留，
 			// 避免在销毁中的 Entity 上触发脚本回调或制造二次错误日志。
-			// A missing observer or half-relation means the peer already completed lifecycle cleanup.
-			// Remove only the local residue without invoking script callbacks on a destroying Entity.
 			if (entityInWitnessed(*it))
 			{
 				WITNESS_IDS::iterator relation = std::find(witnesses_.begin(), witnesses_.end(), *it);
@@ -835,7 +828,6 @@ void Entity::onDefDataChangedImpl(EntityComponent* pEntityComponent,
 		}
 
 		// 2.8 属性更新协议用父属性标识组件，普通实体属性的父标识保持为零。
-		// The 2.8 property-update protocol identifies components by their parent property; direct entity properties keep parent zero.
 		componentPropertyUID = pComponentPropertyDescription->getUType();
 	}
 
@@ -873,7 +865,6 @@ void Entity::onDefDataChangedImpl(EntityComponent* pEntityComponent,
 	MemoryStream* mstream = MemoryStream::createPoolObject(OBJECTPOOL_POINT);
 
 	// 面向客户端的组件流只能包含 Client 域字段，避免把服务端私有数据写入网络包。
-	// Component streams sent to clients must contain only Client-domain fields, never server-private data.
 	COMPONENT_TYPE previousComponentType = EntityDef::context().currComponentType;
 	EntityDef::context().currComponentType = CLIENT_TYPE;
 	propertyDescription->getDataType()->addToStream(mstream, pyData);
@@ -895,7 +886,6 @@ void Entity::onDefDataChangedImpl(EntityComponent* pEntityComponent,
 			if(propertyDescription->getDataType()->type() == DATA_TYPE_ENTITY_COMPONENT)
 			{
 				// Ghost 需要服务器域的完整组件数据，不能复用上面的 Client 域序列化结果。
-				// Ghosts require complete server-domain component data and cannot reuse the Client-domain stream above.
 				MemoryStream* serverStream = MemoryStream::createPoolObject(OBJECTPOOL_POINT);
 				EntityDef::context().currComponentType = g_componentType;
 				propertyDescription->getDataType()->addToStream(serverStream, pyData);
@@ -1081,8 +1071,6 @@ uint32 Entity::addOtherClientDataToStreamByDetailRange(MemoryStream* pStream,
 
 		// 组件只补发落入新可见等级的子属性，不能整组件重发；否则会把 OWN_CLIENT
 		// 字段和仍处于更近等级的字段一起带给其他客户端。
-		// Components resend only newly visible child properties. Re-serializing the whole
-		// component would also expose OWN_CLIENT and still-nearer fields to other clients.
 		EntityComponentType* pComponentType =
 			static_cast<EntityComponentType*>(pProperty->getDataType());
 		ScriptDefModule* pComponentModule = pComponentType->pScriptDefModule();
@@ -1142,7 +1130,6 @@ void Entity::onRemoteMethodCall(Network::Channel* pChannel, MemoryStream& s)
 	const uint64 lookupStart = sampleStages ? timestamp() : 0;
 
 	// Nex 2.8 的 Cell RPC 与 Base RPC 使用同一双 UID 帧，避免实体方法与组件方法发生歧义。
-	// Nex 2.8 Cell and Base RPCs share the same two-UID frame to disambiguate entity and component methods.
 	ENTITY_PROPERTY_UID componentPropertyUID = 0;
 	s >> componentPropertyUID;
 
@@ -1277,7 +1264,6 @@ void Entity::onRemoteMethodCall_(PropertyDescription* pComponentPropertyDescript
 
 	pMethodDescription->currCallerID(srcEntityID);
 	// 组件 RPC 参数必须关联真实调用方实体，避免流解码产生无 owner 的组件对象。
-	// Component RPC arguments must bind to the real caller entity to avoid ownerless objects during stream decoding.
 	EntityDef::context().currEntityID = srcEntityID;
 
 	const uint64 pythonLookupStart = sampleStages ? timestamp() : 0;
@@ -1373,7 +1359,6 @@ void Entity::addTeleportBackupToStream(MemoryStream& stream, const Position3D& p
 void Entity::addCellPropertiesToStream(uint32 flags, MemoryStream* mstream, bool useAliasID)
 {
 	// Cell 实体属性流中的组件必须保留 Cell 域，sendTo 仅描述本次流的接收方。
-	// Components in a Cell entity stream remain in the Cell domain; sendTo only identifies this stream's recipient.
 	EntityDef::context().currComponentType = g_componentType;
 
 	PyObjectPtr cellData(PyObject_GetAttrString(this, "__dict__"), PyObjectPtr::STEAL_REF);
@@ -1639,7 +1624,6 @@ bool Entity::bufferOrExeCallback(const char* funcName, PyObject* funcArgs,
 	}
 
 	// owner 或组件回调都可能销毁 Entity；强引用必须覆盖完整分发过程。
-	// Either the owner or a component callback may destroy the Entity, so retain it for the entire dispatch.
 	Py_INCREF(this);
 
 	if (hasEntityCallable)
@@ -1667,7 +1651,6 @@ bool Entity::bufferOrExeCallback(const char* funcName, PyObject* funcArgs,
 	}
 
 	// owner 是否实现回调与组件是否实现回调相互独立，不能用 owner 的查找结果提前结束分发。
-	// Owner and component callback availability are independent, so an owner lookup miss must not terminate component dispatch.
 	const uint64 componentCallbackStart = recordMigrationDispatchStages ? timestamp() : 0;
 	ScriptDefModule::COMPONENTDESCRIPTION_MAP& componentDescrs = pScriptModule_->getComponentDescrs();
 	for (ScriptDefModule::COMPONENTDESCRIPTION_MAP::iterator iter = componentDescrs.begin();
@@ -1766,7 +1749,6 @@ void Entity::bufferCallback(bool enable)
 				}
 
 				// 组件在回放时重新解析，确保使用当前仍挂载的组件对象，并保持与 owner 相同的缓冲顺序。
-				// Resolve components during replay so the currently attached objects run in the same buffered order as the owner.
 				const uint64 componentCallbackStart = pBufferedScriptCall->recordMigrationDispatchStages ? timestamp() : 0;
 				ScriptDefModule::COMPONENTDESCRIPTION_MAP& componentDescrs =
 					pBufferedScriptCall->entityPtr->pScriptModule()->getComponentDescrs();
@@ -1939,7 +1921,6 @@ void Entity::delWitnessed(Entity* entity)
 	}
 
 	// 保持观察者遍历顺序与迁移序列化稳定；连续搬移 32 位 ID 比逐节点释放更适合离开低频、广播高频的负载。
-	// Preserve observer iteration and migration order; shifting contiguous 32-bit IDs suits infrequent leaves and frequent broadcasts.
 	witnesses_.erase(observer);
 	--witnesses_count_;
 
@@ -2547,8 +2528,6 @@ void Entity::onPyPositionChanged()
 
 	// 脚本直接修改 position 已经即时广播坐标，但详情等级仍需进入统一 Witness 队列，
 	// 才能为靠近的观察者补发此前被过滤的属性。
-	// Direct script position changes already broadcast the pose immediately, but detail-level
-	// transitions still enter the Witness queue so approaching observers receive filtered properties.
 	markWitnessesVolatileDataDirty();
 	if(!this->isDestroyed() && pWitness_)
 		pWitness_->onOwnerPositionChanged();
@@ -2629,7 +2608,6 @@ void Entity::onDirectionChanged()
 void Entity::markWitnessesVolatileDataDirty()
 {
 	// 队列条目在消费时读取实体当前坐标，因此所有观察关系仍在排队时，重复变化只需保留最新值。
-	// Queue entries read the entity's current pose when consumed, so repeated changes coalesce while every observer relation remains queued.
 	if (witnessesVolatilePendingCount_ > 0)
 	{
 		Witness::recordProducerCoalesced();
@@ -2637,7 +2615,6 @@ void Entity::markWitnessesVolatileDataDirty()
 	}
 
 	// Witness 仅保存实体 ID；变化时重新解析观察者可避免跨 Entity/Witness 生命周期持有悬空指针。
-	// Witnesses are stored by entity ID; resolving observers on change avoids retaining dangling pointers across Entity/Witness lifetimes.
 	WITNESS_IDS::const_iterator witnessIter = witnesses_.begin();
 	for (; witnessIter != witnesses_.end(); ++witnessIter)
 	{
@@ -2820,7 +2797,6 @@ void Entity::setWitnessVolatileUpdatesEnabled(Network::Channel* pChannel, uint8 
 	if (!isReal())
 	{
 		// 跨 Cell 迁移期间 BaseApp 可能仍命中旧 Ghost；沿现有 GhostManager 路由到当前 Real。
-		// During cross-cell migration BaseApp may still reach the old ghost; route through GhostManager to the current real.
 		GhostManager* gm = Cellapp::getSingleton().pGhostManager();
 		if (gm)
 		{
@@ -2937,8 +2913,6 @@ bool Entity::checkMoveForTopSpeed(const Position3D& position)
 
 	// 客户端上报周期与服务端 Tick 不会严格同相。使用一个上限为两 Tick 的令牌额度吸收
 	// 首次加载、GC 和帧调度造成的短时抖动；经过再久也只补两 Tick，避免静止后积攒传送额度。
-	// Client reports are not phase-locked to server ticks. A two-tick token allowance absorbs short
-	// loading, GC, and scheduling stalls, while the hard cap prevents idle time from banking a teleport.
 	static const GAME_TIME MAX_TOP_SPEED_ALLOWANCE_TICKS = 2;
 	GAME_TIME elapsedTicks = 0;
 	if (!topSpeedCheckInitialized_)
@@ -3018,7 +2992,6 @@ bool Entity::checkMoveForTopSpeed(const Position3D& position)
 	}
 
 	// 运行时调低 topSpeed 时立即收紧旧额度，不能等到下一 Tick 才生效。
-	// Clamp an existing allowance immediately when topSpeed is lowered at runtime.
 	if (topSpeed_ > 0.01f)
 		topSpeedAllowance_ = std::min(topSpeedAllowance_,
 			topSpeed_ * MAX_TOP_SPEED_ALLOWANCE_TICKS);
@@ -3029,7 +3002,6 @@ bool Entity::checkMoveForTopSpeed(const Position3D& position)
 
 	bool move = true;
 	// 保持原有语义：topSpeedY 只限制向上移动，正常坠落不消耗垂直额度。
-	// Preserve the existing contract: topSpeedY limits ascent only, so falling consumes no vertical allowance.
 	const float requiredY = movement.y > 0.f ? movement.y : 0.f;
 	Position3D movementXZ = movement;
 	movementXZ.y = 0.f;
@@ -3054,7 +3026,6 @@ bool Entity::checkMoveForTopSpeed(const Position3D& position)
 			topSpeedYAllowance_ -= requiredY;
 
 		// 这里只累计已接受的位移，拒绝包不能污染后续窗口审计。
-		// Only accepted movement contributes to the audit window; rejected packets cannot poison it.
 		accumulatedMoveForTick_ += movement;
 	}
 
@@ -3103,7 +3074,6 @@ void Entity::onUpdateDataFromClient(KBEngine::MemoryStream& s)
 		float xzDist = movement.length();
 
 		// 超速回调属于逻辑审计，不依赖 Witness；客户端位置纠正仍需要可用的发送来源。
-		// Overspeed reporting is independent of Witness availability; client correction is not.
 		{
 			SCOPED_PROFILE(SCRIPTCALL_PROFILE);
 			bufferOrExeCallback(const_cast<char*>("onMoveOverTopSpeed"),
@@ -3173,9 +3143,6 @@ int32 Entity::setViewRadius(float radius, float hyst)
 
 	// 初始化脚本执行时 Witness 可能尚未绑定。先保存配置，attach 时会在安装触发器前应用，
 	// 这样既不打乱 BaseApp/EnterWorld 的消息顺序，也不会让默认半径短暂建立错误的 AOI 关系。
-	// Initialization scripts may run before Witness attachment. Stage the configuration and apply it
-	// before trigger installation, preserving BaseApp/EnterWorld ordering without creating a transient
-	// AOI relation set with the default radius.
 	pendingViewRadius_ = radius;
 	pendingViewHysteresisArea_ = hyst;
 	pendingViewRadiusSet_ = true;
@@ -3707,7 +3674,6 @@ uint32 Entity::navigate(const Position3D& destination, float velocity, float dis
 	if (useDetour && pMoveController_)
 	{
 		// 高频 Detour 重定向复用现有 handler，避免 stopMove() 到下一 Tick 之间出现移动空窗。
-		// Reuse the active Detour handler during frequent retargeting to avoid a movement gap between ticks.
 		MoveController* pCurrentMoveController = static_cast<MoveController*>(pMoveController_.get());
 		if (pCurrentMoveController->resetNavigate(destination, velocity, distance,
 			faceMovement, maxMoveDistance, maxSearchDistance, paths_ptr, layer, userData, startPolygon, polygons))
@@ -4632,7 +4598,10 @@ void Entity::teleportRefEntity(Entity* entity, Position3D& pos, Direction3D& dir
 			return;
 		}
 
+		TransferMeasurement transfer;
+		transfer.begin(app.teleportMetrics());
 		moveToLocalSpace(*currspace, *space, pos, dir);
+		transfer.finish(!isDestroyed() && this->spaceID() == spaceID);
 		if (!isDestroyed())
 			onTeleportSuccess(entity, lastSpaceID);
 	}
@@ -4652,7 +4621,6 @@ void Entity::teleportRefEntityCall(EntityCall* nearbyMBRef, Position3D& pos, Dir
 	if(hasFlags(ENTITY_FLAGS_TELEPORT_START))
 	{
 		// BaseApp 尚未确认上一次迁移时，当前 Cell 仍是协议状态的一部分；继续迁移会让旧完成包命中已销毁的 Entity。
-		// While BaseApp is still confirming the previous migration, this Cell remains part of that protocol state; another migration would leave the old completion targeting a destroyed Entity.
 		WARNING_MSG(fmt::format("{}::teleport: entity={} rejected while migration is in progress.\n",
 			scriptName(), id()));
 
@@ -4666,9 +4634,6 @@ void Entity::teleportRefEntityCall(EntityCall* nearbyMBRef, Position3D& pos, Dir
 		// teleport() 仅在本地查不到目标实体后才进入此分支；若 EntityCall 仍指向当前
 		// CellApp，它已经陈旧。继续执行会把 authoritative Entity 改成指向自身的 Ghost，
 		// 后续所有 RPC 都会被 GhostManager 丢弃且无法自动恢复。
-		// teleport() reaches this branch only after the local target lookup misses. A call
-		// still pointing at this CellApp is therefore stale; proceeding would turn the
-		// authoritative Entity into a self-routed Ghost whose RPCs are permanently dropped.
 		WARNING_MSG(fmt::format("{}::teleport: entity={} rejected stale local target EntityCall, "
 			"targetEntity={}, targetCellapp={}.\n",
 			scriptName(), id(), nearbyMBRef != NULL ? nearbyMBRef->id() : 0,
@@ -4925,11 +4890,9 @@ void Entity::teleport(PyObject_ptr nearbyMBRef, Position3D& pos, Direction3D& di
 
 	EntityPtr held(this);
 	// 前置回调是同步决策点，必须在任何本地移动或跨进程迁移状态变更之前执行一次。
-	// The pre-teleport callback is a synchronous decision point and must run once before any local move or cross-process migration state change.
 	if (!onTeleport())
 	{
 		// 回调可能已经销毁实体；此时不得再次进入失败回调访问已销毁的脚本状态。
-		// The callback may already have destroyed the Entity, in which case the failure callback must not re-enter destroyed script state.
 		if (!isDestroyed())
 			onTeleportFailure();
 
@@ -4986,7 +4949,6 @@ bool Entity::onTeleport()
 	bool allowed = true;
 
 	// 此回调必须同步返回拒绝结果，不能进入普通回调缓冲或异步协程提交路径。
-	// This callback must return its rejection decision synchronously, so it cannot use the regular callback buffer or coroutine submission path.
 	Py_INCREF(this);
 
 	PyObject* pyCallable = PyObject_GetAttrString(this, const_cast<char*>("onTeleport"));
@@ -4998,7 +4960,6 @@ bool Entity::onTeleport()
 		if (pyResult)
 		{
 			// 仅显式 False 拒绝传送；None 和其他返回值保持旧脚本的默认允许行为。
-			// Only an explicit False rejects teleportation; None and other values preserve the legacy default-allow behavior.
 			allowed = !PyBool_Check(pyResult) || pyResult == Py_True;
 			Py_DECREF(pyResult);
 		}
@@ -5013,7 +4974,6 @@ bool Entity::onTeleport()
 	}
 
 	// owner 回调可能销毁实体，销毁后不得继续解析组件对象。
-	// The owner callback may destroy the Entity, after which component objects must not be resolved.
 	if (isDestroyed())
 		allowed = false;
 
@@ -5057,7 +5017,6 @@ bool Entity::onTeleport()
 			}
 
 			// 任一组件拒绝或销毁实体都立即停止，避免产生部分决策或访问失效组件。
-			// Stop immediately when a component rejects or destroys the Entity to avoid partial decisions or invalid component access.
 			if (!allowed || isDestroyed())
 			{
 				allowed = false;
@@ -5077,7 +5036,6 @@ void Entity::onTeleportFailure()
 {
 	const uint64 callbackStart = scriptStageStartStamps();
 	// 失败回调本身是正常控制流；各拒绝点负责记录可操作的具体原因，避免重复 ERROR 放大日志和质量指标。
-	// The failure callback itself is normal control flow; rejection sites log actionable causes so this notification must not duplicate them as an ERROR.
 	DEBUG_MSG(fmt::format("{}::onTeleportFailure(): entityID={}\n",
 		this->scriptName(), id()));
 
@@ -5187,7 +5145,6 @@ void Entity::onUpdateGhostPropertys(KBEngine::MemoryStream& s)
 	s >> componentPropertyUID >> propertyUID;
 
 	// Ghost 更新与客户端 2.8 更新统一采用父/子属性 ID；父 ID 为零时直接更新实体属性。
-	// Ghost and 2.8 client updates share parent/child property IDs; a zero parent updates the entity directly.
 	EntityDef::context().currComponentType = g_componentType;
 	PropertyDescription* pPropertyDescription = NULL;
 	PyObject* setToObj = this;
@@ -6337,7 +6294,6 @@ void Entity::createMovementHandlerFromStream(KBEngine::MemoryStream& s)
 		pMoveController_ = KBEShared_ptr<Controller>(new MoveController(this));
 		pMoveController_->createFromStream(s);
 		// 控制器必须先完成流恢复，再把同一个共享所有权交还给移动处理器。
-		// The controller must restore its stream first, then return the same shared ownership to its movement handler.
 		static_cast<MoveController*>(pMoveController_.get())->bindHandlerController(pMoveController_);
 		pControllers_->add(pMoveController_);
 	}
@@ -6378,9 +6334,6 @@ void Entity::addTimersToStream(KBEngine::MemoryStream& s)
 	// 取消回调通常会同步移除 ScriptTimers 条目，但迁移序列化不能依赖该时序。
 	// getTimerInfo() 对已取消句柄返回 false 且不初始化输出；先计数再写流，既避免
 	// 未定义数据，也确保条目数与实际载荷一致。
-	// Cancellation normally removes ScriptTimers entries synchronously, but migration
-	// serialization must not depend on that timing. getTimerInfo() leaves outputs untouched
-	// for cancelled handles, so count valid timers first to keep the stream deterministic.
 	uint32 size = 0;
 	for (ScriptTimers::Map::const_iterator iter = map.begin(); iter != map.end(); ++iter)
 	{

@@ -75,7 +75,6 @@ if(MSVC)
 	target_compile_options(kbe_test_cell_event_migration PRIVATE /W4 /WX /utf-8)
 else()
 	# CPython 回调签名由 ABI 固定，部分参数在特定实现中无需使用；保留参数名有助于表达接口语义。
-	# CPython callback signatures are ABI-defined; keep named parameters for interface clarity even when an implementation does not use them.
 	target_compile_options(kbe_test_cell_event_migration PRIVATE
 		-Wall -Wextra -Wpedantic -Werror -Wno-unused-parameter
 	)
@@ -272,6 +271,23 @@ set_tests_properties(performance.script_stage_metrics PROPERTIES
 	PASS_REGULAR_EXPRESSION "SCRIPT_STAGE_METRICS_TEST_PASS"
 )
 
+add_executable(kbe_test_transfer_metrics debug_helper_stubs.cpp transfer_metrics.cpp)
+target_include_directories(kbe_test_transfer_metrics PRIVATE "${CMAKE_SOURCE_DIR}")
+target_link_libraries(kbe_test_transfer_metrics PRIVATE common)
+set_target_properties(kbe_test_transfer_metrics PROPERTIES FOLDER "Tests/Common")
+
+if(MSVC)
+	target_compile_options(kbe_test_transfer_metrics PRIVATE /W4 /WX /utf-8)
+else()
+	target_compile_options(kbe_test_transfer_metrics PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+
+add_test(NAME cellapp.transfer_metrics COMMAND kbe_test_transfer_metrics)
+set_tests_properties(cellapp.transfer_metrics PROPERTIES
+	LABELS "cellapp;cxx;unit;portable;performance"
+	PASS_REGULAR_EXPRESSION "TRANSFER_METRICS_TEST_PASS"
+)
+
 add_executable(kbe_test_witness_dirty_queue witness_dirty_queue.cpp)
 target_include_directories(kbe_test_witness_dirty_queue PRIVATE
 	"${CMAKE_SOURCE_DIR}"
@@ -462,7 +478,6 @@ set_tests_properties(baseapp.cell_archive PROPERTIES
 )
 
 # 自动收集本目录的测试程序，避免新增 CTest 后忘记同步聚合目标，导致 CI 只注册测试却没有生成可执行文件。
-# Collect test executables from this directory automatically so a newly registered CTest cannot be omitted from the CI build aggregate.
 get_property(_kbe_common_test_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 list(FILTER _kbe_common_test_targets INCLUDE REGEX "^kbe_test_")
 add_custom_target(kbe_common_tests DEPENDS ${_kbe_common_test_targets})

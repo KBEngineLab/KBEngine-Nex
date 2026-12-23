@@ -1,0 +1,24 @@
+<root>
+    <dbmgr>
+        <account_system>
+            <account_registration>
+                <enable>true</enable>
+                <loginAutoCreate>true</loginAutoCreate>
+            </account_registration>
+        </account_system>
+        <!-- 在资产副本中配置独立测试库，避免将本机凭据写入仓库。 -->
+        <databaseInterfaces>
+            <default>
+                <type>mysql</type>
+                <host>127.0.0.1</host>
+                <port>3306</port>
+                <databaseName>kbe_network_baseline</databaseName>
+                <auth>
+                    <username>kbe_network_baseline</username>
+                    <password />
+                    <encrypt>false</encrypt>
+                </auth>
+            </default>
+        </databaseInterfaces>
+    </dbmgr>
+</root>

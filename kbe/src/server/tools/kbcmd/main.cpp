@@ -306,7 +306,6 @@ int process_make_client_sdk(int argc, char* argv[], const std::string clientType
 int process_newassets(int argc, char* argv[], const std::string assetsType)
 {
 	// 新建资产只复制引擎模板，不应依赖尚未存在的项目配置或实体定义。
-	// Creating assets only copies engine templates, so it must not depend on project config or EntityDef files that do not exist yet.
 	std::string res_path = getenv("KBE_RES_PATH") == NULL ? "" : getenv("KBE_RES_PATH");
 	std::string root_path = getenv("KBE_ROOT") == NULL ? "" : getenv("KBE_ROOT");
 
@@ -338,7 +337,6 @@ int process_newassets(int argc, char* argv[], const std::string assetsType)
 		res_path += splitflag;
 
 	// 保留调用者资源覆盖顺序，并将内置模板目录作为后备资源加入搜索路径。
-	// Preserve caller resource override order and append built-in template directories as fallbacks.
 	res_path += fmt::format("{}{}{}res/{}{}scripts/",
 		assets_sys_path_root, splitflag, assets_sys_path_root, splitflag, assets_sys_path_root);
 	setenv("KBE_RES_PATH", res_path.c_str(), 1);
@@ -389,7 +387,6 @@ int process_newassets(int argc, char* argv[], const std::string assetsType)
 	INFO_MSG(fmt::format("Server assets generation completed. type={}, success={}\n", assetsType, ret == 0));
 
 	// 保证独立命令退出前刷新日志，不再依赖 PythonApp 的收尾流程。
-	// Flush standalone command logs before exit without relying on PythonApp finalization.
 	DebugHelper::getSingleton().finalise();
 
 	if (pServerAssets)
@@ -408,13 +405,18 @@ int process_getuid(int argc, char* argv[])
 	setenv("UID", fmt::format("{}", getUserUID()).c_str(), 1);
 	printf("%s\n", fmt::format("{}", getUserUID()).c_str());
 	// UID 是命令输出而不是进程状态；成功时返回零，调用方才能使用标准退出码判断执行结果。
-	// The UID is command output rather than process status; returning zero lets callers use standard exit-code semantics.
 	return 0;
 }
 
 int process_help(int argc, char* argv[])
 {
 	printf("Usage:\n");
+	printf("--version\n");
+	printf("\tDisplay the KBEngine server version.\n");
+
+	printf("\n--pythonVersion\n");
+	printf("\tDisplay the embedded Python version.\n");
+
 	printf("--clientsdk:\n");
 	printf("\tAutomatically generate client code based on entity_defs file. Environment variables based on KBE.\n");
 	printf("\tkbcmd.exe --clientsdk=csharp --outpath=c:/csharp_kbesdk\n");
@@ -439,6 +441,22 @@ int main(int argc, char* argv[])
 {
 	g_componentType = TOOL_TYPE;
 	g_componentID = 0;
+
+	// 版本查询供脚本探测使用，必须先于配置和实体定义初始化执行。
+	for (int argIdx = 1; argIdx < argc; ++argIdx)
+	{
+		if (std::string(argv[argIdx]) == "--version")
+		{
+			printf("%s\n", KBEVersion::versionString().c_str());
+			return 0;
+		}
+
+		if (std::string(argv[argIdx]) == "--pythonVersion")
+		{
+			printf("%s\n", PY_VERSION);
+			return 0;
+		}
+	}
 
 	if (argc == 1)
 	{

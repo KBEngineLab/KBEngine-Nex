@@ -1,0 +1,7 @@
+{
+  "extends": "baseline.json",
+  "name": "stress",
+  "bots": 2000,
+  "connect_rate_per_second": 50,
+  "slow_request_threshold_ms": 0
+}

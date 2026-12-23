@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Performance result v1",
+  "type": "object",
+  "required": ["schema_version", "run_id", "scenario", "status", "quality", "output", "workload", "cpu", "memory",
+               "tick", "network", "aoi", "runtime", "activity", "python_probe", "watcher_requests", "business_requests",
+               "bottlenecks", "artifacts"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "run_id": {"type": "string", "minLength": 1},
+    "scenario": {"type": "string"},
+    "status": {"enum": ["COMPLETED", "CANCELLED", "FAILED"]},
+    "quality": {
+      "type": "object",
+      "required": ["status", "slow", "blockers"],
+      "properties": {
+        "status": {"enum": ["PASS", "SLOW", "BLOCKER", "UNKNOWN"]},
+        "slow": {"type": "array", "items": {"type": "string"}},
+        "blockers": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "output": {"type": "string"},
+    "workload": {"type": "object", "required": ["bots", "online", "transport", "baseapps", "cellapps", "duration_seconds"]},
+    "cpu": {"$ref": "#/$defs/metrics"},
+    "memory": {"$ref": "#/$defs/metrics"},
+    "tick": {"$ref": "#/$defs/metrics"},
+    "network": {"$ref": "#/$defs/metrics"},
+    "aoi": {"$ref": "#/$defs/metrics"},
+    "activity": {"$ref": "#/$defs/metrics"},
+    "login": {"$ref": "#/$defs/metrics"},
+    "transfers": {"$ref": "#/$defs/metrics"},
+    "runtime": {"$ref": "#/$defs/metrics"},
+    "python_probe": {"$ref": "#/$defs/metrics"},
+    "watcher_requests": {"$ref": "#/$defs/requests"},
+    "business_requests": {"$ref": "#/$defs/requests"},
+    "bottlenecks": {"type": "array", "items": {"type": "string"}},
+    "artifacts": {"type": "object", "required": ["summary", "report", "raw"]},
+    "failure": {"type": "object", "required": ["phase", "message"]}
+  },
+  "$defs": {
+    "metrics": {"type": "object", "additionalProperties": {"type": ["number", "null"]}},
+    "requests": {"type": ["object", "null"], "required": ["total", "success", "failures"]}
+  }
+}

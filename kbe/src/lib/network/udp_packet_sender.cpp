@@ -19,6 +19,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 */
 
 #include "udp_packet_sender.h"
+#include "common/runtime_health.h"
 #ifndef CODE_INLINE
 #include "udp_packet_sender.inl"
 #endif
@@ -40,7 +41,6 @@ namespace Network
 namespace
 {
 // completion 队列短时拥塞不代表客户端失联；仅在五秒完全无发送进展后才关闭外部连接。
-// A short completion-queue burst does not mean the client is gone; close an external peer only after five seconds without send progress.
 const uint64 UDP_SEND_BACKPRESSURE_TIMEOUT_STAMPS = 5 * stampsPerSecond();
 }
 
@@ -103,7 +103,6 @@ void UDPPacketSender::onGetError(Channel* pChannel, const std::string& err)
 {
 	pChannel->condemn(err);
 	// 延迟到 dispatcher 的正常 Channel 清理阶段销毁，避免破坏正在遍历的接收队列。
-	// Defer destruction to the dispatcher's normal Channel cleanup phase so an active receive iteration is not invalidated.
 }
 
 //-------------------------------------------------------------------------------------
@@ -117,9 +116,6 @@ bool UDPPacketSender::processSend(Channel* pChannel, int userarg)
 {
 	bool noticed = pChannel == NULL;
 
-	// Output notification callbacks do not carry a Channel. Resolve it by endpoint
-	// just like TCPPacketSender; if the channel has already gone away, report and
-	// return instead of asserting inside the network thread.
 	// 输出通知回调不会携带 Channel，需和 TCPPacketSender 一样通过 endpoint 找回。
 	// 如果连接已经被销毁，只记录错误并返回，避免网络线程因生命周期竞态断言退出。
 	if(noticed)
@@ -170,6 +166,7 @@ bool UDPPacketSender::processSend(Channel* pChannel, int userarg)
 
 			if (reason == REASON_RESOURCE_UNAVAILABLE)
 			{
+				RuntimeHealth::sendBackpressure.fetch_add(1, std::memory_order_relaxed);
 				const bool backpressureExpired = sendBackpressure_.recordBlocked(
 					timestamp(), UDP_SEND_BACKPRESSURE_TIMEOUT_STAMPS);
 				if (pChannel->isExternal() && closeOnSustainedBackpressure())
@@ -179,13 +176,13 @@ bool UDPPacketSender::processSend(Channel* pChannel, int userarg)
 						WARNING_MSG(fmt::format("UDPPacketSender::processSend: closing external udp/kcp channel after sustained send backpressure, rejections={}, addr={}\n",
 							sendBackpressure_.rejectionCount(), pEndpoint_->addr().c_str()));
 
+						RuntimeHealth::sendFailures.fetch_add(1, std::memory_order_relaxed);
 						onGetError(pChannel, "UDPPacketSender::processSend: sustained send backpressure");
 					}
 				}
 				else if (pChannel->isInternal())
 				{
 					// 资源不足是可恢复状态；记录错误会再次走内部网络，形成背压反馈环。
-					// Resource exhaustion is recoverable; reporting it over the internal network would create a backpressure feedback loop.
 				}
 			}
 			else
@@ -211,6 +208,7 @@ bool UDPPacketSender::processSend(Channel* pChannel, int userarg)
 #endif
 				}
 
+				RuntimeHealth::sendFailures.fetch_add(1, std::memory_order_relaxed);
 				onGetError(pChannel, fmt::format("UDPPacketSender::processSend: errno={}", kbe_lasterror()));
 			}
 
@@ -240,7 +238,6 @@ Reason UDPPacketSender::processFilterPacket(Channel* pChannel, Packet * pPacket,
 	if (pPoller && pPoller->supportsCompletion())
 	{
 		// completion 后端统一拥有 UDP 发送队列，保证一个 socket 同时只有一个挂起的 sendto。
-		// The completion backend owns the UDP send queue so one socket has at most one pending sendto operation.
 		if (!pPoller->queueUdpSend(static_cast<KBESOCKET>(*pEndpoint), pPacket->data(), packetLength, pEndpoint->addr()))
 			return checkSocketErrors(pEndpoint);
 

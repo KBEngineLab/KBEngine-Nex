@@ -1,0 +1,10 @@
+{
+  "extends": "smoke.json",
+  "name": "login-storm",
+  "duration_seconds": 60,
+  "bots": 200,
+  "bots_transport": "tcp",
+  "connect_rate_per_second": 1000,
+  "measure_login": true,
+  "readiness": {"root/bots/performance/clientsStatePlay": "$bots"}
+}

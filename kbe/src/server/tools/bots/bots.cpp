@@ -40,11 +40,14 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "server/components.h"
 #include "server/serverconfig.h"
 #include "helper/watch_pools.h"
+#include "helper/runtime_watcher.h"
 #include "helper/console_helper.h"
 #include "helper/watcher.h"
 #include "helper/profile.h"
 #include "helper/profiler.h"
 #include "helper/profile_handler.h"
+#include "common/performance_probes.h"
+#include <limits>
 #include "pyscript/pyprofile_handler.h"
 #include <algorithm>
 #include <cerrno>
@@ -155,7 +158,6 @@ pythonLatencyInvalidResponses_(0)
 	}
 
 	// Bots 同时承载多个客户端，组件 owner 查找必须先通过 componentID 路由到对应的 ClientObject。
-	// Bots hosts multiple clients, so component owner lookup must route through componentID to the matching ClientObject first.
 	EntityCall::setGetEntityFunc(std::bind(&Bots::tryGetEntity, this,
 		std::placeholders::_1, std::placeholders::_2));
 
@@ -180,12 +182,8 @@ bool Bots::initialize()
 
 	// --dev 是 IDE 集中日志的显式开关。默认不连接 Logger，确保正式
 	// Bots 与压测只承担本地日志 IO。
-	// --dev explicitly enables centralized IDE logging. Normal Bots and load
-	// tests do not connect to Logger and incur local logging cost only.
 	if (g_botsDevMode)
 	{
-		// ClientApp's generic bootstrap does not install a DebugHelper network
-		// interface because normal clients never forward logs. Development Bots do.
 		// ClientApp 通用启动流程不会设置 DebugHelper 网络接口，因为普通客户端
 		// 不转发日志；开发模式 Bots 必须在注册 Logger 前补齐该依赖。
 		DebugHelper::getSingleton().pNetworkInterface(&networkInterface());
@@ -197,14 +195,12 @@ bool Bots::initialize()
 	}
 
 	// 性能采集需要通过 Machine 发现 Bots Watcher，但不应因此启用 Logger 转发。
-	// Performance collection needs Machine discovery for the Bots Watcher without enabling Logger forwarding.
 	if (g_botsPublishComponent)
 	{
 		this->dispatcher().addTask(&Components::getSingleton());
 		componentPublishingEnabled_ = true;
 
 		// 仅在显式发布后维持内部组件心跳，普通 Bots 不产生额外组件消息与连接。
-		// Maintain internal-component heartbeats only after explicit publishing so normal Bots add no component traffic or channels.
 		pActiveReportHandler_ = new BotsActiveReportHandler(this);
 		pActiveReportHandler_->start(KBE_MAX(1.f, Network::g_channelInternalTimeout / 2.f));
 	}
@@ -215,6 +211,7 @@ bool Bots::initialize()
 //-------------------------------------------------------------------------------------
 bool Bots::initializeWatcher()
 {
+	initializeRuntimeWatcher(PY_VERSION);
 	WATCH_OBJECT("bots/network/tcpClientBytesReceived", this, &Bots::tcpClientBytesReceived);
 	WATCH_OBJECT("bots/devMode", g_botsDevMode);
 	WATCH_OBJECT("bots/publishComponent", g_botsPublishComponent);
@@ -238,15 +235,11 @@ bool Bots::initializeWatcher()
 	WATCH_OBJECT("bots/tick/lastMicros", this, &Bots::lastBotsTickMicros);
 	WATCH_OBJECT("bots/tick/maxMicros", this, &Bots::maxBotsTickMicros);
 	// Bots 不经过 ServerApp 的 Watcher 初始化，必须显式暴露客户端 ACK 共用的 UDP completion 队列。
-	// Bots bypasses ServerApp watcher initialization, so explicitly expose the UDP completion queue shared by client ACKs.
 	WATCH_OBJECT("bots/network/poller/udpSendBacklogBytes", &networkInterface(), &Network::NetworkInterface::pollerUdpSendBacklogBytes);
 	WATCH_OBJECT("bots/network/poller/udpSendBacklogPeakBytes", &networkInterface(), &Network::NetworkInterface::pollerUdpSendBacklogPeakBytes);
 	WATCH_OBJECT("bots/network/poller/udpSendBackpressure", &networkInterface(), &Network::NetworkInterface::pollerUdpSendBackpressureCount);
 	// Bots 不继承 ServerApp 的完整 Watcher 注册，显式暴露 completion context，
 	// 以区分 IOCP 缓存与每个 ClientObject/Entity 的长期内存。
-	// Bots does not inherit ServerApp's complete watcher registration. Expose
-	// completion-context counters explicitly so IOCP cache memory can be separated
-	// from the long-lived ClientObject/Entity cost.
 	WATCH_OBJECT("bots/network/poller/contextAllocations", &networkInterface(), &Network::NetworkInterface::pollerContextAllocations);
 	WATCH_OBJECT("bots/network/poller/contextReuses", &networkInterface(), &Network::NetworkInterface::pollerContextReuses);
 	WATCH_OBJECT("bots/network/poller/contextsOutstanding", &networkInterface(), &Network::NetworkInterface::pollerContextsOutstanding);
@@ -255,7 +248,6 @@ bool Bots::initializeWatcher()
 	WATCH_OBJECT("bots/network/poller/contextsOutstandingBytes", &networkInterface(), &Network::NetworkInterface::pollerContextsOutstandingBytes);
 	WATCH_OBJECT("bots/network/poller/contextsCachedBytes", &networkInterface(), &Network::NetworkInterface::pollerContextsCachedBytes);
 	// 聚合目录只复用现有 getter，使性能控制器一次请求取得关键快照，避免高负载时串行查询多个目录放大主线程等待。
-	// The aggregate directory reuses existing getters so one controller request obtains the critical snapshot without serial main-thread waits.
 	WATCH_OBJECT("bots/performance/clientsTotal", this, &Bots::numClients);
 	WATCH_OBJECT("bots/performance/clientsKcp", this, &Bots::numKcpClients);
 	WATCH_OBJECT("bots/performance/clientsTcp", this, &Bots::numTcpClients);
@@ -263,7 +255,6 @@ bool Bots::initializeWatcher()
 	WATCH_OBJECT("bots/performance/allowTcpFallback", this, &Bots::configuredAllowTcpFallback);
 	WATCH_OBJECT("bots/performance/clientsDestroyed", this, &Bots::numDestroyedClients);
 	// 状态分布直接定位登录流水线积压阶段；Watcher 每五秒查询一次，单次线性扫描不进入游戏 Tick 热路径。
-	// State distribution identifies login-pipeline backlog directly; the five-second Watcher query keeps this linear scan off the game-tick hot path.
 	WATCH_OBJECT("bots/performance/clientsStateInit", this, &Bots::numClientsInit);
 	WATCH_OBJECT("bots/performance/clientsStateCreate", this, &Bots::numClientsCreate);
 	WATCH_OBJECT("bots/performance/clientsStateLogin", this, &Bots::numClientsLogin);
@@ -272,6 +263,22 @@ bool Bots::initializeWatcher()
 	WATCH_OBJECT("bots/performance/clientsStateBaseappHello", this, &Bots::numClientsBaseappHello);
 	WATCH_OBJECT("bots/performance/clientsStateBaseappLogin", this, &Bots::numClientsBaseappLogin);
 	WATCH_OBJECT("bots/performance/clientsStatePlay", this, &Bots::numClientsPlay);
+	if (g_performanceProbesEnabled)
+	{
+		loginLatency_ = std::make_unique<ProfileLatencyWindow>(
+			size_t(ProfileLatencyWindow::DEFAULT_CAPACITY), std::numeric_limits<uint64>::max());
+		WATCH_OBJECT("bots/login/attempts", this, &Bots::loginAttempts);
+		WATCH_OBJECT("bots/login/successes", this, &Bots::loginSuccesses);
+		WATCH_OBJECT("bots/login/failures", this, &Bots::loginFailures);
+		WATCH_OBJECT("bots/login/loginRejected", this, &Bots::loginRejected);
+		WATCH_OBJECT("bots/login/baseRejected", this, &Bots::baseRejected);
+		WATCH_OBJECT("bots/login/transportErrors", this, &Bots::loginTransportErrors);
+		WATCH_OBJECT("bots/login/elapsedMicros", this, &Bots::loginElapsedMicros);
+		WATCH_OBJECT("bots/login/samples", this, &Bots::loginSamples);
+		WATCH_OBJECT("bots/login/p50Micros", this, &Bots::loginP50Micros);
+		WATCH_OBJECT("bots/login/p95Micros", this, &Bots::loginP95Micros);
+		WATCH_OBJECT("bots/login/p99Micros", this, &Bots::loginP99Micros);
+	}
 	WATCH_OBJECT("bots/performance/kcpHandshakeSuccesses", this, &Bots::totalKcpHandshakeSuccesses);
 	WATCH_OBJECT("bots/performance/kcpHandshakeInvalidPackets", this, &Bots::totalKcpHandshakeInvalidPackets);
 	WATCH_OBJECT("bots/performance/tcpFallbacks", this, &Bots::totalTcpFallbacks);
@@ -304,7 +311,6 @@ bool Bots::initializeWatcher()
 	WATCH_OBJECT("bots/performance/clientMovementSyncSampledMaxNanos", &movementMetrics, &ClientTickStageMetrics::sampledMaxNanos);
 	WATCH_OBJECT("bots/performance/clientMovementSyncSlowSamplesOver1ms", &movementMetrics, &ClientTickStageMetrics::slowSamplesOver1ms);
 	// 复用网络层无锁累计计数；压测控制器在进程外计算速率，热路径不增加统计开销。
-	// Reuse lock-free network totals; the controller derives rates out of process with no hot-path cost.
 	WATCH_OBJECT("bots/performance/numPacketsSent", Network::g_numPacketsSent);
 	WATCH_OBJECT("bots/performance/numPacketsReceived", Network::g_numPacketsReceived);
 	WATCH_OBJECT("bots/performance/numBytesSent", Network::g_numBytesSent);
@@ -313,7 +319,6 @@ bool Bots::initializeWatcher()
 	WATCH_OBJECT("bots/performance/udpSendBacklogPeakBytes", &networkInterface(), &Network::NetworkInterface::pollerUdpSendBacklogPeakBytes);
 	WATCH_OBJECT("bots/performance/udpSendBackpressure", &networkInterface(), &Network::NetworkInterface::pollerUdpSendBackpressureCount);
 	// 少量 UDP 通道永久失联时，需要区分内核没有可读数据与 completion read 未能重新投递；这些 getter 只读取聚合计数。
-	// When a few UDP channels stop receiving permanently, these aggregate counters distinguish absent kernel data from a failed completion-read rearm.
 	WATCH_OBJECT("bots/performance/pendingPollerRearms", &networkInterface(), &Network::NetworkInterface::pendingPollerRearms);
 	WATCH_OBJECT("bots/performance/pollerRearmAttempts", &networkInterface(), &Network::NetworkInterface::pollerRearmAttempts);
 	WATCH_OBJECT("bots/performance/pollerRearmRetries", &networkInterface(), &Network::NetworkInterface::pollerRearmRetries);
@@ -350,8 +355,6 @@ bool Bots::initializeWatcher()
 	WATCH_OBJECT("bots/performance/contextsCachedBytes", &networkInterface(), &Network::NetworkInterface::pollerContextsCachedBytes);
 	// Bots 与服务端共用消息处理分类计数。只注册现有采样统计，Watcher 查询不会扫描
 	// ClientObject 或 Channel，可直接定位单个 KCP 重组包中的应用 handler 长尾。
-	// Bots shares the server message-category counters. Registering the existing samples
-	// does not scan ClientObjects or Channels and exposes handler latency inside KCP packets.
 	Network::MessageProcessingMetrics& messageMetrics = Network::MessageHandlers::processingMetrics();
 	for (int categoryValue = 0;
 		categoryValue < Network::MESSAGE_PROCESSING_CATEGORY_COUNT; ++categoryValue)
@@ -360,7 +363,6 @@ bool Bots::initializeWatcher()
 			static_cast<Network::MessageProcessingCategory>(categoryValue);
 		Network::MessageProcessingCategoryStats* pStats = &messageMetrics.stats(category);
 		// Bots performance 由 runner 读取单层目录，分类名必须保持为直属叶子。
-		// The runner reads one Bots performance directory level, so categories stay flat leaves.
 		const std::string prefix = std::string("bots/performance/messageProcessing_") +
 			Network::MessageProcessingMetrics::categoryName(category);
 		WATCH_OBJECT(prefix + "Calls", pStats, &Network::MessageProcessingCategoryStats::calls);
@@ -374,7 +376,6 @@ bool Bots::initializeWatcher()
 		WATCH_OBJECT(prefix + "SlowestHandlerName", pStats, &Network::MessageProcessingCategoryStats::slowestHandlerName);
 	}
 	// KCP 调度与队列指标用于区分空闲定时维护开销和真实业务流量，避免仅凭进程 CPU 猜测热点。
-	// KCP scheduler and queue metrics distinguish idle maintenance cost from real traffic instead of inferring hotspots from process CPU alone.
 	WATCH_OBJECT("bots/performance/kcpScheduledChannels", &networkInterface(), &Network::NetworkInterface::kcpScheduledChannelCount);
 	WATCH_OBJECT("bots/performance/kcpUpdateCalls", &networkInterface(), &Network::NetworkInterface::kcpUpdateCallCount);
 	WATCH_OBJECT("bots/performance/kcpTimerWakeups", &networkInterface(), &Network::NetworkInterface::kcpTimerWakeupCount);
@@ -417,8 +418,6 @@ bool Bots::initializeWatcher()
 	WATCH_OBJECT("bots/performance/kcpDynamicAllocatedBytes", this, &Bots::kcpDynamicAllocatedBytes);
 	WATCH_OBJECT("bots/performance/clientEntities", this, &Bots::numClientEntities);
 	WATCH_OBJECT("bots/performance/staleViewMessageDrops", this, &Bots::staleViewMessageDrops);
-	// Movement counters distinguish service/network delay from Bots-local timer starvation and
-	// excessive script retargeting without adding per-Avatar sampling work.
 	// 移动计数用于区分服务端/网络延迟、Bots 本地 Timer 饥饿和脚本频繁换目标，且不增加逐 Avatar 采样。
 	WATCH_OBJECT("bots/performance/moveControllerStarts", client::g_moveControllerStarts);
 	WATCH_OBJECT("bots/performance/moveControllerReplacements", client::g_moveControllerReplacements);
@@ -472,13 +471,9 @@ bool Bots::initializeBegin()
 							reinterpret_cast<void *>(TIMEOUT_GAME_TICK));
 	// 常驻 Task 每个 dispatcher 周期只运行一个有界批次。与高频 Timer 相比，它不会在
 	// IOCP 拥塞时因 Timer 迟到而丢失吞吐，同时每批之后仍必然推进系统 Timer 和网络轮询。
-	// A persistent task runs one bounded batch per dispatcher cycle. Unlike a high-frequency
-	// timer it does not lose throughput when IOCP delays timers, while timers and network IO
-	// still receive an execution opportunity after every batch.
 	this->dispatcher().addTask(this);
 
 	// Bots 不继承 EntityApp/PythonApp，必须在自身生命周期显式安装 asyncio dispatcher timer。
-	// Bots does not inherit EntityApp or PythonApp, so it must install the asyncio dispatcher timer in its own lifecycle.
 	if (!AsyncioHelper::installTimer(this->dispatcher()))
 		return false;
 
@@ -518,7 +513,6 @@ bool Bots::initializeEnd()
 	}
 
 	// Bots 在 EntityDef 和宿主入口就绪后启动插件，避免插件访问尚未注册的客户端实体类型。
-	// Bots starts plugins after EntityDef and the host entry are ready, preventing access to unregistered client entity types.
 	if (!PluginRuntime::instance().initialize(BOTS_TYPE, false))
 		return false;
 
@@ -557,11 +551,9 @@ void Bots::finalise()
 	}
 
 	// 在客户端实体和 Python 类型释放前停止 Task，避免协程继续访问 Bots 持有的对象。
-	// Stop Tasks before client entities and Python types are released so coroutines cannot access objects owned by Bots.
 	AsyncioHelper::shutdown();
 
 	// 插件先于机器人客户端和 Python 类型释放，以便 onFini 安全注销回调与共享状态。
-	// Plugins stop before bot clients and Python types so onFini can safely unregister callbacks and shared state.
 	PluginRuntime::instance().finalise();
 
 	CLIENTS::iterator iter = clients_.begin();
@@ -607,7 +599,6 @@ bool Bots::installPyModules()
 	ClientObject::installScript(NULL);
 	PyBots::installScript(NULL);
 	// 组件脚本会在实体定义初始化期间直接求值，因此必须先把基类导出到 KBEngine 模块。
-	// Component scripts are evaluated while entity definitions initialize, so export their base type to the KBEngine module first.
 	EntityComponent::installScript(getScript().getModule());
 
 	pPyBots_ = new PyBots();
@@ -643,7 +634,6 @@ bool Bots::installPyModules()
 	}
 
 	// EntityDef 在导入 Bots 脚本前必须同时看到实体与组件基类，否则组件脚本无法继承 KBEngine.EntityComponent。
-	// EntityDef must see both entity and component base types before importing Bots scripts, otherwise component scripts cannot inherit KBEngine.EntityComponent.
 	registerScript(client::Entity::getScriptType());
 	registerScript(EntityComponent::getScriptType());
 
@@ -706,7 +696,6 @@ void Bots::onChannelTimeOut(Network::Channel* pChannel)
 	if (pClient != NULL)
 	{
 		// ClientObject 保留 Channel 所有权并在下一个游戏 Tick 统一释放接收器、socket 与 KCP 定时器。
-		// ClientObject retains Channel ownership and releases receivers, sockets, and the KCP timer together on the next game Tick.
 		pClient->onNetworkError("channel inactivity timeout");
 		return;
 	}
@@ -725,7 +714,6 @@ void Bots::handleGameTick()
 
 	// 上一轮尚未完成时不重置游标；这保留公平顺序并显式暴露容量不足，
 	// 而不是反复从 map 头部开始导致尾部客户端永久饥饿。
-	// Keep the cursor when the previous round is incomplete so tail clients cannot starve.
 	if (!clientTickActive_)
 	{
 		clientTickIter_ = clients_.begin();
@@ -859,6 +847,46 @@ uint32 Bots::numClientsBaseappHello() const { return numClientsInState(ClientObj
 uint32 Bots::numClientsBaseappLogin() const { return numClientsInState(ClientObject::C_STATE_LOGIN_BASEAPP); }
 uint32 Bots::numClientsPlay() const { return numClientsInState(ClientObject::C_STATE_PLAY); }
 
+uint64 Bots::beginLogin()
+{
+	if (!loginLatency_)
+		return 0;
+	const auto now = timestamp();
+	if (loginAttempts_ == 0)
+		firstLogin_ = now;
+	++loginAttempts_;
+	return now;
+}
+
+void Bots::finishLogin(ClientObject& client, LoginResult result)
+{
+	// giveClientTo 可能再次创建代理，只有首次响应可以结束当前登录请求。
+	const uint64 start = client.takeLoginStart();
+	if (!start)
+		return;
+	lastLogin_ = timestamp();
+	switch (result)
+	{
+	case LoginResult::Success:
+		++loginSuccesses_;
+		loginLatency_->record(lastLogin_ - start, lastLogin_);
+		break;
+	case LoginResult::LoginRejected: ++loginRejected_; break;
+	case LoginResult::BaseRejected: ++baseRejected_; break;
+	case LoginResult::Transport: ++loginTransportErrors_; break;
+	}
+}
+
+uint64 Bots::loginElapsedMicros() const
+{
+	return lastLogin_ ? static_cast<uint64>((lastLogin_ - firstLogin_) * 1e6 / stampsPerSecondD()) : 0;
+}
+
+uint64 Bots::loginSamples() const { return loginLatency_->snapshot(timestamp()).count; }
+double Bots::loginP50Micros() const { return loginLatency_->snapshot(timestamp()).p50Stamps * 1e6 / stampsPerSecondD(); }
+double Bots::loginP95Micros() const { return loginLatency_->snapshot(timestamp()).p95Stamps * 1e6 / stampsPerSecondD(); }
+double Bots::loginP99Micros() const { return loginLatency_->snapshot(timestamp()).p99Stamps * 1e6 / stampsPerSecondD(); }
+
 //-------------------------------------------------------------------------------------
 uint32 Bots::numDestroyedClients() const
 {
@@ -920,8 +948,6 @@ void Bots::recordPythonPerformanceTransaction(
 		return;
 	}
 
-	// Python perf_counter_ns() supplies comparable segment durations, while the window age must use
-	// the engine clock so expiry never depends on platform-specific clock origins.
 	// Python perf_counter_ns() 用于计算可比的分段时长；窗口年龄统一使用引擎时钟，避免依赖平台时钟原点。
 	const uint64 completedAtNs = monotonicNanoseconds();
 	pythonLatencyWindows_[PYTHON_LATENCY_ROUND_TRIP]->record(
@@ -1262,6 +1288,7 @@ bool Bots::delClient(Network::Channel * pChannel)
 	if(!pClient)
 		return false;
 
+	finishLogin(*pClient, LoginResult::Transport);
 	pClient->finalise();
 	totalDetachedEntities_ += pClient->detachedEntityCount();
 	totalClearedEntityGarbages_ += pClient->clearedEntityGarbageCount();
@@ -1388,6 +1415,7 @@ void Bots::onLoginFailed(Network::Channel * pChannel, MemoryStream& s)
 	ClientObject* pClient = findClient(pChannel);
 	if(pClient)
 	{
+		finishLogin(*pClient, LoginResult::LoginRejected);
 		pClient->onLoginFailed(pChannel, s);
 	}
 }
@@ -1398,6 +1426,7 @@ void Bots::onLoginBaseappFailed(Network::Channel * pChannel, SERVER_ERROR_CODE f
 	ClientObject* pClient = findClient(pChannel);
 	if(pClient)
 	{
+		finishLogin(*pClient, LoginResult::BaseRejected);
 		pClient->onLoginBaseappFailed(pChannel, failedcode);
 	}
 }
@@ -1419,6 +1448,7 @@ void Bots::onCreatedProxies(Network::Channel * pChannel,
 	ClientObject* pClient = findClient(pChannel);
 	if(pClient)
 	{
+		finishLogin(*pClient, LoginResult::Success);
 		pClient->onCreatedProxies(pChannel, rndUUID, eid, entityType);
 	}
 }
@@ -2120,7 +2150,6 @@ void Bots::queryWatcher(Network::Channel* pChannel, MemoryStream& s)
 		return;
 
 	// Bots 的连接创建/重试会高频复用 Channel 对象；统计扫描前清除失效地址索引。
-	// Bots creation and retry reuse Channel objects aggressively; remove stale address entries before metric scans.
 	networkInterface().purgeStaleChannelIndexEntries();
 
 	AUTO_SCOPED_PROFILE("watchers");

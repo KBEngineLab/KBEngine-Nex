@@ -33,6 +33,8 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "helper/console_helper.h"
 #include "helper/sys_info.h"
 #include "helper/watch_pools.h"
+#include "helper/runtime_watcher.h"
+#include <patchlevel.h>
 #include "resmgr/resmgr.h"
 
 #include "../../server/baseappmgr/baseappmgr_interface.h"
@@ -184,6 +186,7 @@ bool ServerApp::initialize()
 //-------------------------------------------------------------------------------------		
 bool ServerApp::initializeWatcher()
 {
+	initializeRuntimeWatcher(PY_VERSION);
 	WATCH_OBJECT("stats/stampsPerSecond", &KBEngine::stampsPerSecond);
 	WATCH_OBJECT("performanceProbes/enabled", g_performanceProbesEnabled);
 	WATCH_OBJECT("uid", &KBEngine::getUserUID);
@@ -213,7 +216,6 @@ bool ServerApp::initializeWatcher()
 	WATCH_OBJECT("network/channels/externalKcpControlBlocks", &networkInterface_, &Network::NetworkInterface::numExternalKcpControlBlocks);
 	WATCH_OBJECT("network/channels/externalKcpUpdateTimers", &networkInterface_, &Network::NetworkInterface::numExternalKcpUpdateTimers);
 	// 关闭维护队列应远小于总 Channel 数，持续增长表示优雅关闭或回收流程没有收敛。
-	// The close-maintenance queue should remain far smaller than the Channel population; sustained growth exposes a stalled close or reclamation path.
 	WATCH_OBJECT("network/channels/pendingMaintenance", &networkInterface_, &Network::NetworkInterface::pendingChannelMaintenanceCount);
 	WATCH_OBJECT("network/channels/indexMismatches", &networkInterface_, &Network::NetworkInterface::channelIndexMismatchCount);
 	WATCH_OBJECT("network/receiveWindow/overflowBursts", &networkInterface_, &Network::NetworkInterface::receiveWindowOverflowBurstCount);
@@ -227,11 +229,9 @@ bool ServerApp::initializeWatcher()
 	WATCH_OBJECT("network/kcp/receive/budgetYields", &networkInterface_, &Network::NetworkInterface::kcpReceiveBudgetYieldCount);
 	WATCH_OBJECT("network/kcp/receive/pendingSegmentsPeak", &networkInterface_, &Network::NetworkInterface::kcpReceivePendingSegmentsPeak);
 	// completion 重投递队列应只包含暂时失败项；持续非零或 retry 快速增长表示 SQ/驱动资源或 socket 生命周期异常。
-	// The completion rearm queue should contain only transient failures; sustained backlog or rapidly growing retries signals SQ/driver pressure or a socket lifecycle fault.
 	WATCH_OBJECT("network/poller/pendingRearms", &networkInterface_, &Network::NetworkInterface::pendingPollerRearms);
 	WATCH_OBJECT("network/poller/rearmAttempts", &networkInterface_, &Network::NetworkInterface::pollerRearmAttempts);
 	WATCH_OBJECT("network/poller/rearmRetries", &networkInterface_, &Network::NetworkInterface::pollerRearmRetries);
-	// Context and ownership counters distinguish allocator pressure from unavoidable multi-buffer coalescing without a socket-state scan.
 	// context 与所有权指标用于区分分配器压力和不可避免的多缓冲合批，查询过程不扫描 socket 状态。
 	WATCH_OBJECT("network/poller/contextAllocations", &networkInterface_, &Network::NetworkInterface::pollerContextAllocations);
 	WATCH_OBJECT("network/poller/contextReuses", &networkInterface_, &Network::NetworkInterface::pollerContextReuses);
@@ -256,7 +256,6 @@ bool ServerApp::initializeWatcher()
 	WATCH_OBJECT("network/poller/udpSendBacklogPeakBytes", &networkInterface_, &Network::NetworkInterface::pollerUdpSendBacklogPeakBytes);
 	WATCH_OBJECT("network/poller/udpSendBackpressure", &networkInterface_, &Network::NetworkInterface::pollerUdpSendBackpressureCount);
 	// 批次计数只在 poll 返回路径做常量时间累加，用于证明 256 completion 公平性预算是否持续饱和。
-	// Batch counters add constant-time work only on poll return and reveal whether the 256-completion fairness budget remains saturated.
 	WATCH_OBJECT("network/poller/completionProcessRounds", &networkInterface_, &Network::NetworkInterface::pollerCompletionProcessRounds);
 	WATCH_OBJECT("network/poller/completionProcessed", &networkInterface_, &Network::NetworkInterface::pollerCompletionProcessedCount);
 	WATCH_OBJECT("network/poller/completionLastBatch", &networkInterface_, &Network::NetworkInterface::pollerCompletionLastBatchCount);
@@ -283,8 +282,6 @@ bool ServerApp::initializeWatcher()
 	WATCH_OBJECT("network/poller/ioUringSqEntries", &networkInterface_, &Network::NetworkInterface::pollerIoUringSqEntries);
 	WATCH_OBJECT("network/poller/ioUringCqEntries", &networkInterface_, &Network::NetworkInterface::pollerIoUringCqEntries);
 	WATCH_OBJECT("network/poller/discardedPacketsAfterClose", &networkInterface_, &Network::NetworkInterface::discardedPacketsAfterCloseCount);
-	// Message categories are classified once when handlers are installed. Watcher reads
-	// process-local counters directly, so collection does not scan handlers or channels.
 	// 消息类别仅在安装 handler 时判定一次；Watcher 直接读取进程内累计值，采集时不扫描 handler 或 Channel。
 	Network::MessageProcessingMetrics& messageMetrics = Network::MessageHandlers::processingMetrics();
 	for (int categoryValue = 0;
@@ -293,8 +290,6 @@ bool ServerApp::initializeWatcher()
 		const Network::MessageProcessingCategory category =
 			static_cast<Network::MessageProcessingCategory>(categoryValue);
 		Network::MessageProcessingCategoryStats* pStats = &messageMetrics.stats(category);
-		// Watcher directory reads are intentionally non-recursive. Keep category values as
-		// direct leaves so one query retrieves every category without five extra round trips.
 		// Watcher 目录读取不递归；类别指标保持为直属叶子，使单次查询即可取得全部类别。
 		const std::string prefix = std::string("network/messageProcessing/") +
 			Network::MessageProcessingMetrics::categoryName(category);
@@ -306,7 +301,6 @@ bool ServerApp::initializeWatcher()
 		WATCH_OBJECT(prefix + "SampledMaxNanos", pStats, &Network::MessageProcessingCategoryStats::sampledMaxNanos);
 		WATCH_OBJECT(prefix + "SlowSamplesOver1ms", pStats, &Network::MessageProcessingCategoryStats::slowSamplesOver1ms);
 	}
-	// Compare active channels, heap entries, wakeups, and updates together to quantify scheduler aggregation without assuming aligned deadlines.
 	// 联合观察活动 Channel、堆项、唤醒和更新次数，用于量化调度聚合效果，不假设各 Channel 截止时间天然对齐。
 	WATCH_OBJECT("network/kcp/scheduledChannels", &networkInterface_, &Network::NetworkInterface::kcpScheduledChannelCount);
 	WATCH_OBJECT("network/kcp/heapEntries", &networkInterface_, &Network::NetworkInterface::kcpSchedulerHeapEntryCount);
@@ -352,7 +346,6 @@ bool ServerApp::initializeWatcher()
 	WATCH_OBJECT("network/kcp/sendtoSampleTotalMicros", &networkInterface_, &Network::NetworkInterface::kcpSendtoSampleTotalMicros);
 	WATCH_OBJECT("network/kcp/sendtoSampleMaxMicros", &networkInterface_, &Network::NetworkInterface::kcpSendtoSampleMaxMicros);
 	// waitsnd 指标区分 KCP 自身积压和 completion UDP 队列积压，避免只根据 4 MiB socket backlog 推断根因。
-	// The waitsnd metrics separate KCP-owned backlog from the completion UDP queue instead of inferring the cause from a 4 MiB socket backlog alone.
 	WATCH_OBJECT("network/kcp/pendingSegments", &networkInterface_, &Network::NetworkInterface::kcpPendingSegmentCount);
 	WATCH_OBJECT("network/kcp/queuedSegments", &networkInterface_, &Network::NetworkInterface::kcpQueuedSegmentCount);
 	WATCH_OBJECT("network/kcp/unackedSegments", &networkInterface_, &Network::NetworkInterface::kcpUnackedSegmentCount);
@@ -391,7 +384,6 @@ void ServerApp::queryWatcher(Network::Channel* pChannel, MemoryStream& s)
 		return;
 
 	// Watcher 会线性读取 Channel/KCP 指标，先移除对象池复用后遗留的旧地址索引，避免诊断路径解引用已复用对象。
-	// Watcher reads Channel/KCP metrics linearly; purge stale address identities first so diagnostics never dereference pooled reuse.
 	networkInterface_.purgeStaleChannelIndexEntries();
 	
 	AUTO_SCOPED_PROFILE("watchers");
@@ -466,7 +458,6 @@ void ServerApp::handleTimers()
 {
 	AUTO_SCOPED_PROFILE("callScriptTimers");
 	// 脚本 Timer 与 Entity、网络共享单线程 Tick，限制单 Tick 回调数可阻止 AI 到期洪峰独占主循环。
-	// Script timers share the single-threaded tick with entities and networking; cap callbacks so an AI expiry burst cannot monopolize it.
 	timers().process(g_kbetime, 512);
 }
 
@@ -581,7 +572,6 @@ bool ServerApp::registerNewApp(Network::Channel* pChannel, int32 uid, std::strin
 	}
 
 	// 注册广播中的内部地址会被其他组件直接用于建立 Channel，必须在进入组件表前拒绝空端点。
-	// The advertised internal endpoint is used directly to create Channels, so reject empty endpoints before publishing the component.
 	if (intaddr == 0 || intport == 0)
 	{
 		WARNING_MSG(fmt::format("ServerApp::registerNewApp: rejected invalid internal endpoint, componentType={}, componentID={}, intaddr={}, intport={}, addr={} .\n",
@@ -638,10 +628,6 @@ bool ServerApp::registerNewApp(Network::Channel* pChannel, int32 uid, std::strin
 			// KBE 的组件连接是历史双向连接：本进程可能先通过主动连接建立出站 Channel，
 			// 随后再收到对端的入站注册。只有尚未绑定的内部 Channel 才能完成这次合法
 			// 反向绑定，并提升为主路由；已经绑定过组件的 Channel 仍然拒绝抢占。
-			// KBE keeps a historical bidirectional connection: an outbound Channel may
-			// exist before the peer's inbound registration arrives. Only an unbound
-			// internal Channel may complete that reverse binding and become authoritative;
-			// a Channel already bound to a component cannot replace the live route.
 			if (pChannel->componentID() != UNKNOWN_COMPONENT_TYPE)
 			{
 				WARNING_MSG(fmt::format("ServerApp::registerNewApp: rejected live binding replacement, componentType={}, componentID={}, addr={}.\n",
@@ -651,9 +637,6 @@ bool ServerApp::registerNewApp(Network::Channel* pChannel, int32 uid, std::strin
 
 			// 反向 Channel 接管主路由后，旧主动 Channel 已不再有任何组件用途；
 			// 若继续留在 NetworkInterface，它不会再收到心跳并会被误报为超时退出。
-			// Once the reverse Channel owns the route, the old outbound Channel has no
-			// remaining component role. Keeping it would stop heartbeats and report a
-			// false timeout later, so retire it through the normal maintenance path.
 			cinfos->pChannel->destroy();
 		}
 
@@ -734,7 +717,6 @@ void ServerApp::onAppActiveTick(Network::Channel* pChannel, COMPONENT_TYPE compo
 		return;
 	}
 
-	// A packet may only refresh the component represented by its own Channel.
 	// 心跳封包只能刷新其实际 Channel 所绑定的组件，不能替其他组件续命。
 	Components::ComponentInfos* sourceInfos = Components::getSingleton().findComponent(
 		componentType, KBEngine::getUserUID(), componentID);
@@ -884,7 +866,6 @@ bool ServerApp::validateManagementAdminToken(Network::Channel* pChannel, MemoryS
 	}
 
 	// 不打印 Token 明文，避免认证失败本身把密钥泄露到 Logger。
-	// Do not log token contents; an auth failure must not leak the shared secret into Logger.
 	WARNING_MSG(fmt::format("ServerApp::validateManagementAdminToken: reject operation={}, addr={}.\n",
 		operationName, pChannel->c_str()));
 	return false;

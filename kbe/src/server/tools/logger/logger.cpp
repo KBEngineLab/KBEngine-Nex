@@ -21,6 +21,8 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 
 #include "logger.h"
 #include "logger_interface.h"
+#include "helper/runtime_watcher.h"
+#include <patchlevel.h>
 #include "network/common.h"
 #include "network/tcp_packet.h"
 #include "network/udp_packet.h"
@@ -74,6 +76,7 @@ Logger::~Logger()
 //-------------------------------------------------------------------------------------		
 bool Logger::initializeWatcher()
 {
+	initializeRuntimeWatcher(PY_VERSION);
 	ProfileVal::setWarningPeriod(stampsPerSecond() / g_kbeSrvConfig.gameUpdateHertz());
 
 	WATCH_OBJECT("stats/totalNumlogs", &totalNumlogs);

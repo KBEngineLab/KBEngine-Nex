@@ -57,7 +57,6 @@ const uint64 KCP_TRANSPORT_SETUP_RETRY_DELAY = stampsPerSecond() / 10;
 uint64 kcpHandshakeTimeoutStamps()
 {
 	// 握手属于外部 Channel 建立阶段，复用同一超时配置可避免压测工具保留另一个不可调的 30 秒门槛。
-	// Handshake is part of external Channel establishment; sharing its timeout avoids a second, fixed 30-second load-test limit.
 	const float seconds = KBE_MAX(KCP_MIN_HANDSHAKE_TIMEOUT_SECONDS,
 		Network::g_channelExternalTimeout);
 	return static_cast<uint64>(seconds * stampsPerSecond());
@@ -361,7 +360,6 @@ void ClientObject::sendBaseappActiveTick(bool force)
 	if (Network::g_channelExternalTimeout > 0.f)
 	{
 		// 心跳最多使用外部超时的四分之一，并限制在 1 至 10 秒，给拥塞和调度抖动留出恢复余量。
-		// Cap heartbeats at one quarter of the external timeout and between 1-10 seconds, leaving recovery margin for congestion and scheduler jitter.
 		interval = KBE_MAX<uint64>(stampsPerSecond(),
 			static_cast<uint64>(Network::g_channelExternalTimeout * stampsPerSecond()) / 4);
 		interval = KBE_MIN<uint64>(interval, stampsPerSecond() * 10);
@@ -536,7 +534,6 @@ bool ClientObject::startKcpHandshake()
 	}
 
 	// UDP connect 固定远端并过滤伪造 ACK；false 避免对 UDP socket 设置 TCP_NODELAY。
-	// UDP connect pins the peer and filters spoofed ACKs; false avoids applying TCP_NODELAY to a UDP socket.
 	if (pEndpoint->connect(htons(udp_port_), address, false) == -1)
 	{
 		const int errorCode = lastSocketError();
@@ -578,8 +575,6 @@ bool ClientObject::retryKcpTransportSetup(const char* operation, int errorCode)
 
 	// 并发爬升可能短暂耗尽 Windows 非分页池。延后重试可保留 KCP 传输，
 	// 同时用次数上限保证永久资源故障最终仍能降级到 TCP。
-	// Concurrent ramp-up may briefly exhaust the Windows nonpaged pool. A delayed
-	// retry preserves KCP while the attempt bound still permits eventual TCP fallback.
 	if ((kcpTransportSetupAttempts_ & (kcpTransportSetupAttempts_ - 1)) == 0)
 	{
 		WARNING_MSG(fmt::format(
@@ -608,7 +603,6 @@ bool ClientObject::sendKcpHello()
 		if (sent < 0 && isTransientSocketError(errorCode))
 		{
 			// 瞬态背压也算一次发送尝试，避免在每个 Tick 忙重试并放大网络与 CPU 压力。
-			// Transient backpressure still counts as an attempt to avoid busy retries on every Tick and amplified network and CPU load.
 			kcpHelloSentTime_ = timestamp();
 			return true;
 		}
@@ -651,8 +645,6 @@ void ClientObject::processKcpHandshake()
 		{
 			// UDP connect 已将来源限制为目标 BaseApp。乱序到达的非 ACK 数据报不能永久改变传输协议；
 			// 丢弃并继续等待合法 ACK，最终仍由有界握手超时负责回退。
-			// UDP connect already pins the BaseApp peer. An out-of-order non-ACK datagram must not
-			// permanently change transport; discard it and let the bounded handshake timeout decide fallback.
 			Bots::getSingleton().onKcpHandshakeInvalidPacket();
 			continue;
 		}
@@ -710,13 +702,9 @@ bool ClientObject::completeKcpHandshake(uint32 channelID)
 
 	pKCPPacketReceiverEx_ = pReceiver;
 	// Bots 自己管理客户端 Channel，传输激活后必须显式启动超时检测，不能依赖 NetworkInterface 注册流程。
-	// Bots owns client Channels directly, so transport activation must explicitly start timeout detection instead of relying on NetworkInterface registration.
 	pServerChannel_->startInactivityDetection(Network::g_channelExternalTimeout,
 		Network::g_channelExternalTimeout / 2.f);
 	connectedBaseapp_ = true;
-	// BaseApp installs its Blowfish filter immediately after consuming hello. Until
-	// onHelloCB_ installs the matching client filter, every follow-up packet would be
-	// plaintext and corrupt the encrypted stream under a delayed high-load response.
 	// BaseApp 在消费 hello 后立即安装 Blowfish；onHelloCB_ 安装客户端过滤器之前，
 	// 任何后续明文包都会在高负载回包延迟时破坏加密流。
 	state_ = C_STATE_LOGIN_BASEAPP_HELLO;
@@ -738,7 +726,6 @@ bool ClientObject::completeKcpHandshake(uint32 channelID)
 	}
 
 	// Channel 接管 Bundle 所有权，可靠标志会把 BaseApp hello 写入 KCP 队列。
-	// Channel takes Bundle ownership, and the reliable flag queues the BaseApp hello through KCP.
 	pServerChannel_->sendTo(true, pBundle);
 	Bots::getSingleton().onKcpHandshakeSucceeded();
 	kcpTransportSetupAttempts_ = 0;
@@ -852,7 +839,6 @@ bool ClientObject::connectBaseappTcp()
 
 	pEndpoint->send(pBundle);
 	Network::Bundle::reclaimPoolObject(pBundle);
-	// TCP fallback has the same hello/filter ordering contract as KCP.
 	// TCP 回退与 KCP 使用相同的 hello/过滤器时序约束。
 	state_ = C_STATE_LOGIN_BASEAPP_HELLO;
 	Bots::getSingleton().onTcpConnected();
@@ -864,7 +850,6 @@ bool ClientObject::connectBaseappTcp()
 void ClientObject::gameTick()
 {
 	// 握手 socket 尚未交给 completion poller，必须由状态机有界推进且禁止普通 Channel Tick 触碰未初始化的 KCP。
-	// The handshake socket is not owned by the completion poller yet, so advance it with bounded work and keep normal Channel ticks away from uninitialized KCP.
 	if (state_ == C_STATE_LOGIN_BASEAPP_KCP_HANDSHAKE)
 	{
 		processKcpHandshake();
@@ -879,9 +864,6 @@ void ClientObject::gameTick()
 			return;
 		}
 
-		// NetworkInterface::processChannels() advances the shared tick epoch once
-		// before Bots visits its clients. Channel counters reset lazily on actual IO,
-		// so touching every idle Channel here only creates O(N) cache-line writes.
 		// NetworkInterface::processChannels() 会在 Bots 遍历客户端前统一推进 Tick epoch。
 		// Channel 计数器已在真实收发时懒清零，因此这里逐个写空闲 Channel 只会制造 O(N) 缓存写入。
 	}
@@ -889,6 +871,7 @@ void ClientObject::gameTick()
 	{
 		if(connectedBaseapp_)
 		{
+			Bots::getSingleton().finishLogin(*this, Bots::LoginResult::Transport);
 			EventData_ServerCloased eventdata;
 			eventHandler_.fire(&eventdata);
 			connectedBaseapp_ = false;
@@ -926,9 +909,13 @@ void ClientObject::gameTick()
 		case C_STATE_LOGIN:
 
 			state_ = C_STATE_PLAY;
-
+			// 注册账号和 LoginApp 握手不计入认证耗时，重试按新的请求计数。
+			loginStart_ = Bots::getSingleton().beginLogin();
 			if(!login())
+			{
+				Bots::getSingleton().finishLogin(*this, Bots::LoginResult::Transport);
 				return;
+			}
 
 			break;
 		case C_STATE_LOGIN_BASEAPP_CREATE:
@@ -936,7 +923,10 @@ void ClientObject::gameTick()
 			state_ = C_STATE_PLAY;
 
 			if(!initLoginBaseapp())
+			{
+				Bots::getSingleton().finishLogin(*this, Bots::LoginResult::Transport);
 				return;
+			}
 
 			break;
 		case C_STATE_LOGIN_BASEAPP:
@@ -944,13 +934,15 @@ void ClientObject::gameTick()
 			state_ = C_STATE_PLAY;
 
 			if(!loginBaseapp())
+			{
+				Bots::getSingleton().finishLogin(*this, Bots::LoginResult::Transport);
 				return;
+			}
 
 			break;
 		case C_STATE_LOGIN_BASEAPP_KCP_HANDSHAKE:
 			break;
 		case C_STATE_LOGIN_BASEAPP_HELLO:
-			// Do not send active ticks or script traffic until onHelloCB_ activates encryption.
 			// onHelloCB_ 激活加密之前，禁止发送心跳和脚本业务流量。
 			return;
 		case C_STATE_PLAY:
@@ -980,7 +972,6 @@ void ClientObject::onHelloCB_(Network::Channel* pChannel, const std::string& ver
 	if(componentType == LOGINAPP_TYPE)
 	{
 		// 确定性压测账号已在准备轮创建时可直接认证，避免每次正式稳态测试重复执行账号存在性写路径。
-		// Deterministic load-test identities may authenticate directly after provisioning, avoiding account-creation writes on every steady run.
 		state_ = g_botsReuseAccounts ? C_STATE_LOGIN : C_STATE_CREATE;
 	}
 	else

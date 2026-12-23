@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Performance raw.jsonl event v1",
+  "type": "object",
+  "required": ["schema_version", "run_id", "scenario", "timestamp", "component", "instance", "metric", "value"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "run_id": {"type": "string"},
+    "scenario": {"type": "string"},
+    "timestamp": {"type": "string", "format": "date-time"},
+    "component": {"type": "string"},
+    "instance": {"type": "string"},
+    "metric": {"type": "string"},
+    "unit": {"type": "string"},
+    "value": {"type": ["number", "string", "boolean"]},
+    "tags": {"type": "object"}
+  }
+}

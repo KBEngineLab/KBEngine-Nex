@@ -15,13 +15,12 @@ import time
 import uuid
 import xml.etree.ElementTree as ET
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
 
 from cell_handoff_runtime import verify_handoff_destroy_timer
-from performance.assets import build_environment, create_config_overlay, find_server_config, set_xml_value
-from performance.log_metrics import DEFAULT_PATTERNS
-from performance.run import resolve_management_admin_token, wait_for_cluster_ready_for_login
-from performance.topology import build_local_cluster_components, platform_executable_name
+from server.runtime.runtime_config import build_environment, create_config_overlay, find_server_config, set_xml_value
+from server.runtime.readiness import resolve_management_admin_token, wait_for_cluster_ready_for_login
+from server.runtime.topology import build_local_cluster_components, platform_executable_name
 from runtime_console import RuntimeConsole
 from space_balance_runtime import verify_automatic_split
 from space_boundary_runtime import verify_boundary_move
@@ -566,7 +565,7 @@ def verify_demo(entries, run_root, environment, args, output, password):
             logs = checked_server_logs()
             logs += "".join(read_text(path) for path in bots_logs)
             logs += "".join(read_text(path) for path in (output / "logs").glob("*.log"))
-            require(not ERROR_PATTERN.search(logs) and not DEFAULT_PATTERNS["error"].search(logs),
+            require(not ERROR_PATTERN.search(logs) and not re.search(r"\bS_ERR(?:OR)?\b", logs, re.I),
                     "运行或退出过程中产生错误，请检查本次日志")
             require(
                 all(entry["process"].poll() is None for entry in entries
@@ -702,21 +701,23 @@ def main():
         "./dbmgr/databaseInterfaces/default/databaseName", ""
     ).strip()
     require(database is not None, "运行配置缺少默认数据库")
-    database_name = validate_test_database(database, original_database, args.test_database_name)
+    validate_test_database(database, original_database, args.test_database_name)
     output = args.binary_root / "Testing" / f"demo-assets-runtime-{uuid.uuid4().hex[:12]}"
     output.mkdir(parents=True, exist_ok=False)
     config_path = create_config_overlay(
         args.assets_root, output, demo_bot_count(args),
-        database_host=database.findtext("host", "").strip(),
-        database_port=int(database.findtext("port", "3306")),
-        database_name=database_name,
-        database_username=database.findtext("./auth/username", "").strip(),
-        database_password=database.findtext("./auth/password", "").strip(),
         runtime_log_level="warn" if args.partition_load_bots else "info", server_runtime_log_level="info",
         performance_probes_enabled=bool(args.partition_load_bots and args.boundary_compare_window_ms is None),
         bots_transport="tcp", bots_allow_tcp_fallback=False,
     )
     runtime = ET.parse(config_path)
+    # 该集成测试必须使用经校验的 CTest 测试库，不能继承业务资产的连接。
+    interfaces = runtime.find("./dbmgr/databaseInterfaces")
+    require(interfaces is not None and len(interfaces.findall("default")) == 1, "资产必须包含唯一的默认数据库")
+    original = interfaces.find("default")
+    index = list(interfaces).index(original)
+    interfaces.remove(original)
+    interfaces.insert(index, database)
     if args.boundary_compare_window_ms is not None:
         set_xml_value(runtime.getroot(), "asyncioRepeatOffset", 0.01)
     if args.check_adjustment_aoi or args.coordinate_y is not None:

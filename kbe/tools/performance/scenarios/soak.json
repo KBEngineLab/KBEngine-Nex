@@ -1,0 +1,7 @@
+{
+  "extends": "baseline.json",
+  "name": "soak",
+  "duration_seconds": 28800,
+  "sample_interval": 10,
+  "performance_probes_enabled": false
+}
