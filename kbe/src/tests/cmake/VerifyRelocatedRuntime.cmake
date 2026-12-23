@@ -68,4 +68,31 @@ if(NOT _kbe_result STREQUAL "0" OR NOT EXISTS "${KBE_RELOCATED_DIR}/sdk/EntityDe
     )
 endif()
 
-message(STATUS "Verified relocated kbcmd and Python SDK generation")
+# 保留配置和项目资源，只缺少 Python 标准库。发版脚本必须能从退出码识别初始化失败。
+set(_kbe_incomplete_root "${KBE_RELOCATED_DIR}/missing-stdlib")
+file(COPY "${KBE_RES_PATH}/server" DESTINATION "${_kbe_incomplete_root}/kbe/res")
+cmake_path(CONVERT "${_kbe_incomplete_root}/kbe/res;${_kbe_assets};${_kbe_assets}/scripts;${_kbe_assets}/res"
+    TO_NATIVE_PATH_LIST _kbe_incomplete_resources NORMALIZE)
+execute_process(
+    COMMAND "${CMAKE_COMMAND}" -E env
+        "KBE_ROOT=${_kbe_incomplete_root}"
+        "KBE_RES_PATH=${_kbe_incomplete_resources}"
+        "KBE_BIN_PATH=${KBE_RELOCATED_DIR}"
+        "KBE_VENV_PATH="
+        "${KBE_RELOCATED_DIR}/${_kbe_executable_name}" --clientsdk=gdscript
+        "--outpath=${_kbe_incomplete_root}/sdk"
+    WORKING_DIRECTORY "${_kbe_incomplete_root}"
+    RESULT_VARIABLE _kbe_result
+    OUTPUT_VARIABLE _kbe_stdout
+    ERROR_VARIABLE _kbe_stderr
+    TIMEOUT 60
+)
+if(_kbe_result STREQUAL "0" OR NOT _kbe_result MATCHES "^-?[0-9]+$" OR
+   NOT "${_kbe_stdout}${_kbe_stderr}" MATCHES "app::initialize\\(\\): initialization failed")
+    message(FATAL_ERROR
+        "kbcmd did not report the missing Python standard library correctly (exit ${_kbe_result}).\n"
+        "stdout:\n${_kbe_stdout}\n"
+        "stderr:\n${_kbe_stderr}")
+endif()
+
+message(STATUS "Verified relocated kbcmd, SDK generation and missing Python standard library")

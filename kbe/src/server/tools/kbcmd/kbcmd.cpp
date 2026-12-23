@@ -130,7 +130,9 @@ bool KBCMD::initializeBegin()
 //-------------------------------------------------------------------------------------
 bool KBCMD::inInitialize()
 {
-	PythonApp::inInitialize();
+	if (!PythonApp::inInitialize())
+		return false;
+
 	// 广播自己的地址给网上上的所有kbemachine
 	Components::getSingleton().pHandler(this);
 	return true;
@@ -139,7 +141,8 @@ bool KBCMD::inInitialize()
 //-------------------------------------------------------------------------------------
 bool KBCMD::initializeEnd()
 {
-	PythonApp::initializeEnd();
+	if (!PythonApp::initializeEnd())
+		return false;
 
 	mainProcessTimer_ = this->dispatcher().addTimer(1000000 / g_kbeSrvConfig.gameUpdateHertz(), this,
 		reinterpret_cast<void *>(TIMEOUT_TICK));

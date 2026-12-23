@@ -913,7 +913,7 @@ void Space::updateInitialLayout()
 
 	Packet packet;
 	packet.sender = app.componentID();
-	packet.operation = REQUEST;
+	packet.operation = DEFAULT_LAYOUT_REQUEST;
 	packet.spaceID = id_;
 	packet.version = layoutVersion_ + 1;
 	packet.revision = 1;
@@ -1127,8 +1127,7 @@ bool Cellapp::sendSpaceLayout(const SpaceLayout::Packet& packet, Network::Channe
 		channel == NULL || channel->isDestroyed() || channel->condemn() != 0)
 		return false;
 	MemoryStream stream;
-	if ((packet.operation == SpaceLayout::REQUEST || packet.operation == SpaceLayout::BALANCE_ENROLL ||
-		packet.operation == SpaceLayout::RESOURCES) &&
+	if ((packet.isLayoutRequest() || packet.operation == SpaceLayout::RESOURCES) &&
 		!packet.resources.validate())
 		return false;
 	packet.write(stream);

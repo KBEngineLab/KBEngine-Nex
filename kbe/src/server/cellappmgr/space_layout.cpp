@@ -782,15 +782,15 @@ void Cellappmgr::onSpaceLayoutRequest(Network::Channel* channel, MemoryStream& s
 		handleSpaceBalancePlan(packet, *channel);
 		return;
 	}
-	if (packet.operation == REQUEST || packet.operation == BALANCE_ENROLL)
+	if (packet.isLayoutRequest())
 	{
-		const bool automatic = packet.operation == BALANCE_ENROLL;
-		const bool matchesProbe = automatic && matchesSpaceBalanceProbe(packet, *channel);
+		const bool enrollment = packet.operation == BALANCE_ENROLL;
+		const bool matchesProbe = enrollment && matchesSpaceBalanceProbe(packet, *channel);
 		if (matchesProbe)
 			balanceProbe_.reset();
 		std::string error;
 		Space* original = sourceApp->second.spaces().getSpace(packet.spaceID);
-		if (automatic && (!matchesProbe || sourceApp->second.balanceSpace() != packet.spaceID ||
+		if (enrollment && (!matchesProbe || sourceApp->second.balanceSpace() != packet.spaceID ||
 			!SpaceBalance::canStartEnrollment(found == spaceLayouts_.end() ? nullptr : &found->second, packet.sender)))
 			error = "automatic layout request no longer matches the manager probe";
 		else if (packet.layout.owner != packet.sender || original == NULL ||
@@ -828,7 +828,7 @@ void Cellappmgr::onSpaceLayoutRequest(Network::Channel* channel, MemoryStream& s
 		transaction.layout = std::move(packet.layout);
 		transaction.resources = std::move(packet.resources);
 		transaction.version = packet.version;
-		transaction.autoBalance = automatic;
+		transaction.autoBalance = SpaceBalance::shouldAutoBalance(packet.operation, spaceBalanceEnabled());
 		transaction.started = timestamp();
 		spaceLayouts_[packet.spaceID] = std::move(transaction);
 		broadcastSpaceLayout(packet.spaceID, spaceLayouts_[packet.spaceID], PREPARE);

@@ -12,7 +12,10 @@ def verify_automatic_split(cells, owner, repository, endpoint, environment):
     actor = owner["id"]
     origin = cells[source]
     command = space_command(repository, endpoint, environment, space)
-    command("show", error="Space has no managed layout")
+    before = command("show")
+    require(before["state"] == "active" and len(before["cells"]) == 1
+            and before["cells"][0]["cellapp"] == source and before["splitAttempt"] == 0,
+            f"默认布局未在原 CellApp 上完成登记：{before}")
 
     # 两批静止实体验证真实迁移，不把布局已发布当成实体已经分流。
     positions = [(x, 1., float(z)) for x in (-150., 150.) for z in range(-16, 16)]
@@ -21,7 +24,9 @@ def verify_automatic_split(cells, owner, repository, endpoint, environment):
     )
     # 覆盖负载持续判定和至少一次决策周期；仅有空闲 CellApp 和可切的实体分布不应触发扩容。
     sleep(10)
-    command("show", error="Space has no managed layout")
+    after = command("show")
+    require(after["state"] == "active" and after["cells"] == before["cells"] and after["splitAttempt"] == 0,
+            f"低负载时不应尝试拆分：{after}")
 
     pressure = f"""
 from time import perf_counter

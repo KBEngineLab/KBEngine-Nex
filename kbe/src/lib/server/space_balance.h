@@ -16,6 +16,12 @@ constexpr uint64 CHECK_SECONDS = 3;
 constexpr uint64 COOLDOWN_SECONDS = 30;
 constexpr float TARGET_LOAD_GAP = 0.10f;
 
+inline bool shouldAutoBalance(uint8 operation, bool enabled)
+{
+	// 脚本指定的固定布局也可能只有一个 Cell，不能用区域数量区分登记来源。
+	return enabled && (operation == SpaceLayout::DEFAULT_LAYOUT_REQUEST || operation == SpaceLayout::BALANCE_ENROLL);
+}
+
 inline bool canStartEnrollment(const SpaceLayout::Transaction* transaction, COMPONENT_ID source)
 {
 	// 只有从未激活的自动布局才会在 ABORT 后回到未纳管；已纳管布局必须走恢复流程。

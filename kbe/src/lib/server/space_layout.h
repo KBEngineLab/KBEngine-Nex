@@ -34,7 +34,8 @@ enum Operation : uint8
 	MERGE_PREPARE, MERGE_READY, MERGE_DRAIN, MERGE_DRAINED, MERGE_CHECK,
 	MERGE_APPLY, MERGE_APPLIED, MERGE_REMOVED, MERGE_CANCEL, MERGE_BLOCKED, MERGE_CANCELLED, MERGE_RESUME,
 	BALANCE_PROBE, BALANCE_ENROLL, BALANCE_PLAN,
-	SHRINK_CHECK, SHRINK_CHECKED, SHRINK_COMMIT
+	SHRINK_CHECK, SHRINK_CHECKED, SHRINK_COMMIT,
+	DEFAULT_LAYOUT_REQUEST
 };
 
 inline const char* stateName(State state)
@@ -502,6 +503,11 @@ struct Packet
 	bool success = true;
 	std::string error, key, value;
 
+	bool isLayoutRequest() const
+	{
+		return operation == REQUEST || operation == DEFAULT_LAYOUT_REQUEST || operation == BALANCE_ENROLL;
+	}
+
 	void write(MemoryStream& stream) const
 	{
 		stream << sender << operation << spaceID << version << revision;
@@ -525,7 +531,7 @@ struct Packet
 		case SHRINK_CHECK:
 			stream << replacedCellApp << replacedLayoutVersion;
 			break;
-		case REPLACEMENT_PREPARE: case BALANCE_ENROLL: case REQUEST: case PREPARE:
+		case REPLACEMENT_PREPARE: case BALANCE_ENROLL: case DEFAULT_LAYOUT_REQUEST: case REQUEST: case PREPARE:
 			if (operation == REPLACEMENT_PREPARE)
 				stream << replacedCellApp << replacedLayoutVersion;
 			else if (operation == BALANCE_ENROLL)
@@ -661,18 +667,18 @@ struct Packet
 				(operation == SHRINK_COMMIT && (layout.cellForApp(replacedCellApp) || !readRecoverySources(reader))))
 				return false;
 			break;
-		case REPLACEMENT_PREPARE: case BALANCE_ENROLL: case REQUEST: case PREPARE:
+		case REPLACEMENT_PREPARE: case BALANCE_ENROLL: case DEFAULT_LAYOUT_REQUEST: case REQUEST: case PREPARE:
 			if (operation == REPLACEMENT_PREPARE && (!reader.read(replacedCellApp) || !replacedCellApp ||
 				!reader.read(replacedLayoutVersion) || !replacedLayoutVersion || replacedLayoutVersion >= version))
 				return false;
-			if (operation == BALANCE_ENROLL && (revision != 1 || !reader.read(balanceProbe) || !balanceProbe))
+			if (operation == BALANCE_ENROLL && (!reader.read(balanceProbe) || !balanceProbe))
 				return false;
 			if (!layout.read(reader) || !resources.read(reader))
 				return false;
 			if (operation == REPLACEMENT_PREPARE && layout.cellForApp(replacedCellApp))
 				return false;
-			if (operation == BALANCE_ENROLL &&
-				(layout.owner != sender || layout.nodes.size() != 1 || layout.nodes.front().cellID != 1))
+			if ((operation == BALANCE_ENROLL || operation == DEFAULT_LAYOUT_REQUEST) &&
+				(revision != 1 || layout.owner != sender || layout.nodes.size() != 1 || layout.nodes.front().cellID != 1))
 				return false;
 			break;
 		case BALANCE_PROBE:

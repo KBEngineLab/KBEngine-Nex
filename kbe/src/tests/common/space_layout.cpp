@@ -138,6 +138,29 @@ int main()
 	if (!check(readBalance(BALANCE_ENROLL, false), "automatic_split_enrollment_requires_initial_cell"))
 		return 1;
 
+	if (!check(SpaceBalance::shouldAutoBalance(DEFAULT_LAYOUT_REQUEST, true), "default_layout_can_balance") ||
+		!check(!SpaceBalance::shouldAutoBalance(DEFAULT_LAYOUT_REQUEST, false), "default_layout_dynamic_disabled") ||
+		!check(!SpaceBalance::shouldAutoBalance(REQUEST, true), "manual_layout_stays_fixed") ||
+		!check(SpaceBalance::shouldAutoBalance(BALANCE_ENROLL, true), "probe_enrollment_can_balance"))
+		return 1;
+
+	balance.balanceProbe = 0;
+	if (!check(readBalance(DEFAULT_LAYOUT_REQUEST, false), "default_layout_requires_initial_cell"))
+		return 1;
+	balance.layout.nodes.front().cellID = 1;
+	if (!check(readBalance(DEFAULT_LAYOUT_REQUEST, true), "default_layout_without_probe") ||
+		!check(readBalance(REQUEST, true), "manual_single_cell_layout") ||
+		!check(readBalance(BALANCE_ENROLL, false), "automatic_enrollment_requires_probe"))
+		return 1;
+	balance.revision = 2;
+	if (!check(readBalance(DEFAULT_LAYOUT_REQUEST, false), "default_layout_requires_initial_revision"))
+		return 1;
+	balance.revision = 1;
+	balance.sender = 8002;
+	if (!check(readBalance(DEFAULT_LAYOUT_REQUEST, false), "default_layout_requires_owner"))
+		return 1;
+	balance.sender = 8001;
+
 	Layout layout;
 	layout.owner = 8001;
 	layout.nodes = {
@@ -145,7 +168,10 @@ int main()
 		{Z, 20.f, 0, 0}, {LEAF, 0.f, 1, 8001}, {LEAF, 0.f, 2, 8002},
 		{Z, 20.f, 0, 0}, {LEAF, 0.f, 3, 8003}, {LEAF, 0.f, 4, 8004}
 	};
-	if (!check(layout.validate(), "four_cells") ||
+	balance.layout = layout;
+	if (!check(readBalance(DEFAULT_LAYOUT_REQUEST, false), "default_layout_requires_single_cell") ||
+		!check(readBalance(REQUEST, true), "manual_multi_cell_layout") ||
+		!check(layout.validate(), "four_cells") ||
 		!check(layout.cellAt(9.f, 19.f)->cellappID == 8001, "left_bottom") ||
 		!check(layout.cellAt(9.f, 20.f)->cellappID == 8002, "z_boundary") ||
 		!check(layout.cellAt(10.f, 19.f)->cellappID == 8003, "x_boundary") ||
