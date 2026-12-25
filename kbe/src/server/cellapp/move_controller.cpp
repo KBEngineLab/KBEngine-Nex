@@ -118,7 +118,7 @@ void MoveController::activateHandler(std::unique_ptr<MoveToPointHandler> handler
 //-------------------------------------------------------------------------------------
 bool MoveController::resetNavigate(const Position3D& destPos, float velocity, float distance, bool faceMovement,
 	float maxMoveDistance, float maxSearchDistance, VECTOR_POS3D_PTR paths_ptr, int8 layer, PyObject* userarg,
-	dtPolyRef startPolygon, std::vector<dtPolyRef>& polygons)
+	NavMeshPath& path)
 {
 	if (pMoveToPointHandler_ == NULL)
 		return false;
@@ -129,7 +129,7 @@ bool MoveController::resetNavigate(const Position3D& destPos, float velocity, fl
 	NavigateHandler* pNavigateHandler = static_cast<NavigateHandler*>(pMoveToPointHandler_);
 	pNavigateHandler->maxSearchDistance(maxSearchDistance);
 	return pNavigateHandler->resetNavigate(destPos, velocity, distance, faceMovement,
-		maxMoveDistance, paths_ptr, layer, userarg, startPolygon, polygons);
+		maxMoveDistance, paths_ptr, layer, userarg, path);
 }
 
 //-------------------------------------------------------------------------------------

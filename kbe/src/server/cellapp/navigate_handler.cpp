@@ -34,6 +34,9 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 
 namespace KBEngine{	
 
+namespace {
+constexpr float arrivalTolerance = 0.05f;
+}
 
 //-------------------------------------------------------------------------------------
 NavigateHandler::NavigateHandler(KBEShared_ptr<Controller>& pController, const Position3D& destPos, 
@@ -46,10 +49,8 @@ paths_(paths_ptr),
 maxMoveDistance_(maxMoveDistance),
 useDetour_(false),
 navHandle_(),
-polyRef_(NavMeshHandle::INVALID_NAVMESH_POLYREF),
 straightPath_(),
 currentPathIndex_(0),
-pathValid_(false),
 lookAheadDistance_(2.0f),
 retryCount_(0)
 {
@@ -77,18 +78,16 @@ retryCount_(0)
 //-------------------------------------------------------------------------------------
 NavigateHandler::NavigateHandler(KBEShared_ptr<Controller>& pController, const Position3D& destPos,
 	float velocity, float distance, bool faceMovement, float maxMoveDistance,
-	int8 layer, VECTOR_POS3D_PTR paths_ptr, PyObject* userarg, dtPolyRef startPolygon, std::vector<dtPolyRef>&& polygons):
+	int8 layer, VECTOR_POS3D_PTR paths_ptr, PyObject* userarg, NavMeshPath&& path):
 MoveToPointHandler(pController, layer, destPos, velocity, distance, faceMovement, false, userarg),
 destPosIdx_(0),
 paths_(),
 maxMoveDistance_(maxMoveDistance),
 useDetour_(true),
 navHandle_(),
-polyRef_(NavMeshHandle::INVALID_NAVMESH_POLYREF),
+path_(NavMeshPath::Policy::AllowPartial),
 straightPath_(),
-pathPolygons_(std::move(polygons)),
 currentPathIndex_(0),
-pathValid_(false),
 lookAheadDistance_(2.0f),
 retryCount_(0)
 {
@@ -103,12 +102,9 @@ retryCount_(0)
 			navHandle_ = pSpace->pNavHandle();
 			if (navHandle_ && navHandle_->type() == NavigationHandle::NAV_MESH)
 			{
-				straightPath_ = *paths_ptr;
-				NavMeshHandle* pNavMesh = static_cast<NavMeshHandle*>(navHandle_.get());
-				if (const auto* cache = pNavMesh->tileCache(layer_))
-					meshRevision_ = cache->revision();
-				polyRef_ = startPolygon;
-				pathValid_ = polyRef_ != NavMeshHandle::INVALID_NAVMESH_POLYREF;
+				straightPath_ = std::move(*paths_ptr);
+				path_ = std::move(path);
+				startDetourPath(pController->pEntity()->position());
 			}
 		}
 	}
@@ -124,10 +120,9 @@ paths_(),
 maxMoveDistance_(0.f),
 useDetour_(useDetour),
 navHandle_(),
-polyRef_(NavMeshHandle::INVALID_NAVMESH_POLYREF),
+path_(useDetour ? NavMeshPath::Policy::AllowPartial : NavMeshPath::Policy::CompleteOnly),
 straightPath_(),
 currentPathIndex_(0),
-pathValid_(false),
 lookAheadDistance_(2.0f),
 retryCount_(0)
 {
@@ -159,10 +154,10 @@ void NavigateHandler::readNavigationState(MemoryStream& s, bool extended)
 //-------------------------------------------------------------------------------------
 bool NavigateHandler::resetNavigate(const Position3D& destPos, float velocity, float distance, bool faceMovement,
 	float maxMoveDistance, VECTOR_POS3D_PTR paths_ptr, int8 layer, PyObject* userarg,
-	dtPolyRef startPolygon, std::vector<dtPolyRef>& polygons)
+	NavMeshPath& path)
 {
 	if (isDestroyed_ || !useDetour_ || !paths_ptr || paths_ptr->empty() || !pController_ ||
-		startPolygon == NavMeshHandle::INVALID_NAVMESH_POLYREF)
+		path.currentPolygon == NavMeshHandle::INVALID_NAVMESH_POLYREF)
 		return false;
 
 	Entity* pEntity = pController_->pEntity();
@@ -194,25 +189,45 @@ bool NavigateHandler::resetNavigate(const Position3D& destPos, float velocity, f
 	navHandle_ = currentNavHandle;
 	geometryLoadGeneration_ = pSpace->geometryLoadGeneration();
 	tracksGeometry_ = true;
-	straightPath_ = *paths_ptr;
-	pathPolygons_ = std::move(polygons);
-	currentPathIndex_ = 0;
-	const Position3D currentPosition = pEntity->position();
-	while (currentPathIndex_ < static_cast<int>(straightPath_.size()) &&
-		(straightPath_[currentPathIndex_] - currentPosition).squaredLength() <= 0.0025f)
-	{
-		++currentPathIndex_;
-	}
-
-	polyRef_ = startPolygon;
-	if (const auto* cache = static_cast<NavMeshHandle*>(navHandle_.get())->tileCache(layer_))
-		meshRevision_ = cache->revision();
-	pathValid_ = true;
+	straightPath_ = std::move(*paths_ptr);
+	path_ = std::move(path);
+	startDetourPath(pEntity->position());
 	retryCount_ = 0;
 	blockedTicks_ = 0;
-	avoidanceWaypoint_ = -1;
 	++navigationRequestRevision_;
 	return true;
+}
+
+//-------------------------------------------------------------------------------------
+bool NavigateHandler::atPathEnd(const Position3D& position, const Position3D& end)
+{
+	return (end - position).squaredLength() <= arrivalTolerance * arrivalTolerance;
+}
+
+bool NavigateHandler::shouldStopDetour(const Position3D& position) const
+{
+	const auto& end = straightPath_.back();
+	if (path_.result == NavMeshPath::Result::Partial)
+	{
+		// distance 是相对请求目标的距离。把它再从可达边界扣除会让实体过早停下。
+		return atPathEnd(position, end) ||
+			(distance_ > 0.f && (destPos_ - position).squaredLength() <= distance_ * distance_);
+	}
+	const float range = std::max(distance_, arrivalTolerance);
+	return (end - position).squaredLength() <= range * range;
+}
+
+void NavigateHandler::startDetourPath(const Position3D& currentPosition)
+{
+	currentPathIndex_ = 0;
+	while (currentPathIndex_ < static_cast<int>(straightPath_.size()) &&
+		atPathEnd(currentPosition, straightPath_[currentPathIndex_]))
+		++currentPathIndex_;
+
+	const auto* cache = static_cast<NavMeshHandle*>(navHandle_.get())->tileCache(layer_);
+	meshRevision_ = cache ? cache->revision() : 0;
+	recheckPartialPath_ = false;
+	avoidanceWaypoint_ = -1;
 }
 
 //-------------------------------------------------------------------------------------
@@ -232,8 +247,7 @@ bool NavigateHandler::requestMoveOver(const Position3D& oldPos)
 //-------------------------------------------------------------------------------------
 void NavigateHandler::invalidateDetourPath()
 {
-	pathValid_ = false;
-	polyRef_ = NavMeshHandle::INVALID_NAVMESH_POLYREF;
+	path_.clear();
 	straightPath_.clear();
 	currentPathIndex_ = 0;
 }
@@ -256,19 +270,10 @@ bool NavigateHandler::buildDetourPath(const Position3D& currentPosition)
 
 	NavMeshHandle* pNavMesh = static_cast<NavMeshHandle*>(navHandle_.get());
 	straightPath_.clear();
-	pathPolygons_.clear();
-	if (pNavMesh->findStraightPath(layer_, currentPosition, destPos_, maxSearchDistance_, straightPath_,
-		&pathPolygons_, &polyRef_) <= 0)
+	if (pNavMesh->findStraightPath(layer_, currentPosition, destPos_, maxSearchDistance_, straightPath_, &path_) <= 0)
 		return false;
 
-	currentPathIndex_ = 0;
-	while (currentPathIndex_ < (int)straightPath_.size() &&
-		(straightPath_[currentPathIndex_] - currentPosition).squaredLength() <= 0.0025f)
-	{
-		++currentPathIndex_;
-	}
-	pathValid_ = true;
-	avoidanceWaypoint_ = -1;
+	startDetourPath(currentPosition);
 	geometryLoadGeneration_ = pSpace->geometryLoadGeneration();
 	tracksGeometry_ = true;
 
@@ -455,7 +460,8 @@ bool NavigateHandler::adjustAvoidanceStep(Entity& entity, const Position3D& from
 		{
 			// 临近目标且原步进安全时，保留精确到达与回调行为。
 			const auto& target = useDetour_ ? straightPath_.back() : destPos_;
-			if (originalClear && (to - target).squaredLength() <= distance_ * distance_ + 0.000001f)
+			if (originalClear && (path_.result == NavMeshPath::Result::Partial ? shouldStopDetour(to) :
+				(to - target).squaredLength() <= distance_ * distance_ + 0.000001f))
 				return false;
 			to = adjusted;
 			return true;
@@ -489,7 +495,6 @@ bool NavigateHandler::updateDetour(bool deleteOnFinish)
 	Position3D currentPosition = pEntity->position();
 	Position3D oldPosition = currentPosition;
 	pEntity->isOnNavigate(true);
-	const float arrivalDistance = std::max(distance_, 0.05f);
 	const auto requestRevision = navigationRequestRevision_;
 
 	// 只有实际位移才清零。重算成功并不代表角色已经从卡住的位置走出来。
@@ -527,10 +532,15 @@ bool NavigateHandler::updateDetour(bool deleteOnFinish)
 	if (cache && navHandle_.get() == currentNavHandle.get() && meshRevision_ != cache->revision())
 	{
 		meshRevision_ = cache->revision();
-		if (pathValid_ && !mesh->isPathCurrent(layer_, pathPolygons_, polyRef_))
+		if (path_.result != NavMeshPath::Result::Failed && !mesh->isPathCurrent(layer_, path_.polygons, path_.currentPolygon))
 		{
 			invalidateDetourPath();
 			retryCount_ = 0;
+		}
+		else if (path_.result == NavMeshPath::Result::Partial)
+		{
+			// 通道可能在走廊以外重新打开。合并多次无关 Tile 更新，抵达边界时只补查一次。
+			recheckPartialPath_ = true;
 		}
 	}
 	if (navHandle_.get() != currentNavHandle.get())
@@ -542,19 +552,36 @@ bool NavigateHandler::updateDetour(bool deleteOnFinish)
 		retryCount_ = 0;
 	}
 
-	if (!pathValid_ && !buildDetourPath(currentPosition))
+	if (path_.result == NavMeshPath::Result::Failed && !buildDetourPath(currentPosition))
 		return retryWithoutProgress();
 
-	// 原始目标用于重算。脚本的到达回调以当前网格投影后的路径终点为准。
-	const Position3D pathEnd = straightPath_.back();
-	if ((pathEnd - currentPosition).squaredLength() <= arrivalDistance * arrivalDistance)
+	const auto finishDetour = [&](const Position3D& position)
 	{
-		requestMoveOver(oldPosition);
+		if (!isDestroyed_ && recheckPartialPath_)
+		{
+			invalidateDetourPath();
+			if (!buildDetourPath(position))
+				return retryWithoutProgress();
+			if (!shouldStopDetour(position))
+			{
+				Py_DECREF(pEntity);
+				return true;
+			}
+		}
+		if (!isDestroyed_)
+		{
+			if (path_.result == NavMeshPath::Result::Partial)
+				requestMoveFailure();
+			else
+				requestMoveOver(position);
+		}
 		Py_DECREF(pEntity);
 		if (deleteOnFinish)
 			delete this;
 		return false;
-	}
+	};
+	if (shouldStopDetour(currentPosition))
+		return finishDetour(currentPosition);
 
 	Position3D moveTarget = currentPosition;
 	float remainingLookAhead = lookAheadDistance_;
@@ -580,7 +607,7 @@ bool NavigateHandler::updateDetour(bool deleteOnFinish)
 	currentPathIndex_ = std::min(pathIndex, static_cast<int>(straightPath_.size()) - 1);
 	Vector3 movement = moveTarget - currentPosition;
 	float movementLength = movement.length();
-	if (movementLength <= 0.05f)
+	if (movementLength <= arrivalTolerance)
 	{
 		if (currentPathIndex_ + 1 < static_cast<int>(straightPath_.size()))
 			++currentPathIndex_;
@@ -596,14 +623,15 @@ bool NavigateHandler::updateDetour(bool deleteOnFinish)
 	movement *= stepDistance;
 
 	NavMeshHandle* pNavMesh = static_cast<NavMeshHandle*>(navHandle_.get());
-	if (polyRef_ == NavMeshHandle::INVALID_NAVMESH_POLYREF)
+	auto& polyRef = path_.currentPolygon;
+	if (polyRef == NavMeshHandle::INVALID_NAVMESH_POLYREF)
 	{
 		invalidateDetourPath();
 		return retryWithoutProgress();
 	}
 
 	Position3D nextPosition;
-	if (!pNavMesh->moveAlongSurface(layer_, polyRef_, currentPosition,
+	if (!pNavMesh->moveAlongSurface(layer_, polyRef, currentPosition,
 		currentPosition + movement, nextPosition))
 	{
 		invalidateDetourPath();
@@ -619,7 +647,7 @@ bool NavigateHandler::updateDetour(bool deleteOnFinish)
 		// try the current corner first so subsequent ticks can leave the corner.
 		Vector3 cornerMovement = straightPath_[cornerPathIndex] - currentPosition;
 		const float cornerLength = cornerMovement.length();
-		if (cornerLength > 0.05f)
+		if (cornerLength > arrivalTolerance)
 		{
 			cornerMovement *= 1.f / cornerLength;
 			float cornerStepDistance = std::min(velocity_, cornerLength);
@@ -627,13 +655,13 @@ bool NavigateHandler::updateDetour(bool deleteOnFinish)
 				cornerStepDistance = std::min(cornerStepDistance, maxMoveDistance_);
 			cornerMovement *= cornerStepDistance;
 
-			dtPolyRef cornerPolyRef = polyRef_;
+			dtPolyRef cornerPolyRef = polyRef;
 			Position3D cornerPosition;
 			if (pNavMesh->moveAlongSurface(layer_, cornerPolyRef, currentPosition,
 				currentPosition + cornerMovement, cornerPosition) &&
 				cornerPosition != currentPosition)
 			{
-				polyRef_ = cornerPolyRef;
+				polyRef = cornerPolyRef;
 				currentPathIndex_ = cornerPathIndex;
 				nextPosition = cornerPosition;
 				movement = cornerMovement;
@@ -643,7 +671,7 @@ bool NavigateHandler::updateDetour(bool deleteOnFinish)
 
 	if (adjustNavigationStep(*pEntity, currentPosition, nextPosition))
 	{
-		polyRef_ = pNavMesh->findNearestPoly(layer_, nextPosition, nullptr);
+		polyRef = pNavMesh->findNearestPoly(layer_, nextPosition, nullptr);
 		currentPathIndex_ = cornerPathIndex;
 		movement = nextPosition - currentPosition;
 		if (nextPosition == currentPosition)
@@ -658,7 +686,7 @@ bool NavigateHandler::updateDetour(bool deleteOnFinish)
 	// 尖锐转角会反复回到同一个 funnel 起点，表现为没有 onMoveFailure 的原地卡顿。
 	// Height lookup can transiently fail on a polygon boundary even though moveAlongSurface
 	// returned a valid surface position. Preserve that Y value so the entity can leave the corner.
-	if (pNavMesh->getPolyHeight(layer_, polyRef_, nextPosition, groundHeight))
+	if (pNavMesh->getPolyHeight(layer_, polyRef, nextPosition, groundHeight))
 		nextPosition.y = groundHeight;
 
 	if (nextPosition == currentPosition)
@@ -687,17 +715,8 @@ bool NavigateHandler::updateDetour(bool deleteOnFinish)
 		pEntity->onMove(pController_->id(), layer_, oldPosition, pyuserarg_);
 
 	// 回调可能复用控制器；新请求从下一 Tick 开始独立判断是否到达。
-	if (isDestroyed_ || (requestRevision == navigationRequestRevision_ &&
-		(pathEnd - nextPosition).squaredLength() <= arrivalDistance * arrivalDistance))
-	{
-		if (!isDestroyed_)
-			requestMoveOver(nextPosition);
-
-		Py_DECREF(pEntity);
-		if (deleteOnFinish)
-			delete this;
-		return false;
-	}
+	if (isDestroyed_ || (requestRevision == navigationRequestRevision_ && shouldStopDetour(nextPosition)))
+		return finishDetour(nextPosition);
 
 	Py_DECREF(pEntity);
 	return true;
@@ -737,12 +756,12 @@ bool NavigateHandler::update()
 		static_cast<NavMeshHandle*>(handle.get()) : nullptr;
 	const auto* cache = mesh ? mesh->tileCache(layer_) : nullptr;
 	const bool pathChanged = cache && navHandle_.get() == handle.get() &&
-		meshRevision_ != cache->revision() && !mesh->isPathCurrent(layer_, pathPolygons_);
+		meshRevision_ != cache->revision() && !mesh->isPathCurrent(layer_, path_.polygons);
 	if (!paths_ || pathChanged ||
 		(navHandle_ && navHandle_.get() != handle.get()))
 	{
 		auto path = VECTOR_POS3D_PTR(new std::vector<Position3D>());
-		if (!entity->navigatePathPoints(*path, finalDestination_, maxSearchDistance_, layer_, &pathPolygons_))
+		if (!entity->navigatePathPoints(*path, finalDestination_, maxSearchDistance_, layer_, &path_))
 		{
 			requestMoveFailure();
 			delete this;

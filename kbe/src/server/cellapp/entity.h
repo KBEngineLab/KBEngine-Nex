@@ -40,7 +40,6 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "server/cell_backup.h"
 #include "navigation_collider.h"
 #include <optional>
-#include <recastnavigation/DetourNavMesh.h>
 	
 namespace KBEngine{
 
@@ -55,6 +54,7 @@ class CoordinateSystem;
 class EntityCoordinateNode;
 class Controller;
 class Controllers;
+struct NavMeshPath;
 class Space;
 class VolatileInfo;
 namespace CellHandoff { class CopyReservation; }
@@ -379,8 +379,7 @@ public:
 					float maxMoveDistance, float maxSearchDistance,
 					bool faceMovement, int8 layer, PyObject* userData, bool useDetour = false);
 	bool navigatePathPoints(std::vector<Position3D>& outPaths, const Position3D& destination,
-		float maxSearchDistance, int8 layer, std::vector<dtPolyRef>* polygons = nullptr,
-		dtPolyRef* startPolygon = nullptr);
+		float maxSearchDistance, int8 layer, NavMeshPath* path = nullptr);
 
 	DECLARE_PY_MOTHOD_ARG0(pycanNavigate);
 	DECLARE_PY_MOTHOD_ARG3(pyNavigatePathPoints, PyObject_ptr, float, int8);

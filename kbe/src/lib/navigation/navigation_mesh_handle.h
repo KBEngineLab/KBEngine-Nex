@@ -56,6 +56,27 @@ struct NavMeshTileHeader
 	int dataSize;
 };
 
+struct NavMeshPath
+{
+	enum class Policy { CompleteOnly, AllowPartial };
+	enum class Result { Failed, Complete, Partial };
+
+	explicit NavMeshPath(Policy policy = Policy::CompleteOnly) : policy(policy) {}
+
+	// 重算时沿用调用方选择的策略和走廊容量，上一条路径的面引用不可复用。
+	void clear()
+	{
+		result = Result::Failed;
+		currentPolygon = 0;
+		polygons.clear();
+	}
+
+	Policy policy;
+	Result result = Result::Failed;
+	dtPolyRef currentPolygon = 0;
+	std::vector<dtPolyRef> polygons;
+};
+
 class NavMeshHandle : public NavigationHandle
 {
 public:
@@ -80,8 +101,7 @@ public:
 	int findStraightPath(int layer, const Position3D& start, const Position3D& end,
 		float maxSearchDistance, std::vector<Position3D>& paths);
 	int findStraightPath(int layer, const Position3D& start, const Position3D& end,
-		float maxSearchDistance, std::vector<Position3D>& paths, std::vector<dtPolyRef>* polygons,
-		dtPolyRef* startPolygon = nullptr);
+		float maxSearchDistance, std::vector<Position3D>& paths, NavMeshPath* path);
 	bool isPathCurrent(int layer, const std::vector<dtPolyRef>& polygons, dtPolyRef current = 0) const;
 
 	int findRandomPointAroundCircle(int layer, const Position3D& centerPos, std::vector<Position3D>& points, 

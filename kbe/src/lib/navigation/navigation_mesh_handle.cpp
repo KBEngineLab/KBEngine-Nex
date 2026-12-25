@@ -190,9 +190,11 @@ int NavMeshHandle::findStraightPath(int layer, const Position3D& start, const Po
 }
 
 int NavMeshHandle::findStraightPath(int layer, const Position3D& start, const Position3D& end,
-	float maxSearchDistance, std::vector<Position3D>& paths, std::vector<dtPolyRef>* polygons,
-	dtPolyRef* startPolygon)
+	float maxSearchDistance, std::vector<Position3D>& paths, NavMeshPath* path)
 {
+	if (path)
+		path->clear();
+
 	std::map<int, NavmeshLayer>::iterator iter = navmeshLayer.find(layer);
 	if(iter == navmeshLayer.end())
 	{
@@ -244,20 +246,41 @@ int NavMeshHandle::findStraightPath(int layer, const Position3D& start, const Po
 		&filter, polys, &npolys, queryMaxNodes);
 	if (dtStatusFailed(pathStatus))
 		return NAV_ERROR;
-	if (!npolys || polys[npolys - 1] != endRef || dtStatusDetail(pathStatus, DT_BUFFER_TOO_SMALL))
+	if (!npolys || dtStatusDetail(pathStatus, DT_BUFFER_TOO_SMALL))
 		return dtStatusDetail(pathStatus, DT_OUT_OF_NODES) ? NAV_ERROR_SEARCH_BUDGET : NAV_ERROR;
+
+	const bool partial = polys[npolys - 1] != endRef;
+	if (partial)
+	{
+		// 搜索预算耗尽也可能带有 DT_PARTIAL_RESULT，此时不能把搜索中断处当作可达边界。
+		if (dtStatusDetail(pathStatus, DT_OUT_OF_NODES))
+			return NAV_ERROR_SEARCH_BUDGET;
+		if (!path || path->policy != NavMeshPath::Policy::AllowPartial ||
+			!dtStatusDetail(pathStatus, DT_PARTIAL_RESULT))
+			return NAV_ERROR;
+
+		// 在最后一个可达面上取点，保留该面的高度，避免跨楼层追逐不可达的原目标。
+		float reachableEnd[3];
+		if (dtStatusFailed(navmeshQuery->closestPointOnPoly(polys[npolys - 1], endNearestPt, reachableEnd, nullptr)))
+			return NAV_ERROR;
+		dtVcopy(endNearestPt, reachableEnd);
+	}
 
 	// 给终点和 Detour 的满缓冲区判断留空间。
 	const dtStatus straightPathStatus = navmeshQuery->findStraightPath(startNearestPt, endNearestPt,
 		polys, npolys, straightPath, nullptr, nullptr, &nstraightPath, npolys + 2);
-	if (dtStatusFailed(straightPathStatus) || dtStatusDetail(straightPathStatus, DT_BUFFER_TOO_SMALL))
+	if (dtStatusFailed(straightPathStatus) || !nstraightPath ||
+		dtStatusDetail(straightPathStatus, DT_BUFFER_TOO_SMALL | DT_PARTIAL_RESULT))
 		return NAV_ERROR;
 
-	if (startPolygon)
-		*startPolygon = startRef;
-	// 静态网格只需起始引用。Tile 可能更新时才保留整条走廊用于失效检查。
-	if (polygons && tileCache(layer))
-		polygons->assign(polys, polys + npolys);
+	if (path)
+	{
+		path->result = partial ? NavMeshPath::Result::Partial : NavMeshPath::Result::Complete;
+		path->currentPolygon = startRef;
+		// 静态网格只需起始引用。Tile 可能更新时才保留整条走廊用于失效检查。
+		if (tileCache(layer))
+			path->polygons.assign(polys, polys + npolys);
+	}
 	for (int i = 0; i < nstraightPath * 3; i += 3)
 		paths.emplace_back(straightPath[i], straightPath[i + 1], straightPath[i + 2]);
 	return nstraightPath;

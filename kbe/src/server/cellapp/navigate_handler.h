@@ -35,7 +35,7 @@ public:
 		float maxMoveDistance, VECTOR_POS3D_PTR paths_ptr, PyObject* userarg, int8 layer);
 	NavigateHandler(KBEShared_ptr<Controller>& pController, const Position3D& destPos,
 		float velocity, float distance, bool faceMovement, float maxMoveDistance,
-		int8 layer, VECTOR_POS3D_PTR paths_ptr, PyObject* userarg, dtPolyRef startPolygon, std::vector<dtPolyRef>&& polygons);
+		int8 layer, VECTOR_POS3D_PTR paths_ptr, PyObject* userarg, NavMeshPath&& path);
 
 	explicit NavigateHandler(bool useDetour);
 	virtual ~NavigateHandler();
@@ -47,9 +47,10 @@ public:
 	virtual bool update();
 	bool resetNavigate(const Position3D& destPos, float velocity, float distance, bool faceMovement,
 		float maxMoveDistance, VECTOR_POS3D_PTR paths_ptr, int8 layer, PyObject* userarg,
-		dtPolyRef startPolygon, std::vector<dtPolyRef>& polygons);
+		NavMeshPath& path);
 	void maxSearchDistance(float value) { maxSearchDistance_ = value; }
-	void pathPolygons(std::vector<dtPolyRef>&& polygons) { pathPolygons_ = std::move(polygons); }
+	void pathPolygons(std::vector<dtPolyRef>&& polygons) { path_.polygons = std::move(polygons); }
+	static bool atPathEnd(const Position3D& position, const Position3D& end);
 
 	virtual bool isOnGround(){ return true; }
 
@@ -60,6 +61,8 @@ protected:
 	bool adjustAvoidanceStep(Entity& entity, const Position3D& from, Position3D& to);
 	bool updateDetour(bool deleteOnFinish);
 	bool buildDetourPath(const Position3D& currentPosition);
+	bool shouldStopDetour(const Position3D& position) const;
+	void startDetourPath(const Position3D& currentPosition);
 	bool requestMoveFailure();
 	void invalidateDetourPath();
 	void trackAvoidanceProgress(const Position3D& position);
@@ -70,11 +73,10 @@ protected:
 	float maxMoveDistance_;
 	bool useDetour_;
 	NavigationHandlePtr navHandle_;
-	dtPolyRef polyRef_;
+	NavMeshPath path_;
 	std::vector<Position3D> straightPath_;
-	std::vector<dtPolyRef> pathPolygons_;
 	int currentPathIndex_;
-	bool pathValid_;
+	bool recheckPartialPath_ = false;
 	// Detour 移动保留一点前视距离，避免每 tick 只追最近拐点导致贴边、极短步长和误判失败。
 	// Detour movement keeps a small look-ahead distance to avoid chasing the nearest corner every tick.
 	float lookAheadDistance_;

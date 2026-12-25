@@ -345,6 +345,19 @@ set_tests_properties(cellapp.witness_volatile_budget PROPERTIES
 	PASS_REGULAR_EXPRESSION "WITNESS_VOLATILE_BUDGET_TEST_PASS"
 )
 
+add_executable(kbe_test_navigation_path
+	debug_helper_stubs.cpp
+	debug_helper_lifecycle_stubs.cpp
+	navigation_path.cpp
+)
+target_link_libraries(kbe_test_navigation_path PRIVATE navigation network)
+set_target_properties(kbe_test_navigation_path PROPERTIES FOLDER "Tests/Common")
+add_test(NAME navigation.detour_path COMMAND kbe_test_navigation_path)
+set_tests_properties(navigation.detour_path PROPERTIES
+	LABELS "navigation;cellapp;cxx;unit;portable"
+	PASS_REGULAR_EXPRESSION "DETOUR_PATH_TEST_PASS"
+)
+
 add_executable(kbe_test_cellapp_placement cellapp_placement.cpp)
 target_include_directories(kbe_test_cellapp_placement PRIVATE
 	"${CMAKE_SOURCE_DIR}"

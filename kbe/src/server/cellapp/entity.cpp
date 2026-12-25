@@ -3562,7 +3562,7 @@ void Entity::refreshNavigationObstacle()
 
 //-------------------------------------------------------------------------------------
 bool Entity::navigatePathPoints(std::vector<Position3D>& outPaths, const Position3D& destination,
-	float maxSearchDistance, int8 layer, std::vector<dtPolyRef>* polygons, dtPolyRef* startPolygon)
+	float maxSearchDistance, int8 layer, NavMeshPath* path)
 {
 	Space* pSpace = Spaces::findSpace(spaceID());
 	if(pSpace == NULL || !pSpace->isGood())
@@ -3583,9 +3583,9 @@ bool Entity::navigatePathPoints(std::vector<Position3D>& outPaths, const Positio
 		return false;
 	}
 
-	const int count = (polygons || startPolygon) && pNavHandle->type() == NavigationHandle::NAV_MESH ?
+	const int count = path && pNavHandle->type() == NavigationHandle::NAV_MESH ?
 		static_cast<NavMeshHandle*>(pNavHandle.get())->findStraightPath(layer, position_, destination,
-			maxSearchDistance, outPaths, polygons, startPolygon) :
+			maxSearchDistance, outPaths, path) :
 		pNavHandle->findStraightPath(layer, position_, destination, maxSearchDistance, outPaths);
 	if (count < 0)
 	{
@@ -3661,13 +3661,14 @@ uint32 Entity::navigate(const Position3D& destination, float velocity, float dis
 		return 0;
 
 	VECTOR_POS3D_PTR paths_ptr( new std::vector<Position3D>() );
-	std::vector<dtPolyRef> polygons;
-	dtPolyRef startPolygon = NavMeshHandle::INVALID_NAVMESH_POLYREF;
-	navigatePathPoints(*paths_ptr, destination, maxSearchDistance, layer, &polygons, useDetour ? &startPolygon : nullptr);
-	if (paths_ptr->size() <= 0)
-	{
+	NavMeshPath path(useDetour ? NavMeshPath::Policy::AllowPartial : NavMeshPath::Policy::CompleteOnly);
+	if (!navigatePathPoints(*paths_ptr, destination, maxSearchDistance, layer, &path) || paths_ptr->empty())
 		return 0;
-	}
+
+	// 已在可达边界时，重复下发不可达目标不应创建空转控制器或打断原来的移动。
+	if (path.result == NavMeshPath::Result::Partial &&
+		NavigateHandler::atPathEnd(position_, paths_ptr->back()))
+		return 0;
 
 	velocity = velocity / g_kbeSrvConfig.gameUpdateHertz();
 
@@ -3676,7 +3677,7 @@ uint32 Entity::navigate(const Position3D& destination, float velocity, float dis
 		// 高频 Detour 重定向复用现有 handler，避免 stopMove() 到下一 Tick 之间出现移动空窗。
 		MoveController* pCurrentMoveController = static_cast<MoveController*>(pMoveController_.get());
 		if (pCurrentMoveController->resetNavigate(destination, velocity, distance,
-			faceMovement, maxMoveDistance, maxSearchDistance, paths_ptr, layer, userData, startPolygon, polygons))
+			faceMovement, maxMoveDistance, maxSearchDistance, paths_ptr, layer, userData, path))
 		{
 			return pCurrentMoveController->id();
 		}
@@ -3689,13 +3690,13 @@ uint32 Entity::navigate(const Position3D& destination, float velocity, float dis
 	if (useDetour)
 	{
 		handler = new NavigateHandler(p, destination, velocity, distance,
-			faceMovement, maxMoveDistance, layer, paths_ptr, userData, startPolygon, std::move(polygons));
+			faceMovement, maxMoveDistance, layer, paths_ptr, userData, std::move(path));
 	}
 	else
 	{
 		handler = new NavigateHandler(p, destination, velocity,
 			distance, faceMovement, maxMoveDistance, paths_ptr, userData, layer);
-		handler->pathPolygons(std::move(polygons));
+		handler->pathPolygons(std::move(path.polygons));
 	}
 	handler->maxSearchDistance(maxSearchDistance);
 
