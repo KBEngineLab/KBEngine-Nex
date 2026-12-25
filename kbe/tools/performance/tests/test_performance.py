@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -72,6 +73,43 @@ class PerformanceTests(unittest.TestCase):
         self.command(*run, "capacity", "--steps", "2,4", "--bots-processes", "3", code=2)
         self.command(*run, "capacity", "--steps", "4,8", "--max-bots", "6", code=2)
         self.assertEqual([], self.command("history")["runs"])
+
+    def test_module_entrypoint_from_tools_directory(self):
+        result = subprocess.run(
+            [sys.executable, "-B", "-m", "performance", "validate", "--json"],
+            cwd=PERFORMANCE_ROOT.parent,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(6, json.loads(result.stdout)["count"])
+
+        doctor = subprocess.run(
+            [sys.executable, "-B", "-m", "performance", "doctor",
+             "--assets-root", str(self.assets), "--external", "--json"],
+            cwd=PERFORMANCE_ROOT.parent,
+            capture_output=True,
+            text=True,
+        )
+        self.assertIn(doctor.returncode, (0, 5), doctor.stdout + doctor.stderr)
+        report = json.loads(doctor.stdout)
+        self.assertFalse(any("No module named" in item for item in report["missing"]))
+
+        standalone = self.root / "standalone"
+        standalone.mkdir()
+        shutil.copytree(
+            PERFORMANCE_ROOT,
+            standalone / "performance",
+            ignore=shutil.ignore_patterns("__pycache__", "runs", "tests"),
+        )
+        offline = subprocess.run(
+            [sys.executable, "-B", "-m", "performance", "validate", "--json"],
+            cwd=standalone,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(6, json.loads(offline.stdout)["count"])
 
     def test_bad_config_fails_before_start(self):
         for extra in ({"bots": True}, {"watcher_targets": "target"}, {"readiness": []},

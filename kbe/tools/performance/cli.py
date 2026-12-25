@@ -101,7 +101,7 @@ def run_options(parser):
 
 
 def parser_for_cli():
-    parser = Parser(prog="python -m kbe.tools.performance", description="KBEngine Nex Performance")
+    parser = Parser(prog="python -m performance", description="KBEngine Nex Performance")
     commands = parser.add_subparsers(dest="action", required=True)
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--json", action="store_true")

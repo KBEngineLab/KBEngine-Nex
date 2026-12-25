@@ -14,9 +14,22 @@ python -B -m performance report <run_id> --output-root D:\bench\runs --json
 
 `list`、`validate`、`status`、`history`、`report`、`metrics`、`diagnose`、`baseline`、`compare` 只访问本地文件。重建报告需保留整轮结构化产物。`stop` 和 `clean` 只管理原位置的本轮目录。工具不迁移历史报告。
 
+## 在 kbe/tools 下运行
+
+完整引擎包或源码仓库中的 Performance 命令都从 `kbe/tools/` 目录执行。此时工具以 `performance` 模块启动，并能调用同目录的 `server/runtime`：
+
+```powershell
+cd KBEngine-Nex/kbe/tools
+python -B -m performance list --json
+python -B -m performance validate --json
+python -B -m performance run smoke --assets-root D:\bench\server_assets --bots 8 --warmup 2 --duration 30 --bots-no-tcp-fallback --json
+```
+
+`performance/` 是 Python 包，因此 `-m performance` 的工作目录应是它的父目录 `kbe/tools/`。不要在 `performance/` 内直接运行 `python __main__.py`；这种方式没有包上下文，无法解析相对导入。
+
 ## 运行条件
 
-- 下列在线示例在含 `kbe/` 的目录执行。运行包包含 `kbe/bin/server` 及动态库、`kbe/res`、`kbe/tools/server/{runtime,pycommon}` 和 `kbe/tools/performance`。不依赖 `kbe/src`、CMake、测试工程或 `isolated_cluster.py`。
+- 在线命令在 `kbe/tools/` 目录执行。运行包包含 `kbe/bin/server` 及动态库、`kbe/res`、`kbe/tools/server/{runtime,pycommon}` 和 `kbe/tools/performance`。不依赖 `kbe/src`、CMake、测试工程或 `isolated_cluster.py`。
 - `doctor` 和 `run` 检查可执行文件、Windows Python 动态库、资源、资产结构和实际导入的工具模块。`doctor --external` 只要求负载侧组件。静态检查不保证服务能启动。所有参与测量的组件必须提供新版 `root/runtime` Watcher，旧二进制需重新构建。实际 PID、组件类型、CID 和构建在运行时核验。
 - `doctor` 和 `run` **必须传 `--assets-root`**。资产根目录包含 `res/server/kbengine.xml` 或 `kbengine.xml`。脚本可在 `scripts/` 或资产根目录，包含 `entities.xml`、`entity_defs/types.xml` 和 `base`、`cell`、`bots`、`db`、`interface`、`login`、`logger` 各自的 `kbemain.py`。
 - 数据库及连接池沿用资产配置。压测会注册账号、写入角色和其他业务数据。先确认资产指向专用测试库，`doctor` 只检查运行文件和资产结构，不连接数据库。工具不会切库、建库或清库。
@@ -26,10 +39,10 @@ python -B -m performance report <run_id> --output-root D:\bench\runs --json
 
 ```powershell
 $assets = 'D:\bench\server_assets'
-python -B -m kbe.tools.performance list --json
-python -B -m kbe.tools.performance validate --json
-python -B -m kbe.tools.performance doctor --assets-root $assets --json
-python -B -m kbe.tools.performance run smoke --assets-root $assets --bots 8 --warmup 2 --duration 30 --bots-no-tcp-fallback --json
+python -B -m performance list --json
+python -B -m performance validate --json
+python -B -m performance doctor --assets-root $assets --json
+python -B -m performance run smoke --assets-root $assets --bots 8 --warmup 2 --duration 30 --bots-no-tcp-fallback --json
 ```
 
 从返回对象读取 `run_id`。`status` 不带 ID 列出活动任务，`history` 列出运行历史。另一个终端可执行 `stop <run_id>` 请求停止。控制器按持有的子进程句柄终止本轮 Bots 和本地服务，各组最多等待 5 秒，再强制终止未退出的成员并等待回收。Windows 的 `terminate` 本身就是强制终止。不要直接杀控制器，否则无法保证收尾执行。等待任务到达 `CANCELLED`、`COMPLETED` 或 `FAILED` 后再清理。`clean <run_id>` 预览，追加 `--confirm` 才删除对应目录。
@@ -50,7 +63,7 @@ python -B -m kbe.tools.performance run smoke --assets-root $assets --bots 8 --wa
 人数、探针和 KCP 参数可以直接组合，不需要新增场景。例如：
 
 ```powershell
-python -B -m kbe.tools.performance run stress --assets-root $assets --bots 1000 --duration 300 --performance-probes off --kcp-interval 20 --kcp-min-rto 50 --json
+python -B -m performance run stress --assets-root $assets --bots 1000 --duration 300 --performance-probes off --kcp-interval 20 --kcp-min-rto 50 --json
 ```
 
 优先级为单项 CLI 参数、显式选用的 `--profile high-load`、场景配置。不指定 KCP 参数且场景未设置时，沿用资产及引擎默认值。`--external` 只配置本轮启动的负载，不会改变已运行的服务端，需另行核对服务端参数。
@@ -79,18 +92,18 @@ python -B -m kbe.tools.performance run stress --assets-root $assets --bots 1000 
 
 外部模式仍需本机 Machine 注册本轮 Bots。自动发现服务端时，用 `--external-machine-pid <PID>` 限定本机 Machine。也可用 `--watcher-target CELLAPP_TYPE=127.0.0.1:端口:root/witness` 替换同类型同路径的自动目标；多实例按 `watcher_component_ids` 顺序为每个实例各传一次。不同路径应指向一致的实例，不能显式替换本轮启动的组件。自定义命令中的 `--cid={cid}` 和 `--gus={gus}` 可省略，由工具补齐。
 
-完整参数见 `python -B -m kbe.tools.performance run --help`。本轮工作目录为 `runtime/server` 和 `runtime/bots`。运行时 XML 副本在正常、失败或协作停止收尾时清除。强制终止控制器或机器异常可能留下配置，请限制输出目录访问权限。引擎仍可自行写日志；自定义场景可设置 `"runtime_log_level": "off"` 关闭本轮组件的文件日志。
+完整参数见 `python -B -m performance run --help`。本轮工作目录为 `runtime/server` 和 `runtime/bots`。运行时 XML 副本在正常、失败或协作停止收尾时清除。强制终止控制器或机器异常可能留下配置，请限制输出目录访问权限。引擎仍可自行写日志；自定义场景可设置 `"runtime_log_level": "off"` 关闭本轮组件的文件日志。
 
 ## 报告与复测
 
 每轮有独立的 `runs/<场景名>-<run_id>/`。`--json` 向标准输出写入单个 JSON 对象。先看 `result.json` 的 `status` 和 `quality.status`，再按需读取 `summary.json` 或 `report.md`。`scenario.json` 与 `environment.json` 记录实际参数和复测条件。`raw.jsonl` 保存原始事件。
 
 ```powershell
-$id = (python -B -m kbe.tools.performance history --json | ConvertFrom-Json).runs[0].run_id
-python -B -m kbe.tools.performance status $id --json
-python -B -m kbe.tools.performance diagnose $id --json
-python -B -m kbe.tools.performance metrics $id --group tick --component cellapp --start 0 --end 60 --json
-python -B -m kbe.tools.performance report $id --full-report --json
+$id = (python -B -m performance history --json | ConvertFrom-Json).runs[0].run_id
+python -B -m performance status $id --json
+python -B -m performance diagnose $id --json
+python -B -m performance metrics $id --group tick --component cellapp --start 0 --end 60 --json
+python -B -m performance report $id --full-report --json
 ```
 
 `summary.json` 按 48 KiB 预算保留关键统计，`omitted_*` 标记裁剪数量。质量判定使用完整统计，并按每个必需指标、实例和采样轮次核对原始 Watcher 事件；成功响应但缺少字段也会阻断通过。完成态报告要求场景、环境、阈值、运行组件和原始事件快照齐全。离线重放后，`result.json`、`status` 和 `history` 使用同一质量结论。`--full-report` 额外生成 `summary.full.json`。`metrics` 按原始流首个事件的相对秒数筛选，左闭右开，可用 `--metric` 子串和 `--instance` 精确过滤。分组有 `cpu`、`memory`、`tick`、`network`、`aoi`、`python`、`watcher`、`runtime`、`login`、`migration`。

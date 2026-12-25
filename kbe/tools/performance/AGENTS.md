@@ -1,8 +1,8 @@
 # 使用 Performance
 
-在含 `kbe/` 的目录调用 `python -B -m kbe.tools.performance`，追加子命令与 `--json`。先阅读同目录 `README.md`。优先使用 CLI 和 `schemas/`，无需导入实现模块。
+在 `kbe/tools/` 目录调用 `python -B -m performance`，追加子命令与 `--json`。先阅读同目录 `README.md`。优先使用 CLI 和 `schemas/`，无需导入实现模块。
 
-离线分析可单独使用 `performance/`，在其父目录运行 `python -B -m performance`。只使用结构化事件、快照和报告。不要通过扫描日志、猜测 PID 或读取历史组件清单来确定当前端点、构建与健康状态。
+独立拷出的 `performance/` 目录只用于离线分析。在它的父目录运行 `python -B -m performance`。只使用结构化事件、快照和报告。不要通过扫描日志、猜测 PID 或读取历史组件清单来确定当前端点、构建与健康状态。
 
 ## 运行
 
