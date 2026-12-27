@@ -1,5 +1,6 @@
 #include "entitydef/method.h"
 #include "entitydef/component_lookup.h"
+#include "baseapp/dbid_callback.h"
 #include "dbmgr/raw_database_command.h"
 #include "pyscript/py_macros.h"
 #include "server/serverconfig.h"
@@ -18,6 +19,39 @@
 namespace
 {
 using namespace KBEngine;
+
+bool checkDBIDCallbacks(PyObject* globals)
+{
+	if (PyRun_SimpleString(R"(
+dbid_events = []
+def dbid_callback(*args):
+    dbid_events.append(args)
+)") != 0)
+		return false;
+
+	PY_CALLBACKMGR callbacks;
+	auto* callback = PyDict_GetItemString(globals, "dbid_callback");
+	const auto source = CallbackSourceContext::component(DBMGR_TYPE, 1, 7);
+	const auto stale = CallbackSourceContext::component(DBMGR_TYPE, 1, 6);
+	const auto id = callbacks.save(callback, source, 60);
+	if (dispatchDBIDCallback(callbacks, id, stale, nullptr, 42, false) || !callbacks.pending(id) ||
+		!dispatchDBIDCallback(callbacks, id, source, nullptr, 42, true) ||
+		dispatchDBIDCallback(callbacks, id, source, Py_None, 42, false))
+		return false;
+
+	const auto remote = CallbackSourceContext::component(BASEAPP_TYPE, 3);
+	const auto manager = CallbackSourceContext::component(BASEAPPMGR_TYPE, 4);
+	if (!dispatchDBIDCallback(callbacks, callbacks.save(callback, manager, 60), manager, Py_None, 42, false) ||
+		!dispatchDBIDCallback(callbacks, callbacks.save(callback, source, 60), source, callback, 42, false) ||
+		!dispatchDBIDCallback(callbacks, callbacks.save(callback, remote, 60), remote, callback, UINT64_MAX, true))
+		return false;
+	return PyRun_SimpleString(R"(
+assert dbid_events == [(None, 0, False), (None, 0, False),
+                       (dbid_callback, 42, False), (dbid_callback, 2**64-1, True)]
+assert all(type(event[2]) is bool for event in dbid_events)
+del dbid_events, dbid_callback
+)") == 0;
+}
 
 bool checkDatabaseCommand()
 {
@@ -330,7 +364,8 @@ int main(int argc, char** argv)
 	initializeTestPython(argv);
 	PyObject* globals = PyModule_GetDict(PyImport_AddModule("__main__"));
 	const bool ok = globals && (timing ? benchmark(globals) :
-		checkClientTimers() && checkTimerCancellation() && checkDatabaseCommand() && checkCallbacks(globals));
+		checkClientTimers() && checkTimerCancellation() && checkDatabaseCommand() &&
+		checkDBIDCallbacks(globals) && checkCallbacks(globals));
 	if (PyErr_Occurred())
 	{
 		PyErr_PrintEx(0);

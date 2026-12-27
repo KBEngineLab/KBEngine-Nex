@@ -142,6 +142,13 @@ inline bool isValidDatabaseQueryMode(int8 queryMode) noexcept
 	return queryMode >= 0 && queryMode <= 2;
 }
 
+// 本地创建的目标必须是发起方；自动选服和指定 BaseApp 允许目标不同，但不能用 0 通配。
+inline bool isValidDatabaseQueryRoute(int8 mode, COMPONENT_ID requester, COMPONENT_ID target) noexcept
+{
+	return isValidDatabaseQueryMode(mode) && requester != 0 && target != 0 &&
+		(mode != 0 || requester == target);
+}
+
 }
 }
 

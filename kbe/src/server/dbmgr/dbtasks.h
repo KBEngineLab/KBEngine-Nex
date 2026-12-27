@@ -33,6 +33,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 
 namespace KBEngine{ 
 
+namespace Network { class Channel; }
 class DBInterface;
 class Buffered_DBTasks;
 struct ACCOUNT_INFOS;
@@ -644,8 +645,9 @@ protected:
 class DBTaskQueryEntity : public EntityDBTask
 {
 public:
-	DBTaskQueryEntity(const Network::Address& addr, int8 queryMode, std::string& entityType, DBID dbid, 
-		COMPONENT_ID componentID, CALLBACK_ID callbackID, ENTITY_ID entityID);
+	DBTaskQueryEntity(const Network::Channel& requester, const Network::Channel& owner, int8 queryMode,
+		const std::string& entityType, DBID dbid, CALLBACK_ID callbackID, ENTITY_ID entityID);
+	static Network::Bundle* newReply(int8 queryMode);
 
 	virtual ~DBTaskQueryEntity();
 	virtual bool db_thread_process();
@@ -660,7 +662,8 @@ protected:
 	int8 queryMode_;
 	std::string entityType_;
 	DBID dbid_;
-	COMPONENT_ID componentID_;
+	Network::Address ownerAddress_;
+	COMPONENT_ID ownerID_;
 	CALLBACK_ID callbackID_;
 	bool success_;
 	MemoryStream* s_;

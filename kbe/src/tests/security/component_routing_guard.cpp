@@ -127,6 +127,15 @@ bool testMalformedDatabaseRequestsFailClosed()
 		"valid persistent entity ID was rejected") &&
 		require(!KBEngine::Security::isValidPersistentEntityID(0),
 			"zero persistent entity ID was accepted") &&
+		require(KBEngine::Security::isValidDatabaseQueryRoute(0, 7, 7) &&
+			!KBEngine::Security::isValidDatabaseQueryRoute(0, 7, 8),
+			"local DBID creation must stay on the requester") &&
+		require(KBEngine::Security::isValidDatabaseQueryRoute(1, 7, 8) &&
+			KBEngine::Security::isValidDatabaseQueryRoute(2, 7, 8) &&
+			!KBEngine::Security::isValidDatabaseQueryRoute(1, 0, 8) &&
+			!KBEngine::Security::isValidDatabaseQueryRoute(2, 7, 0) &&
+			!KBEngine::Security::isValidDatabaseQueryRoute(3, 7, 8),
+			"remote DBID creation requires a concrete requester and target") &&
 		require(KBEngine::Security::isValidDatabaseQueryMode(0) &&
 			KBEngine::Security::isValidDatabaseQueryMode(1) &&
 			KBEngine::Security::isValidDatabaseQueryMode(2),

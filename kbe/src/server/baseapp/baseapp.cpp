@@ -20,6 +20,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 
 
 #include "baseapp.h"
+#include "dbid_callback.h"
 #include "dbmgr/raw_database_command.h"
 #include "db_interface/db_query_result.h"
 #include "server/bounded_stream_reader.h"
@@ -146,6 +147,18 @@ Network::Channel* requireBaseAppMgr()
 		return nullptr;
 	}
 	return channel;
+}
+
+ENTITY_ID reserveDBIDEntityID(EntityIDClient& ids)
+{
+	// alloc 不允许空号段；同步入口必须在保存回调和分配消息之前失败。
+	const auto id = ids.size() ? ids.alloc() : 0;
+	if (id <= 0)
+	{
+		PyErr_SetString(PyExc_RuntimeError, "no entity IDs available for DBID creation");
+		return 0;
+	}
+	return id;
 }
 
 bool validateDBIDCallbackHeader(const MemoryStream& stream, bool hasSourceComponent)
@@ -386,6 +399,67 @@ PyObject* createDictDataFromPersistentStream(MemoryStream& s, const char* entity
 	}
 
 	return pyDict;
+}
+
+namespace
+{
+void finishDBIDCreation(CALLBACK_ID callbackID, const CallbackSourceContext& source,
+	const std::string& entityType, DBID dbid, COMPONENT_ID owner = 0, ENTITY_ID entityID = 0, bool wasActive = false)
+{
+	if (!callbackID)
+		return;
+
+	auto& app = Baseapp::getSingleton();
+	PyObjectPtr reference;
+	if (owner && entityID > 0)
+	{
+		// 异步等待期间本地实体可能已销毁，此时不能构造指向本进程的失效 EntityCall。
+		if (owner == g_componentID)
+		{
+			auto* entity = app.findEntity(entityID);
+			if (entity && !entity->isDestroyed())
+				reference = PyObjectPtr(entity);
+		}
+		else if (auto* module = EntityDef::findScriptModule(entityType.c_str()))
+		{
+			reference = PyObjectPtr(new EntityCall(module, nullptr, owner, entityID, ENTITYCALL_TYPE_BASE),
+				PyObjectPtr::STEAL_REF);
+		}
+	}
+
+	if (!reference)
+		ERROR_MSG(fmt::format("Baseapp: failed to create {} from DBID {}.\n", entityType, dbid));
+	SCOPED_PROFILE(SCRIPTCALL_PROFILE);
+	if (!dispatchDBIDCallback(app.callbackMgr(), callbackID, source, reference.get(), dbid, wasActive))
+		WARNING_MSG(fmt::format("Baseapp: no matching DBID callback {}.\n", callbackID));
+}
+
+ENTITY_ID createFromDBIDStream(MemoryStream& s, const std::string& entityType, ENTITY_ID entityID,
+	uint16 dbInterfaceIndex, DBID dbid)
+{
+	// 持久化流可能直接构造组件对象，解析前必须恢复目标实体和 Base 域上下文。
+	EntityDef::context().currEntityID = entityID;
+	EntityDef::context().currComponentType = BASEAPP_TYPE;
+	PyObjectPtr params(createDictDataFromPersistentStream(s, entityType.c_str()), PyObjectPtr::STEAL_REF);
+	auto* entity = params ? Baseapp::getSingleton().createEntity(entityType.c_str(), params.get(), false, entityID) : nullptr;
+	if (!entity)
+	{
+		SCRIPT_ERROR_CHECK();
+		return 0;
+	}
+
+	PyObjectPtr held(entity);
+	entity->dbid(dbInterfaceIndex, dbid);
+	entity->initializeEntity(params.get());
+	if (entity->isDestroyed())
+		return 0;
+	KBE_SHA1 sha;
+	uint32 digest[5];
+	sha.Input(s.data(), s.length());
+	sha.Result(digest);
+	entity->setDirty(digest);
+	return entity->id();
+}
 }
 
 //-------------------------------------------------------------------------------------
@@ -1652,6 +1726,9 @@ bool Baseapp::createEntityFromDBID(const char* entityType, DBID dbid, PyObject* 
 	auto* dbmgrinfos = requireDBMgr();
 	if (!dbmgrinfos)
 		return false;
+	const auto entityID = reserveDBIDEntityID(idClient_);
+	if (!entityID)
+		return false;
 
 	CALLBACK_ID callbackID = 0;
 	if(pyCallback != NULL)
@@ -1664,9 +1741,6 @@ bool Baseapp::createEntityFromDBID(const char* entityType, DBID dbid, PyObject* 
 	Network::Bundle* pBundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
 	pBundle->newMessage(DbmgrInterface::queryEntity);
 
-	ENTITY_ID entityID = idClient_.alloc();
-	KBE_ASSERT(entityID > 0);
-
 	DbmgrInterface::queryEntityArgs7::staticAddToBundle((*pBundle), 
 		dbInterfaceIndex, g_componentID, 0, dbid, entityType, callbackID, entityID);
 	
@@ -1676,6 +1750,11 @@ bool Baseapp::createEntityFromDBID(const char* entityType, DBID dbid, PyObject* 
 
 //-------------------------------------------------------------------------------------
 void Baseapp::onCreateEntityFromDBIDCallback(Network::Channel* pChannel, KBEngine::MemoryStream& s)
+{
+	handleDBIDQuery(pChannel, s, nullptr);
+}
+
+void Baseapp::handleDBIDQuery(Network::Channel* pChannel, MemoryStream& s, const Network::MessageHandler* forward)
 {
 	if (!Components::getSingleton().isExpectedComponentChannel(DBMGR_TYPE, pChannel))
 	{
@@ -1695,7 +1774,8 @@ void Baseapp::onCreateEntityFromDBIDCallback(Network::Channel* pChannel, KBEngin
 	const CallbackSourceContext callbackSource = CallbackSourceContext::component(
 		DBMGR_TYPE, callbackSourceInfos != NULL ? callbackSourceInfos->cid : 0,
 		pChannel != NULL ? pChannel->sessionEpoch() : 0);
-	
+
+	const auto start = s.rpos();
 	std::string entityType;
 	DBID dbid;
 	CALLBACK_ID callbackID;
@@ -1722,7 +1802,7 @@ void Baseapp::onCreateEntityFromDBIDCallback(Network::Channel* pChannel, KBEngin
 		s >> wasActiveEntityID;
 	}
 
-	if (createToComponentID != g_componentID)
+	if (!forward && createToComponentID != g_componentID)
 	{
 		ERROR_MSG(fmt::format("Baseapp::onCreateEntityFromDBID: createToComponentID({}) != currComponentID({}), "
 			"dbInterfaceIndex={}, entityType={}, dbid={}, callbackID={}, success={}, entityID={}, wasActive={}, wasActiveCID={}, wasActiveEntityID={}!\n",
@@ -1734,141 +1814,41 @@ void Baseapp::onCreateEntityFromDBIDCallback(Network::Channel* pChannel, KBEngin
 
 	if(!success)
 	{
-		if(callbackID > 0)
-		{
-			PyObject* baseEntityRef = NULL;
-
-			if(wasActive && wasActiveCID > 0 && wasActiveEntityID > 0)
-			{
-				Entity* pEntity = this->findEntity(wasActiveEntityID);
-				if(pEntity)
-				{
-					baseEntityRef = static_cast<PyObject*>(pEntity);
-					Py_INCREF(baseEntityRef);
-				}
-				else
-				{
-					// 如果createEntityFromDBID类接口返回实体已经检出且在当前进程上，但是当前进程上无法找到实体时应该给出错误
-					// 这种情况通常是异步的环境中从db查询到已经检出，但等回调时可能实体已经销毁了而造成的
-					if(wasActiveCID != g_componentID)
-					{
-						baseEntityRef = static_cast<PyObject*>(new EntityCall(EntityDef::findScriptModule(entityType.c_str()), 
-							NULL, wasActiveCID, wasActiveEntityID, ENTITYCALL_TYPE_BASE));
-					}
-					else
-					{
-						ERROR_MSG(fmt::format("Baseapp::onCreateEntityFromDBID: create {}({}) is failed! A local reference, But it has been destroyed!\n",
-							entityType.c_str(), dbid));
-
-						baseEntityRef = Py_None;
-						Py_INCREF(baseEntityRef);
-						wasActive = false;
-					}
-				}
-			}
-			else
-			{
-				baseEntityRef = Py_None;
-				Py_INCREF(baseEntityRef);
-				wasActive = false;
-
-				ERROR_MSG(fmt::format("Baseapp::onCreateEntityFromDBID: create {}({}) is failed!\n",
-					entityType.c_str(), dbid));
-			}
-
-			// baseEntityRef, dbid, wasActive
-			PyObjectPtr pyfunc = pyCallbackMgr_.take(callbackID, callbackSource);
-			if(pyfunc != NULL)
-			{
-				SCOPED_PROFILE(SCRIPTCALL_PROFILE);
-				PyObject* pyResult = PyObject_CallFunction(pyfunc.get(), 
-													const_cast<char*>("OKi"), 
-													baseEntityRef, dbid, wasActive);
-
-				if(pyResult != NULL)
-					Py_DECREF(pyResult);
-				else
-					SCRIPT_ERROR_CHECK();
-			}
-			else
-			{
-				ERROR_MSG(fmt::format("Baseapp::onCreateEntityFromDBID: not found callback:{}.\n",
-					callbackID));
-			}
-
-			Py_DECREF(baseEntityRef);
-		}
-		
 		s.done();
+		finishDBIDCreation(callbackID, callbackSource, entityType, dbid, wasActiveCID, wasActiveEntityID, wasActive);
 		return;
 	}
 
-	// 持久化流可能直接构造组件对象，解析前必须恢复目标实体和 Base 域上下文。
-	// Persistent streams may construct components directly, so restore the target entity and Base domain before parsing.
 	if (entityID <= 0)
 	{
 		ERROR_MSG(fmt::format("Baseapp::onCreateEntityFromDBID: invalid entityID={} from DBMgr.\n", entityID));
 		s.done();
+		finishDBIDCreation(callbackID, callbackSource, entityType, dbid);
 		return;
 	}
-	EntityDef::context().currEntityID = entityID;
-	EntityDef::context().currComponentType = BASEAPP_TYPE;
-	PyObject* pyDict = createDictDataFromPersistentStream(s, entityType.c_str());
-	PyObject* e = Baseapp::getSingleton().createEntity(entityType.c_str(), pyDict, false, entityID);
-	if(e)
+	if (forward)
 	{
-		static_cast<Entity*>(e)->dbid(dbInterfaceIndex, dbid);
-		static_cast<Entity*>(e)->initializeEntity(pyDict);
-		Py_DECREF(pyDict);
-
-		KBE_SHA1 sha;
-		uint32 digest[5];
-		sha.Input(s.data(), s.length());
-		sha.Result(digest);
-		static_cast<Entity*>(e)->setDirty((uint32*)&digest[0]);
-	}
-	else
-	{
-		ERROR_MSG(fmt::format("Baseapp::onCreateEntityFromDBID: create {}({}) is failed, e == NULL!\n", 
-			entityType.c_str(), dbid));
-
-		if(callbackID > 0)
+		auto* manager = Components::getSingleton().getBaseappmgrChannel();
+		if (!manager || manager->isDestroyed() || manager->condemn())
 		{
-			PyObjectPtr pyfunc = pyCallbackMgr_.take(callbackID, callbackSource);
-			if(pyfunc)
-			{
-				// 不需要通知脚本
-			}
+			s.done();
+			finishDBIDCreation(callbackID, callbackSource, entityType, dbid);
+			return;
 		}
 
+		// 转发头附加目标和来源，后续保留 DBMgr 原始回包，避免再复制一份持久化数据。
+		auto* bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
+		bundle->newMessage(*forward);
+		(*bundle) << createToComponentID << g_componentID;
+		s.rpos(start);
+		bundle->append(s);
+		s.done();
+		manager->send(bundle);
 		return;
 	}
 
-	if(callbackID > 0)
-	{
-		//if(e != NULL)
-		//	Py_INCREF(e);
-
-		// baseEntityRef, dbid, wasActive
-		PyObjectPtr pyfunc = pyCallbackMgr_.take(callbackID, callbackSource);
-		if(pyfunc != NULL)
-		{
-			SCOPED_PROFILE(SCRIPTCALL_PROFILE);
-			PyObject* pyResult = PyObject_CallFunction(pyfunc.get(), 
-												const_cast<char*>("OKi"), 
-												e, dbid, wasActive);
-
-			if(pyResult != NULL)
-				Py_DECREF(pyResult);
-			else
-				SCRIPT_ERROR_CHECK();
-		}
-		else
-		{
-			ERROR_MSG(fmt::format("Baseapp::onCreateEntityFromDBID: not found callback:{}.\n",
-				callbackID));
-		}
-	}
+	const auto created = createFromDBIDStream(s, entityType, entityID, dbInterfaceIndex, dbid);
+	finishDBIDCreation(callbackID, callbackSource, entityType, dbid, g_componentID, created);
 }
 
 //-------------------------------------------------------------------------------------
@@ -1975,26 +1955,24 @@ void Baseapp::onGetCreateEntityAnywhereFromDBIDBestBaseappID(Network::Channel* p
 	s >> dbInterfaceIndex;
 
 	Components::ComponentInfos* dbmgrinfos = Components::getSingleton().getDbmgr();
-	if (dbmgrinfos == NULL || dbmgrinfos->pChannel == NULL || dbmgrinfos->cid == 0)
+	if (!dbmgrinfos || !dbmgrinfos->cid || !dbmgrinfos->pChannel ||
+		dbmgrinfos->pChannel->isDestroyed() || dbmgrinfos->pChannel->condemn())
 	{
 		ERROR_MSG(fmt::format("Baseapp::createEntityAnywhereFromDBID: not found dbmgr!\n"));
+		finishDBIDCreation(callbackID, callbackSource, entityType, dbid);
+		return;
+	}
 
-		if (callbackID > 0)
-		{
-			PyObjectPtr pyfunc = pyCallbackMgr_.take(callbackID, callbackSource);
-			if (pyfunc != NULL)
-			{
-			}
-		}
-
+	const auto entityID = reserveDBIDEntityID(idClient_);
+	if (!entityID)
+	{
+		SCRIPT_ERROR_CHECK();
+		finishDBIDCreation(callbackID, callbackSource, entityType, dbid);
 		return;
 	}
 
 	Network::Bundle* pBundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
 	pBundle->newMessage(DbmgrInterface::queryEntity);
-
-	ENTITY_ID entityID = idClient_.alloc();
-	KBE_ASSERT(entityID > 0);
 
 	DbmgrInterface::queryEntityArgs7::staticAddToBundle((*pBundle),
 		dbInterfaceIndex, targetComponentID, 1, dbid, entityType, callbackID, entityID);
@@ -2005,168 +1983,27 @@ void Baseapp::onGetCreateEntityAnywhereFromDBIDBestBaseappID(Network::Channel* p
 //-------------------------------------------------------------------------------------
 void Baseapp::onCreateEntityAnywhereFromDBIDCallback(Network::Channel* pChannel, KBEngine::MemoryStream& s)
 {
-	if (!Components::getSingleton().isExpectedComponentChannel(DBMGR_TYPE, pChannel))
-	{
-		WARNING_MSG(fmt::format("Baseapp::onCreateEntityAnywhereFromDBIDCallback: rejected non-DBMgr source, addr={}.\n",
-			pChannel->c_str()));
-		s.done();
-		return;
-	}
-	if (!validateDBIDCallbackHeader(s, false))
-	{
-		WARNING_MSG("Baseapp::onCreateEntityAnywhereFromDBIDCallback: rejected malformed or oversized payload.\n");
-		s.done();
-		return;
-	}
-	Components::ComponentInfos* callbackSourceInfos = Components::getSingleton().findComponent(pChannel);
-	const CallbackSourceContext callbackSource = CallbackSourceContext::component(
-		DBMGR_TYPE, callbackSourceInfos != NULL ? callbackSourceInfos->cid : 0,
-		pChannel != NULL ? pChannel->sessionEpoch() : 0);
-	
-	size_t currpos = s.rpos();
-
-	std::string entityType;
-	DBID dbid;
-	CALLBACK_ID callbackID;
-	bool success = false;
-	bool wasActive = false;
-	ENTITY_ID entityID;
-	COMPONENT_ID wasActiveCID;
-	ENTITY_ID wasActiveEntityID;
-	uint16 dbInterfaceIndex;
-	COMPONENT_ID createToComponentID = 0;
-
-	s >> createToComponentID;
-	s >> dbInterfaceIndex;
-	s >> entityType;
-	s >> dbid;
-	s >> callbackID;
-	s >> success;
-	s >> entityID;
-	s >> wasActive;
-
-	if(wasActive)
-	{
-		s >> wasActiveCID;
-		s >> wasActiveEntityID;
-	}
-
-	if(!success)
-	{
-		if(callbackID > 0)
-		{
-			PyObject* baseEntityRef = NULL;
-
-			if(wasActive && wasActiveCID > 0 && wasActiveEntityID > 0)
-			{
-				Entity* pEntity = this->findEntity(wasActiveEntityID);
-				if(pEntity)
-				{
-					baseEntityRef = static_cast<PyObject*>(pEntity);
-					Py_INCREF(baseEntityRef);
-				}
-				else
-				{
-					// 如果createEntityFromDBID类接口返回实体已经检出且在当前进程上，但是当前进程上无法找到实体时应该给出错误
-					// 这种情况通常是异步的环境中从db查询到已经检出，但等回调时可能实体已经销毁了而造成的
-					if(wasActiveCID != g_componentID)
-					{
-						baseEntityRef = static_cast<PyObject*>(new EntityCall(EntityDef::findScriptModule(entityType.c_str()), 
-							NULL, wasActiveCID, wasActiveEntityID, ENTITYCALL_TYPE_BASE));
-					}
-					else
-					{
-						ERROR_MSG(fmt::format("Baseapp::createEntityAnywhereFromDBID: create {}({}) is failed! A local reference, But it has been destroyed!\n",
-							entityType.c_str(), dbid));
-
-						baseEntityRef = Py_None;
-						Py_INCREF(baseEntityRef);
-						wasActive = false;
-					}
-				}
-			}
-			else
-			{
-				ERROR_MSG(fmt::format("Baseapp::createEntityAnywhereFromDBID: create {}({}) is failed.\n", 
-					entityType.c_str(), dbid));
-
-				wasActive = false;
-				baseEntityRef = Py_None;
-				Py_INCREF(baseEntityRef);
-			}
-
-			// baseEntityRef, dbid, wasActive
-			PyObjectPtr pyfunc = pyCallbackMgr_.take(callbackID, callbackSource);
-			if(pyfunc != NULL)
-			{
-				SCOPED_PROFILE(SCRIPTCALL_PROFILE);
-				PyObject* pyResult = PyObject_CallFunction(pyfunc.get(), 
-													const_cast<char*>("OKi"), 
-													baseEntityRef, dbid, wasActive);
-
-				if(pyResult != NULL)
-					Py_DECREF(pyResult);
-				else
-					SCRIPT_ERROR_CHECK();
-			}
-			else
-			{
-				ERROR_MSG(fmt::format("Baseapp::createEntityAnywhereFromDBID: not found callback:{}.\n",
-					callbackID));
-			}
-
-			Py_DECREF(baseEntityRef);
-		}
-		
-		s.done();
-		return;
-	}
-
-	Network::Channel* pBaseappmgrChannel = Components::getSingleton().getBaseappmgrChannel();
-	if(pBaseappmgrChannel == NULL)
-	{
-		ERROR_MSG(fmt::format("Baseapp::createEntityAnywhereFromDBID: create {}({}) error, not found baseappmgr!\n", 
-			entityType.c_str(), dbid));
-
-		if (callbackID > 0)
-		{
-			PyObjectPtr pyfunc = pyCallbackMgr_.take(callbackID, callbackSource);
-			if (pyfunc != NULL)
-			{
-			}
-		}
-
-		return;
-	}
-
-	s.rpos((int)currpos);
-
-	MemoryStream* stream = MemoryStream::createPoolObject(OBJECTPOOL_POINT);
-	(*stream) << createToComponentID << g_componentID;
-	stream->append(s);
-	s.done();
-
-	// 通知baseappmgr在其他baseapp上创建entity
-	Network::Bundle* pBundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
-	pBundle->newMessage(BaseappmgrInterface::reqCreateEntityAnywhereFromDBID);
-	pBundle->append((*stream));
-	pBaseappmgrChannel->send(pBundle);
-	MemoryStream::reclaimPoolObject(stream);
+	handleDBIDQuery(pChannel, s, &BaseappmgrInterface::reqCreateEntityAnywhereFromDBID);
 }
 
 //-------------------------------------------------------------------------------------
 void Baseapp::createEntityAnywhereFromDBIDOtherBaseapp(Network::Channel* pChannel, KBEngine::MemoryStream& s)
 {
+	createFromForwardedDBID(pChannel, s, BaseappInterface::onCreateEntityAnywhereFromDBIDOtherBaseappCallback);
+}
+
+void Baseapp::createFromForwardedDBID(Network::Channel* pChannel, MemoryStream& s, const Network::MessageHandler& reply)
+{
 	if (!Components::getSingleton().isExpectedComponentChannel(BASEAPPMGR_TYPE, pChannel))
 	{
-		WARNING_MSG(fmt::format("Baseapp::createEntityAnywhereFromDBIDOtherBaseapp: rejected non-BaseAppMgr source, addr={}.\n",
+		WARNING_MSG(fmt::format("Baseapp::createFromForwardedDBID: rejected non-BaseAppMgr source, addr={}.\n",
 			pChannel->c_str()));
 		s.done();
 		return;
 	}
 	if (!validateDBIDCallbackHeader(s, true))
 	{
-		WARNING_MSG("Baseapp::createEntityAnywhereFromDBIDOtherBaseapp: rejected malformed or oversized payload.\n");
+		WARNING_MSG("Baseapp::createFromForwardedDBID: rejected malformed or oversized payload.\n");
 		s.done();
 		return;
 	}
@@ -2193,7 +2030,7 @@ void Baseapp::createEntityAnywhereFromDBIDOtherBaseapp(Network::Channel* pChanne
 
 	if (createToComponentID != g_componentID)
 	{
-		ERROR_MSG(fmt::format("Baseapp::createEntityAnywhereFromDBIDOtherBaseapp: createToComponentID({}) != currComponentID({}), "
+		ERROR_MSG(fmt::format("Baseapp::createFromForwardedDBID: createToComponentID({}) != currComponentID({}), "
 			"sourceBaseappID={}, dbInterfaceIndex={}, entityType={}, dbid={}, callbackID={}, success={}, entityID={}, wasActive={}!\n",
 			createToComponentID, g_componentID, sourceBaseappID, dbInterfaceIndex, entityType, dbid, callbackID, success, entityID, wasActive));
 
@@ -2201,149 +2038,49 @@ void Baseapp::createEntityAnywhereFromDBIDOtherBaseapp(Network::Channel* pChanne
 		return;
 	}
 
-	if (entityID <= 0)
-	{
-		ERROR_MSG(fmt::format("Baseapp::createEntityAnywhereFromDBIDOtherBaseapp: invalid entityID={}.\n", entityID));
-		s.done();
+	// 只有查询成功的新实体才应被转发。即使目标端构造失败，也要让来源端结束这次请求。
+	const ENTITY_ID created = success && !wasActive && entityID > 0 ?
+		createFromDBIDStream(s, entityType, entityID, dbInterfaceIndex, dbid) : 0;
+	s.done();
+	if (!callbackID)
 		return;
-	}
-	EntityDef::context().currEntityID = entityID;
-	EntityDef::context().currComponentType = BASEAPP_TYPE;
-	PyObject* pyDict = createDictDataFromPersistentStream(s, entityType.c_str());
-	PyObject* e = Baseapp::getSingleton().createEntity(entityType.c_str(), pyDict, false, entityID);
-	if(e)
+	if (g_componentID == sourceBaseappID)
 	{
-		static_cast<Entity*>(e)->dbid(dbInterfaceIndex, dbid);
-		static_cast<Entity*>(e)->initializeEntity(pyDict);
-		Py_DECREF(pyDict);
-
-		KBE_SHA1 sha;
-		uint32 digest[5];
-		sha.Input(s.data(), s.length());
-		sha.Result(digest);
-		static_cast<Entity*>(e)->setDirty((uint32*)&digest[0]);
-	}
-	else
-	{
-		ERROR_MSG(fmt::format("Baseapp::createEntityAnywhereFromDBIDOtherBaseapp: create {}({}) is failed, e == NULL!\n", 
-			entityType.c_str(), dbid));
-
-		if(callbackID > 0 && g_componentID == sourceBaseappID)
-		{
-			PyObjectPtr pyfunc = pyCallbackMgr_.take(callbackID);
-			if(pyfunc)
-			{
-				// 不需要通知脚本
-			}
-		}
-
+		finishDBIDCreation(callbackID, CallbackSourceContext::component(BASEAPP_TYPE, g_componentID),
+			entityType, dbid, g_componentID, created);
 		return;
 	}
 
-	// 是否本地组件就是发起源， 如果是直接在本地调用回调
-	if(g_componentID == sourceBaseappID)
+	// 两种回执的五个字段相同，保留原始 DBID，以实体 ID 0 表示构造失败。
+	auto* bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
+	bundle->newMessage(reply);
+	(*bundle) << g_componentID << entityType << created << callbackID << dbid;
+	auto* source = Components::getSingleton().findComponent(BASEAPP_TYPE, sourceBaseappID);
+	if (!source || !source->pChannel || source->pChannel->isDestroyed() || source->pChannel->condemn())
 	{
-		onCreateEntityAnywhereFromDBIDOtherBaseappCallback(NULL, g_componentID, entityType, static_cast<Entity*>(e)->id(), callbackID, dbid);
+		auto* item = new ForwardItem();
+		item->pHandler = nullptr;
+		item->pBundle = bundle;
+		forward_messagebuffer_.push(sourceBaseappID, item);
+		WARNING_MSG(fmt::format("Baseapp::createFromForwardedDBID: buffered reply to BaseApp {}.\n", sourceBaseappID));
+		return;
 	}
-	else
-	{
-		// 通知baseapp, 创建好了
-		Network::Bundle* pBundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
-		pBundle->newMessage(BaseappInterface::onCreateEntityAnywhereFromDBIDOtherBaseappCallback);
-
-
-		BaseappInterface::onCreateEntityAnywhereFromDBIDOtherBaseappCallbackArgs5::staticAddToBundle((*pBundle), 
-			g_componentID, entityType, static_cast<Entity*>(e)->id(), callbackID, dbid);
-
-		Components::ComponentInfos* baseappinfos = Components::getSingleton().findComponent(BASEAPP_TYPE, sourceBaseappID);
-		if(baseappinfos == NULL || baseappinfos->pChannel == NULL || baseappinfos->cid == 0)
-		{
-			ForwardItem* pFI = new ForwardItem();
-			pFI->pHandler = NULL;
-			pFI->pBundle = pBundle;
-			forward_messagebuffer_.push(sourceBaseappID, pFI);
-			WARNING_MSG(fmt::format("Baseapp::createEntityAnywhereFromDBID: not found sourceBaseapp({}), message is buffered.\n", sourceBaseappID));
-			return;
-		}
-		
-		baseappinfos->pChannel->send(pBundle);
-	}
+	source->pChannel->send(bundle);
 }
 
 //-------------------------------------------------------------------------------------
 void Baseapp::onCreateEntityAnywhereFromDBIDOtherBaseappCallback(Network::Channel* pChannel, COMPONENT_ID createByBaseappID,
 															   std::string entityType, ENTITY_ID createdEntityID, CALLBACK_ID callbackID, DBID dbid)
 {
-	if (pChannel != NULL)
+	auto* source = Components::getSingleton().findComponent(BASEAPP_TYPE, createByBaseappID);
+	if (!Security::isBoundComponentSource(createByBaseappID, source, pChannel) || createdEntityID < 0 || !dbid)
 	{
-		Components::ComponentInfos* sourceInfos =
-			Components::getSingleton().findComponent(BASEAPP_TYPE, createByBaseappID);
-		if (!Security::isBoundComponentSource(createByBaseappID, sourceInfos, pChannel))
-		{
-			WARNING_MSG(fmt::format("Baseapp::onCreateEntityAnywhereFromDBIDOtherBaseappCallback: "
-				"rejected unbound createByBaseappID={}, addr={}.\n", createByBaseappID, pChannel->c_str()));
-			return;
-		}
+		WARNING_MSG(fmt::format("Baseapp: rejected DBID callback from BaseApp {}.\n", createByBaseappID));
+		return;
 	}
-	const CallbackSourceContext callbackSource = CallbackSourceContext::component(
-		BASEAPP_TYPE, createByBaseappID,
-		pChannel != NULL ? pChannel->sessionEpoch() : 0);
-	
-	if(callbackID > 0)
-	{
-		ScriptDefModule* sm = EntityDef::findScriptModule(entityType.c_str());
-		if(sm == NULL)
-		{
-			ERROR_MSG(fmt::format("Baseapp::onCreateEntityAnywhereFromDBIDOtherBaseappCallback: not found entityType:{}.\n",
-				entityType.c_str()));
-
-			if (callbackID > 0)
-			{
-				PyObjectPtr pyfunc = pyCallbackMgr_.take(callbackID, callbackSource);
-				if (pyfunc != NULL)
-				{
-				}
-			}
-
-			return;
-		}
-
-		// baseEntityRef, dbid, wasActive
-		PyObjectPtr pyfunc = pyCallbackMgr_.take(callbackID, callbackSource);
-		if(pyfunc != NULL)
-		{
-			Entity* pEntity = this->findEntity(createdEntityID);
-
-			PyObject* pyResult = NULL;
-			
-			SCOPED_PROFILE(SCRIPTCALL_PROFILE);
-
-			if(pEntity)
-			{
-				pyResult = PyObject_CallFunction(pyfunc.get(), 
-												const_cast<char*>("OKi"), 
-												pEntity, dbid, 0);
-			}
-			else
-			{
-				PyObject* mb = static_cast<PyObject*>(new EntityCall(sm, NULL, createByBaseappID, createdEntityID, ENTITYCALL_TYPE_BASE));
-				pyResult = PyObject_CallFunction(pyfunc.get(), 
-												const_cast<char*>("OKi"), 
-												mb, dbid, 0);
-				Py_DECREF(mb);
-			}
-
-			if(pyResult != NULL)
-				Py_DECREF(pyResult);
-			else
-				SCRIPT_ERROR_CHECK();
-		}
-		else
-		{
-			ERROR_MSG(fmt::format("Baseapp::createEntityAnywhereFromDBID: not found callback:{}.\n",
-				callbackID));
-		}
-	}
+	finishDBIDCreation(callbackID,
+		CallbackSourceContext::component(BASEAPP_TYPE, createByBaseappID, pChannel->sessionEpoch()),
+		entityType, dbid, createByBaseappID, createdEntityID);
 }
 
 //-------------------------------------------------------------------------------------
@@ -2408,11 +2145,19 @@ PyObject* Baseapp::__py_createEntityRemotelyFromDBID(PyObject* self, const scrip
 //-------------------------------------------------------------------------------------
 bool Baseapp::createEntityRemotelyFromDBID(const char* entityType, DBID dbid, COMPONENT_ID createToComponentID, PyObject* pyCallback, const std::string& dbInterfaceName)
 {
+	if (!createToComponentID)
+	{
+		PyErr_SetString(PyExc_ValueError, "createEntityRemotelyFromDBID: invalid target BaseApp");
+		return false;
+	}
 	const int dbInterfaceIndex = entityDBInterfaceIndex(dbInterfaceName);
 	if (dbInterfaceIndex < 0)
 		return false;
 	auto* dbmgrinfos = requireDBMgr();
 	if (!dbmgrinfos)
+		return false;
+	const auto entityID = reserveDBIDEntityID(idClient_);
+	if (!entityID)
 		return false;
 
 	CALLBACK_ID callbackID = 0;
@@ -2426,9 +2171,6 @@ bool Baseapp::createEntityRemotelyFromDBID(const char* entityType, DBID dbid, CO
 	Network::Bundle* pBundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
 	pBundle->newMessage(DbmgrInterface::queryEntity);
 
-	ENTITY_ID entityID = idClient_.alloc();
-	KBE_ASSERT(entityID > 0);
-
 	DbmgrInterface::queryEntityArgs7::staticAddToBundle((*pBundle),
 		dbInterfaceIndex, createToComponentID, 2, dbid, entityType, callbackID, entityID);
 
@@ -2439,345 +2181,21 @@ bool Baseapp::createEntityRemotelyFromDBID(const char* entityType, DBID dbid, CO
 //-------------------------------------------------------------------------------------
 void Baseapp::onCreateEntityRemotelyFromDBIDCallback(Network::Channel* pChannel, KBEngine::MemoryStream& s)
 {
-	if (!Components::getSingleton().isExpectedComponentChannel(DBMGR_TYPE, pChannel))
-	{
-		WARNING_MSG(fmt::format("Baseapp::onCreateEntityRemotelyFromDBIDCallback: rejected non-DBMgr source, addr={}.\n",
-			pChannel->c_str()));
-		s.done();
-		return;
-	}
-	if (!validateDBIDCallbackHeader(s, false))
-	{
-		WARNING_MSG("Baseapp::onCreateEntityRemotelyFromDBIDCallback: rejected malformed or oversized payload.\n");
-		s.done();
-		return;
-	}
-	Components::ComponentInfos* callbackSourceInfos = Components::getSingleton().findComponent(pChannel);
-	const CallbackSourceContext callbackSource = CallbackSourceContext::component(
-		DBMGR_TYPE, callbackSourceInfos != NULL ? callbackSourceInfos->cid : 0,
-		pChannel != NULL ? pChannel->sessionEpoch() : 0);
-	
-	size_t currpos = s.rpos();
-
-	std::string entityType;
-	DBID dbid;
-	CALLBACK_ID callbackID;
-	bool success = false;
-	bool wasActive = false;
-	ENTITY_ID entityID;
-	COMPONENT_ID wasActiveCID;
-	ENTITY_ID wasActiveEntityID;
-	uint16 dbInterfaceIndex;
-	COMPONENT_ID createToComponentID = 0;
-
-	s >> createToComponentID;
-	s >> dbInterfaceIndex;
-	s >> entityType;
-	s >> dbid;
-	s >> callbackID;
-	s >> success;
-	s >> entityID;
-	s >> wasActive;
-
-	if(wasActive)
-	{
-		s >> wasActiveCID;
-		s >> wasActiveEntityID;
-	}
-
-	if(!success)
-	{
-		if(callbackID > 0)
-		{
-			PyObject* baseEntityRef = NULL;
-
-			if(wasActive && wasActiveCID > 0 && wasActiveEntityID > 0)
-			{
-				Entity* pEntity = this->findEntity(wasActiveEntityID);
-				if(pEntity)
-				{
-					baseEntityRef = static_cast<PyObject*>(pEntity);
-					Py_INCREF(baseEntityRef);
-				}
-				else
-				{
-					// 如果createEntityFromDBID类接口返回实体已经检出且在当前进程上，但是当前进程上无法找到实体时应该给出错误
-					// 这种情况通常是异步的环境中从db查询到已经检出，但等回调时可能实体已经销毁了而造成的
-					if(wasActiveCID != g_componentID)
-					{
-						baseEntityRef = static_cast<PyObject*>(new EntityCall(EntityDef::findScriptModule(entityType.c_str()), 
-							NULL, wasActiveCID, wasActiveEntityID, ENTITYCALL_TYPE_BASE));
-					}
-					else
-					{
-						ERROR_MSG(fmt::format("Baseapp::createEntityRemotelyFromDBID: create {}({}) is failed! A local reference, But it has been destroyed!\n",
-							entityType.c_str(), dbid));
-
-						baseEntityRef = Py_None;
-						Py_INCREF(baseEntityRef);
-						wasActive = false;
-					}
-				}
-			}
-			else
-			{
-				ERROR_MSG(fmt::format("Baseapp::createEntityRemotelyFromDBID: create {}({}) is failed.\n", 
-					entityType.c_str(), dbid));
-
-				wasActive = false;
-				baseEntityRef = Py_None;
-				Py_INCREF(baseEntityRef);
-			}
-
-			// baseEntityRef, dbid, wasActive
-			PyObjectPtr pyfunc = pyCallbackMgr_.take(callbackID, callbackSource);
-			if(pyfunc != NULL)
-			{
-				SCOPED_PROFILE(SCRIPTCALL_PROFILE);
-				PyObject* pyResult = PyObject_CallFunction(pyfunc.get(), 
-													const_cast<char*>("OKi"), 
-													baseEntityRef, dbid, wasActive);
-
-				if(pyResult != NULL)
-					Py_DECREF(pyResult);
-				else
-					SCRIPT_ERROR_CHECK();
-			}
-			else
-			{
-				ERROR_MSG(fmt::format("Baseapp::createEntityRemotelyFromDBID: not found callback:{}.\n",
-					callbackID));
-			}
-
-			Py_DECREF(baseEntityRef);
-		}
-		
-		s.done();
-		return;
-	}
-
-	Network::Channel* pBaseappmgrChannel = Components::getSingleton().getBaseappmgrChannel();
-	if(pBaseappmgrChannel == NULL)
-	{
-		ERROR_MSG(fmt::format("Baseapp::createEntityRemotelyFromDBID: create {}({}) error, not found baseappmgr!\n", 
-			entityType.c_str(), dbid));
-
-		if (callbackID > 0)
-		{
-			PyObjectPtr pyfunc = pyCallbackMgr_.take(callbackID, callbackSource);
-			if (pyfunc != NULL)
-			{
-			}
-		}
-
-		return;
-	}
-
-	s.rpos((int)currpos);
-
-	MemoryStream* stream = MemoryStream::createPoolObject(OBJECTPOOL_POINT);
-	(*stream) << createToComponentID << g_componentID;
-	stream->append(s);
-	s.done();
-
-	// 通知baseappmgr在其他baseapp上创建entity
-	Network::Bundle* pBundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
-	pBundle->newMessage(BaseappmgrInterface::reqCreateEntityRemotelyFromDBID);
-	pBundle->append((*stream));
-	pBaseappmgrChannel->send(pBundle);
-	MemoryStream::reclaimPoolObject(stream);
+	handleDBIDQuery(pChannel, s, &BaseappmgrInterface::reqCreateEntityRemotelyFromDBID);
 }
 
 //-------------------------------------------------------------------------------------
 void Baseapp::createEntityRemotelyFromDBIDOtherBaseapp(Network::Channel* pChannel, KBEngine::MemoryStream& s)
 {
-	if (!Components::getSingleton().isExpectedComponentChannel(BASEAPPMGR_TYPE, pChannel))
-	{
-		WARNING_MSG(fmt::format("Baseapp::createEntityRemotelyFromDBIDOtherBaseapp: rejected non-BaseAppMgr source, addr={}.\n",
-			pChannel->c_str()));
-		s.done();
-		return;
-	}
-	if (!validateDBIDCallbackHeader(s, true))
-	{
-		WARNING_MSG("Baseapp::createEntityRemotelyFromDBIDOtherBaseapp: rejected malformed or oversized payload.\n");
-		s.done();
-		return;
-	}
-	
-	std::string entityType;
-	DBID dbid;
-	CALLBACK_ID callbackID;
-	bool success = false;
-	bool wasActive = false;
-	ENTITY_ID entityID;
-	COMPONENT_ID sourceBaseappID;
-	uint16 dbInterfaceIndex;
-	COMPONENT_ID createToComponentID = 0;
-
-	s >> sourceBaseappID;
-	s >> createToComponentID;
-	s >> dbInterfaceIndex;
-	s >> entityType;
-	s >> dbid;
-	s >> callbackID;
-	s >> success;
-	s >> entityID;
-	s >> wasActive;
-
-	if (createToComponentID != g_componentID)
-	{
-		ERROR_MSG(fmt::format("Baseapp::createEntityRemotelyFromDBIDOtherBaseapp: createToComponentID({}) != currComponentID({}), "
-			"sourceBaseappID={}, dbInterfaceIndex={}, entityType={}, dbid={}, callbackID={}, success={}, entityID={}, wasActive={}!\n",
-			createToComponentID, g_componentID, sourceBaseappID, dbInterfaceIndex, entityType, dbid, callbackID, success, entityID, wasActive));
-
-		s.done();
-		return;
-	}
-
-	if (entityID <= 0)
-	{
-		ERROR_MSG(fmt::format("Baseapp::createEntityRemotelyFromDBIDOtherBaseapp: invalid entityID={}.\n", entityID));
-		s.done();
-		return;
-	}
-	EntityDef::context().currEntityID = entityID;
-	EntityDef::context().currComponentType = BASEAPP_TYPE;
-	PyObject* pyDict = createDictDataFromPersistentStream(s, entityType.c_str());
-	PyObject* e = Baseapp::getSingleton().createEntity(entityType.c_str(), pyDict, false, entityID);
-	if(e)
-	{
-		static_cast<Entity*>(e)->dbid(dbInterfaceIndex, dbid);
-		static_cast<Entity*>(e)->initializeEntity(pyDict);
-		Py_DECREF(pyDict);
-
-		KBE_SHA1 sha;
-		uint32 digest[5];
-		sha.Input(s.data(), s.length());
-		sha.Result(digest);
-		static_cast<Entity*>(e)->setDirty((uint32*)&digest[0]);
-	}
-	else
-	{
-		ERROR_MSG(fmt::format("Baseapp::createEntityRemotelyFromDBIDOtherBaseapp: create {}({}) is failed, e == NULL!\n", 
-			entityType.c_str(), dbid));
-
-		if(callbackID > 0 && g_componentID == sourceBaseappID)
-		{
-			PyObjectPtr pyfunc = pyCallbackMgr_.take(callbackID);
-			if(pyfunc)
-			{
-				// 不需要通知脚本
-			}
-		}
-
-		return;
-	}
-
-	// 是否本地组件就是发起源， 如果是直接在本地调用回调
-	if(g_componentID == sourceBaseappID)
-	{
-		onCreateEntityRemotelyFromDBIDOtherBaseappCallback(NULL, g_componentID, entityType, static_cast<Entity*>(e)->id(), callbackID, dbid);
-	}
-	else
-	{
-		// 通知baseapp, 创建好了
-		Network::Bundle* pBundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
-		pBundle->newMessage(BaseappInterface::onCreateEntityRemotelyFromDBIDOtherBaseappCallback);
-
-
-		BaseappInterface::onCreateEntityRemotelyFromDBIDOtherBaseappCallbackArgs5::staticAddToBundle((*pBundle), 
-			g_componentID, entityType, static_cast<Entity*>(e)->id(), callbackID, dbid);
-
-		Components::ComponentInfos* baseappinfos = Components::getSingleton().findComponent(BASEAPP_TYPE, sourceBaseappID);
-		if(baseappinfos == NULL || baseappinfos->pChannel == NULL || baseappinfos->cid == 0)
-		{
-			ForwardItem* pFI = new ForwardItem();
-			pFI->pHandler = NULL;
-			pFI->pBundle = pBundle;
-			forward_messagebuffer_.push(sourceBaseappID, pFI);
-			WARNING_MSG(fmt::format("Baseapp::createEntityRemotelyFromDBID: not found sourceBaseapp({}), message is buffered.\n", sourceBaseappID));
-			return;
-		}
-		
-		baseappinfos->pChannel->send(pBundle);
-	}
+	createFromForwardedDBID(pChannel, s, BaseappInterface::onCreateEntityRemotelyFromDBIDOtherBaseappCallback);
 }
 
 //-------------------------------------------------------------------------------------
 void Baseapp::onCreateEntityRemotelyFromDBIDOtherBaseappCallback(Network::Channel* pChannel, COMPONENT_ID createByBaseappID,
 														   std::string entityType, ENTITY_ID createdEntityID, CALLBACK_ID callbackID, DBID dbid)
 {
-	if (pChannel != NULL)
-	{
-		Components::ComponentInfos* sourceInfos =
-			Components::getSingleton().findComponent(BASEAPP_TYPE, createByBaseappID);
-		if (!Security::isBoundComponentSource(createByBaseappID, sourceInfos, pChannel))
-		{
-			WARNING_MSG(fmt::format("Baseapp::onCreateEntityRemotelyFromDBIDOtherBaseappCallback: "
-				"rejected unbound createByBaseappID={}, addr={}.\n", createByBaseappID, pChannel->c_str()));
-			return;
-		}
-	}
-	const CallbackSourceContext callbackSource = CallbackSourceContext::component(
-		BASEAPP_TYPE, createByBaseappID,
-		pChannel != NULL ? pChannel->sessionEpoch() : 0);
-	
-	if(callbackID > 0)
-	{
-		ScriptDefModule* sm = EntityDef::findScriptModule(entityType.c_str());
-		if(sm == NULL)
-		{
-			ERROR_MSG(fmt::format("Baseapp::onCreateEntityRemotelyFromDBIDOtherBaseappCallback: not found entityType:{}.\n",
-				entityType.c_str()));
-
-			if (callbackID > 0)
-			{
-				PyObjectPtr pyfunc = pyCallbackMgr_.take(callbackID, callbackSource);
-				if (pyfunc != NULL)
-				{
-				}
-			}
-
-			return;
-		}
-
-		// baseEntityRef, dbid, wasActive
-		PyObjectPtr pyfunc = pyCallbackMgr_.take(callbackID, callbackSource);
-		if(pyfunc != NULL)
-		{
-			Entity* pEntity = this->findEntity(createdEntityID);
-
-			PyObject* pyResult = NULL;
-			
-			SCOPED_PROFILE(SCRIPTCALL_PROFILE);
-
-			if(pEntity)
-			{
-				pyResult = PyObject_CallFunction(pyfunc.get(), 
-												const_cast<char*>("OKi"), 
-												pEntity, dbid, 0);
-			}
-			else
-			{
-				PyObject* mb = static_cast<PyObject*>(new EntityCall(sm, NULL, createByBaseappID, createdEntityID, ENTITYCALL_TYPE_BASE));
-				pyResult = PyObject_CallFunction(pyfunc.get(), 
-												const_cast<char*>("OKi"), 
-												mb, dbid, 0);
-				Py_DECREF(mb);
-			}
-
-			if(pyResult != NULL)
-				Py_DECREF(pyResult);
-			else
-				SCRIPT_ERROR_CHECK();
-		}
-		else
-		{
-			ERROR_MSG(fmt::format("Baseapp::createEntityRemotelyFromDBID: not found callback:{}.\n",
-				callbackID));
-		}
-	}
+	onCreateEntityAnywhereFromDBIDOtherBaseappCallback(pChannel, createByBaseappID,
+		std::move(entityType), createdEntityID, callbackID, dbid);
 }
 
 //-------------------------------------------------------------------------------------

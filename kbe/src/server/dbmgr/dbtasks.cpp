@@ -1932,13 +1932,14 @@ thread::TPTask::TPTaskState DBTaskAccountLogin::presentMainThreadFailed()
 }
 
 //-------------------------------------------------------------------------------------
-DBTaskQueryEntity::DBTaskQueryEntity(const Network::Address& addr, int8 queryMode, std::string& entityType, DBID dbid, 
-		COMPONENT_ID componentID, CALLBACK_ID callbackID, ENTITY_ID entityID):
-EntityDBTask(addr, entityID, dbid),
+DBTaskQueryEntity::DBTaskQueryEntity(const Network::Channel& requester, const Network::Channel& owner,
+	int8 queryMode, const std::string& entityType, DBID dbid, CALLBACK_ID callbackID, ENTITY_ID entityID):
+EntityDBTask(requester.addr(), entityID, dbid),
 queryMode_(queryMode),
 entityType_(entityType),
 dbid_(dbid),
-componentID_(componentID),
+ownerAddress_(owner.addr()),
+ownerID_(owner.componentID()),
 callbackID_(callbackID),
 success_(false),
 s_(NULL),
@@ -1948,7 +1949,8 @@ wasActiveCID_(0),
 wasActiveEntityID_(0),
 serverGroupID_(0)
 {
-	bindRouteComponent(componentID_);
+	// 只复制路由信息，不让数据库线程持有 Channel。在线记录归目标进程，回包只归请求进程。
+	bindRouteComponent(requester.componentID());
 	s_ = MemoryStream::createPoolObject(OBJECTPOOL_POINT);
 }
 
@@ -1975,8 +1977,8 @@ bool DBTaskQueryEntity::db_thread_process()
 
 		try
 		{
-			success_ = pELTable->logEntity(pdbi_, addr_.ipAsString(), addr_.port, dbid_, 
-				componentID_, entityID_, pModule->getUType());
+			success_ = pELTable->logEntity(pdbi_, ownerAddress_.ipAsString(), ownerAddress_.port, dbid_,
+				ownerID_, entityID_, pModule->getUType());
 		}
 		catch (std::exception & e)
 		{
@@ -2010,8 +2012,6 @@ bool DBTaskQueryEntity::db_thread_process()
 				return false;
 			}
 
-			wasActive_ = true;
-			
 			if(entitylog.serverGroupID != (uint64)getUserUID())
 			{
 				success_ = false;
@@ -2019,6 +2019,8 @@ bool DBTaskQueryEntity::db_thread_process()
 				return false;
 			}
 			
+			// 不可路由的在线记录不能编码成已激活，否则接收端会因引用无效拒收整个回包。
+			wasActive_ = entitylog.componentID > 0 && entitylog.entityID > 0;
 			wasActiveCID_ = entitylog.componentID;
 			wasActiveEntityID_ = entitylog.entityID;
 		}
@@ -2028,10 +2030,22 @@ bool DBTaskQueryEntity::db_thread_process()
 }
 
 //-------------------------------------------------------------------------------------
+Network::Bundle* DBTaskQueryEntity::newReply(int8 queryMode)
+{
+	auto* bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
+	if (queryMode == 0)
+		bundle->newMessage(BaseappInterface::onCreateEntityFromDBIDCallback);
+	else if (queryMode == 1)
+		bundle->newMessage(BaseappInterface::onCreateEntityAnywhereFromDBIDCallback);
+	else
+		bundle->newMessage(BaseappInterface::onCreateEntityRemotelyFromDBIDCallback);
+	return bundle;
+}
+
 thread::TPTask::TPTaskState DBTaskQueryEntity::presentMainThreadCommitted()
 {
 	DEBUG_MSG(fmt::format("Dbmgr::DBTaskQueryEntity: {}, dbid={}, entityID={}, wasActive={}, queryMode={}, componentID={}, success={}.\n", 
-		entityType_, dbid_, entityID_, wasActive_, ((int)queryMode_), componentID_, success_));
+		entityType_, dbid_, entityID_, wasActive_, ((int)queryMode_), ownerID_, success_));
 
 	if(serverGroupID_ > 0)
 	{
@@ -2039,16 +2053,8 @@ thread::TPTask::TPTaskState DBTaskQueryEntity::presentMainThreadCommitted()
 			entityType_, dbid_, serverGroupID_, (uint64)getUserUID()));
 	}
 	
-	Network::Bundle* pBundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
-
-	if(queryMode_ == 0)
-		pBundle->newMessage(BaseappInterface::onCreateEntityFromDBIDCallback);
-	else if(queryMode_ == 1)
-		pBundle->newMessage(BaseappInterface::onCreateEntityAnywhereFromDBIDCallback);
-	else if (queryMode_ == 2)
-		pBundle->newMessage(BaseappInterface::onCreateEntityRemotelyFromDBIDCallback);
-
-	(*pBundle) << componentID_;
+	Network::Bundle* pBundle = newReply(queryMode_);
+	(*pBundle) << ownerID_;
 	(*pBundle) << pdbi_->dbIndex();
 	(*pBundle) << entityType_;
 	(*pBundle) << dbid_;

@@ -1645,34 +1645,54 @@ void Dbmgr::lookUpEntityByDBID(Network::Channel* pChannel, KBEngine::MemoryStrea
 void Dbmgr::queryEntity(Network::Channel* pChannel, uint16 dbInterfaceIndex, COMPONENT_ID componentID, int8 queryMode, DBID dbid,
 	std::string& entityType, CALLBACK_ID callbackID, ENTITY_ID entityID)
 {
-	// The callback target is carried in the payload, so bind it to the concrete
-	// requesting BaseApp Channel before scheduling any database work.
-	// 回调目标来自网络载荷，因此必须先绑定到实际发起请求的 BaseApp Channel，
-	// 防止一个已注册 BaseApp 把查询结果路由到另一个 BaseApp。
-	if (findBoundBaseappSource(pChannel, componentID) == NULL ||
+	// 消息中的 componentID 是实体的目标进程，不是回调地址。请求方只从已注册的连接获取。
+	auto* requester = pChannel ? findBoundBaseappSource(pChannel, pChannel->componentID()) : nullptr;
+	if (!requester || pChannel->condemn() ||
+		!Security::isValidDatabaseQueryRoute(queryMode, requester->cid, componentID) ||
 		!Security::isValidPersistentEntityID(dbid) ||
-		!Security::isValidDatabaseQueryMode(queryMode) || entityID <= 0 ||
+		entityID <= 0 ||
 		!validateEntityScriptType("Dbmgr::queryEntity", entityType))
 	{
 		WARNING_MSG(fmt::format("Dbmgr::queryEntity: rejected componentID={}, queryMode={}, dbid={}, entityID={}, addr={}.\n",
-			componentID, queryMode, dbid, entityID, pChannel->c_str()));
+			componentID, queryMode, dbid, entityID, pChannel ? pChannel->c_str() : "none"));
+		return;
+	}
+
+	const auto fail = [&]()
+	{
+		if (!callbackID)
+			return;
+		auto* reply = DBTaskQueryEntity::newReply(queryMode);
+		(*reply) << componentID << dbInterfaceIndex << entityType << dbid << callbackID << false << entityID << false;
+		pChannel->send(reply);
+	};
+	auto* owner = Components::getSingleton().findComponent(BASEAPP_TYPE, requester->uid, componentID);
+	if (!owner || !owner->pChannel || owner->pChannel->componentID() != componentID ||
+		owner->pChannel->isExternal() || owner->pChannel->isDestroyed() || owner->pChannel->condemn())
+	{
+		WARNING_MSG(fmt::format("Dbmgr::queryEntity: target BaseApp {} unavailable.\n", componentID));
+		fail();
 		return;
 	}
 
 	std::string dbInterfaceName;
 	if (!resolveDbInterfaceName("Dbmgr::queryEntity", dbInterfaceIndex, dbInterfaceName))
+	{
+		fail();
 		return;
+	}
 
 	Buffered_DBTasks* pBufferedDBTasks = findBufferedDBTask(dbInterfaceName);
 	if (pBufferedDBTasks == NULL)
 	{
 		WARNING_MSG(fmt::format("Dbmgr::queryEntity: rejected dbInterfaceIndex={}.\n",
 			dbInterfaceIndex));
+		fail();
 		return;
 	}
 
 	pBufferedDBTasks->addTask(new DBTaskQueryEntity(
-		pChannel->addr(), queryMode, entityType, dbid, componentID, callbackID, entityID));
+		*pChannel, *owner->pChannel, queryMode, entityType, dbid, callbackID, entityID));
 
 	numQueryEntity_++;
 }

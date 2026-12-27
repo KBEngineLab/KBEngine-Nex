@@ -573,6 +573,9 @@ public:
 	static PyObject* __py_getFlags(PyObject* self, PyObject* args);
 	
 protected:
+	void handleDBIDQuery(Network::Channel* channel, MemoryStream& stream, const Network::MessageHandler* forward);
+	void createFromForwardedDBID(Network::Channel* channel, MemoryStream& stream, const Network::MessageHandler& reply);
+
 	using CellHandoffPeers = std::pair<COMPONENT_ID, COMPONENT_ID>;
 	std::map<ENTITY_ID, CellHandoffPeers> cellHandoffs_;
 	std::map<COMPONENT_ID, std::set<ENTITY_ID>> cellHandoffsByPeer_;
