@@ -1262,7 +1262,9 @@ PyObject* Cellapp::__py_createEntity(PyObject* self, const script::Args& args)
 	PyObject* direction = NULL;
 	
 	// spaceID、position和direction是创建Cell实体的必要上下文；params保持可选。
-	if(!args.parse(script::sig::createCell, &entityType, &spaceID, &position, &direction, &params))
+	PyObject* pySpaceID;
+	if (!args.parse(script::sig::createCell, &entityType, &pySpaceID, &position, &direction, &params) ||
+		!script::parseUnsigned(pySpaceID, spaceID))
 		return NULL;
 	// 转换序列可能调用用户脚本。先解析，再查找空间和分配实体，避免失败后残留实体。
 	Position3D pos;
@@ -5665,10 +5667,10 @@ PyObject* Cellapp::__py_raycast(PyObject* self, const script::Args& args)
 
 	if (args.size() == 3)
 	{
-		if (!args.parse(script::sig::raycast, &spaceID, &pyStartPos, &pyEndPos))
+		if (!args.parseUnsignedFirst(script::sig::raycast, &spaceID, &pyStartPos, &pyEndPos))
 			return nullptr;
 	}
-	else if (!args.parse(script::sig::raycastLayer, &spaceID, &layer, &pyStartPos, &pyEndPos))
+	else if (!args.parseUnsignedFirst(script::sig::raycastLayer, &spaceID, &layer, &pyStartPos, &pyEndPos))
 		return nullptr;
 
 	Position3D startPos;

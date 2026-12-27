@@ -84,6 +84,32 @@ bool checkUnsignedIdentifiers()
 	return underflow && overflow && typeError && valid;
 }
 
+bool checkSpaceIDs()
+{
+	using namespace KBEngine::script;
+	uint32_t space = 12;
+	PyObject* values[] = {PyLong_FromUnsignedLongLong((1ULL << 32) + 1), PyUnicode_FromString("key"),
+		PyUnicode_FromString("value")};
+	const char *key, *value;
+	const bool overflow = !Args{values, 3, nullptr}.parseUnsignedFirst(sig::setSpaceData, &space, &key, &value) &&
+		PyErr_ExceptionMatches(PyExc_OverflowError) && space == 12;
+	PyErr_Clear();
+	for (auto* item : values)
+		Py_DECREF(item);
+	PyObject* names = Py_BuildValue("(s)", "spaceID");
+	PyObject* id = PyLong_FromLong(-1);
+	const Args args{&id, 0, names};
+	const bool negative = !args.parseUnsignedFirst(sig::entitiesForSpace, &space) &&
+		PyErr_ExceptionMatches(PyExc_OverflowError) && space == 12;
+	PyErr_Clear();
+	Py_DECREF(id);
+	id = PyLong_FromUnsignedLong(UINT32_MAX);
+	const bool valid = args.parseUnsignedFirst(sig::getSpaceLayout, &space) && space == UINT32_MAX;
+	Py_DECREF(id);
+	Py_DECREF(names);
+	return overflow && negative && valid;
+}
+
 bool checkRandomPointCount()
 {
 	using namespace KBEngine::script;
@@ -242,7 +268,8 @@ int main(int argc, char** argv)
 
 	const bool modules = Py_Version == PY_VERSION_HEX &&
 		PyRun_SimpleString("import _ctypes, _decimal, _sqlite3, _ssl, _zstd, cProfile, pickle\n") == 0;
-	const bool bindings = modules && checkBindings() && checkUnsignedIdentifiers() && checkRandomPointCount();
+	const bool bindings = modules && checkBindings() && checkUnsignedIdentifiers() &&
+		checkRandomPointCount() && checkSpaceIDs();
 	const bool pickle = modules && checkPickle();
 	const bool vectorView = pickle && checkVectorView();
 	Pickler::finalise();

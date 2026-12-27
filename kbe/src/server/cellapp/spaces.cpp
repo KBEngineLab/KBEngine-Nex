@@ -140,7 +140,7 @@ PyObject* Spaces::__py_Spaces(PyObject* /*self*/, PyObject* args)
 PyObject* Spaces::__py_EntitiesForSpace(PyObject* /*self*/, const script::Args& args)
 {
 	SPACE_ID spaceID = 0;
-	if(!args.parse(script::sig::entitiesForSpace, &spaceID))
+	if (!args.parseUnsignedFirst(script::sig::entitiesForSpace, &spaceID))
 		return NULL;
 
 	if(Spaces::findSpace(spaceID) == NULL)

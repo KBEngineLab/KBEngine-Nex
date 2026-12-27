@@ -151,6 +151,14 @@ struct Args
 		return parsePositional(signature, outputs...);
 	}
 
+	// 同一组以无符号标识符开头的接口共用转换，避免某个重载又按位掩码解析。
+	template<size_t N, class Id, class... T>
+	bool parseUnsignedFirst(const sig::Signature<N>& signature, Id* id, T*... outputs) const
+	{
+		PyObject* value;
+		return parse(signature, &value, outputs...) && parseUnsigned(value, *id);
+	}
+
 private:
 	template<size_t N, class... T>
 	bool parsePositional(const sig::Signature<N>& signature, T*... outputs) const

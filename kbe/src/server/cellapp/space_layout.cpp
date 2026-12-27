@@ -1760,7 +1760,7 @@ PyObject* Cellapp::__py_setSpaceLayout(PyObject*, const script::Args& args)
 	using namespace SpaceLayout;
 	SPACE_ID spaceID = 0;
 	PyObject* specification = NULL;
-	if (!args.parse(script::sig::setSpaceLayout, &spaceID, &specification))
+	if (!args.parseUnsignedFirst(script::sig::setSpaceLayout, &spaceID, &specification))
 		return NULL;
 	Cellapp& app = Cellapp::getSingleton();
 	Space* space = Spaces::findSpace(spaceID);
@@ -1811,7 +1811,7 @@ PyObject* Cellapp::__py_moveSpaceBoundary(PyObject*, const script::Args& args)
 	SPACE_ID spaceID = 0;
 	PyObject *versionArg = NULL, *revisionArg = NULL, *indexArg = NULL;
 	float position = 0.f;
-	if (!args.parse(script::sig::moveSpaceBoundary, &spaceID, &versionArg, &revisionArg, &indexArg, &position))
+	if (!args.parseUnsignedFirst(script::sig::moveSpaceBoundary, &spaceID, &versionArg, &revisionArg, &indexArg, &position))
 		return NULL;
 	const uint64 version = PyLong_AsUnsignedLongLong(versionArg);
 	if (PyErr_Occurred())
@@ -1863,7 +1863,7 @@ PyObject* Cellapp::__py_moveSpaceBoundary(PyObject*, const script::Args& args)
 PyObject* Cellapp::__py_getSpaceLayout(PyObject*, const script::Args& args)
 {
 	SPACE_ID spaceID = 0;
-	if (!args.parse(script::sig::getSpaceLayout, &spaceID))
+	if (!args.parseUnsignedFirst(script::sig::getSpaceLayout, &spaceID))
 		return NULL;
 	Space* space = Spaces::findSpace(spaceID);
 	if (space == NULL)
@@ -1912,7 +1912,7 @@ PyObject* Cellapp::__py_cellForPosition(PyObject*, const script::Args& args)
 {
 	SPACE_ID spaceID = 0;
 	float x = 0.f, z = 0.f;
-	if (!args.parse(script::sig::cellForPosition, &spaceID, &x, &z))
+	if (!args.parseUnsignedFirst(script::sig::cellForPosition, &spaceID, &x, &z))
 		return NULL;
 	Space* space = Spaces::findSpace(spaceID);
 	if (space == NULL || space->layoutState() != SpaceLayout::ACTIVE || space->isGeometryLoading())

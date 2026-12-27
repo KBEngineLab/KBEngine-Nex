@@ -131,7 +131,7 @@ PyObject* Space::__py_GetSpaceGeometryMapping(PyObject* self, const script::Args
 {
 	SPACE_ID spaceID = 0;
 
-	if (!args.parse(script::sig::getSpaceGeometryMapping, &spaceID))
+	if (!args.parseUnsignedFirst(script::sig::getSpaceGeometryMapping, &spaceID))
 		return nullptr;
 
 	Space* space = Spaces::findSpace(spaceID);
@@ -155,7 +155,7 @@ PyObject* Space::__py_AddSpaceGeometryMapping(PyObject* self, const script::Args
 	PyObject* py_params = NULL;
 	std::map< int, std::string > params;
 	
-	if (!args.parse(script::sig::addSpaceGeometryMapping, &spaceID, &mapper, &path, &shouldLoadOnServer, &py_params))
+	if (!args.parseUnsignedFirst(script::sig::addSpaceGeometryMapping, &spaceID, &mapper, &path, &shouldLoadOnServer, &py_params))
 		return nullptr;
 	if(py_params)
 	{
@@ -1076,7 +1076,7 @@ PyObject* Space::__py_SetSpaceData(PyObject* self, const script::Args& args)
 	SPACE_ID spaceID = 0;
 
 	char* key = NULL, *value = NULL;
-	if (!args.parse(script::sig::setSpaceData, &spaceID, &key, &value))
+	if (!args.parseUnsignedFirst(script::sig::setSpaceData, &spaceID, &key, &value))
 		return nullptr;
 	
 	if(key == NULL || value == NULL)
@@ -1127,7 +1127,7 @@ PyObject* Space::__py_GetSpaceData(PyObject* self, const script::Args& args)
 	SPACE_ID spaceID = 0;
 
 	char* key = NULL;
-	if (!args.parse(script::sig::getSpaceData, &spaceID, &key))
+	if (!args.parseUnsignedFirst(script::sig::getSpaceData, &spaceID, &key))
 		return nullptr;
 
 	if(key == NULL)
@@ -1166,7 +1166,7 @@ PyObject* Space::__py_DelSpaceData(PyObject* self, const script::Args& args)
 	SPACE_ID spaceID = 0;
 
 	char* key = NULL;
-	if (!args.parse(script::sig::delSpaceData, &spaceID, &key))
+	if (!args.parseUnsignedFirst(script::sig::delSpaceData, &spaceID, &key))
 		return nullptr;
 
 	if(key == NULL)
