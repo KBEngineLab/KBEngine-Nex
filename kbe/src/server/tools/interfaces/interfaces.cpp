@@ -46,6 +46,12 @@ namespace KBEngine{
 
 namespace
 {
+bool parseResponseCode(PyObject* value, SERVER_ERROR_CODE& code)
+{
+	// H 会把 65536 截断为 SERVER_SUCCESS。必须在查找和移除待处理请求前校验原值。
+	return script::parseBoundedUnsigned(value, code, SERVER_ERROR_CODE(SERVER_ERR_MAX - 1), "errorCode");
+}
+
 bool isAvailableDbmgrChannel(Network::Channel* pChannel, COMPONENT_ID expectedComponentID = 0)
 {
 	return pChannel != NULL && !pChannel->isDestroyed() && pChannel->condemn() == 0 &&
@@ -640,7 +646,9 @@ PyObject* Interfaces::__py_createAccountResponse(PyObject* self, const script::A
     Py_ssize_t extraDatas_size = 0;
 	KBEngine::SERVER_ERROR_CODE errCode;
 
-	if (!args.parse(script::sig::createAccountResponse, &commitName, &realAccountName, &extraDatas, &extraDatas_size, &errCode))
+	PyObject* pyCode;
+	if (!args.parse(script::sig::createAccountResponse, &commitName, &realAccountName, &extraDatas, &extraDatas_size, &pyCode) ||
+		!parseResponseCode(pyCode, errCode))
 		return NULL;
 
 	Interfaces::getSingleton().createAccountResponse(std::string(commitName),
@@ -758,7 +766,9 @@ PyObject* Interfaces::__py_accountLoginResponse(PyObject* self, const script::Ar
     Py_ssize_t extraDatas_size = 0;
 	KBEngine::SERVER_ERROR_CODE errCode;
 
-	if (!args.parse(script::sig::accountLoginResponse, &commitName, &realAccountName, &extraDatas, &extraDatas_size, &errCode))
+	PyObject* pyCode;
+	if (!args.parse(script::sig::accountLoginResponse, &commitName, &realAccountName, &extraDatas, &extraDatas_size, &pyCode) ||
+		!parseResponseCode(pyCode, errCode))
 		return NULL;
 
 	Interfaces::getSingleton().accountLoginResponse(std::string(commitName),
@@ -923,19 +933,14 @@ PyObject* Interfaces::__py_chargeResponse(PyObject* self, const script::Args& ar
     Py_ssize_t extraDatas_size = 0;
 	KBEngine::SERVER_ERROR_CODE errCode;
 
-	if (!args.parse(script::sig::chargeResponse, &orderID, &extraDatas, &extraDatas_size, &errCode))
+	PyObject* pyCode;
+	if (!args.parse(script::sig::chargeResponse, &orderID, &extraDatas, &extraDatas_size, &pyCode) ||
+		!parseResponseCode(pyCode, errCode))
 		return NULL;
 
-	if (errCode < SERVER_ERR_MAX)
-	{
-		Interfaces::getSingleton().chargeResponse(std::string(orderID),
-			(extraDatas && extraDatas_size > 0) ? std::string(extraDatas, extraDatas_size) : std::string(""),
-			errCode);
-	}
-	else
-	{
-		//ERROR_MSG(fmt::format());
-	}
+	Interfaces::getSingleton().chargeResponse(std::string(orderID),
+		(extraDatas && extraDatas_size > 0) ? std::string(extraDatas, extraDatas_size) : std::string(""),
+		errCode);
 
 	SCRIPT_ERROR_CHECK();
 	S_Return;

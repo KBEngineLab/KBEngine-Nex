@@ -3,6 +3,7 @@
 #include "pyscript/pythread_lock.h"
 #include "pyscript/scriptstdouterr.h"
 #include "pyscript/vector3.h"
+#include "server/server_errors.h"
 #include "python_test_runtime.h"
 
 #include <cstdlib>
@@ -138,6 +139,33 @@ bool checkRandomPointCount()
 	return valid;
 }
 
+bool checkResponseCodes()
+{
+	using namespace KBEngine::script;
+	PyObject* values[] = {PyUnicode_FromString("order"), PyBytes_FromString(""), nullptr};
+	PyObject* names = Py_BuildValue("(s)", "errorCode");
+	const auto check = [&](long input, PyObject* error) {
+		values[2] = PyLong_FromLong(input);
+		const char *order, *data;
+		Py_ssize_t length;
+		PyObject* raw;
+		uint16_t code = SERVER_ERR_MAX;
+		const bool ok = Args{values, 2, names}.parse(sig::chargeResponse, &order, &data, &length, &raw) &&
+			parseBoundedUnsigned(raw, code, uint16_t{SERVER_ERR_MAX - 1}, "errorCode");
+		const bool valid = error ? !ok && PyErr_ExceptionMatches(error) && code == SERVER_ERR_MAX :
+			ok && code == input;
+		PyErr_Clear();
+		Py_DECREF(values[2]);
+		return valid;
+	};
+	const bool valid = check(SERVER_SUCCESS, nullptr) && check(SERVER_ERR_MAX - 1, nullptr) &&
+		check(SERVER_ERR_MAX, PyExc_ValueError) && check(65536, PyExc_OverflowError) && check(-1, PyExc_OverflowError);
+	Py_DECREF(names);
+	Py_DECREF(values[0]);
+	Py_DECREF(values[1]);
+	return valid;
+}
+
 bool checkStreamRollback()
 {
 	ScriptStdOut::installScript(nullptr);
@@ -269,7 +297,7 @@ int main(int argc, char** argv)
 	const bool modules = Py_Version == PY_VERSION_HEX &&
 		PyRun_SimpleString("import _ctypes, _decimal, _sqlite3, _ssl, _zstd, cProfile, pickle\n") == 0;
 	const bool bindings = modules && checkBindings() && checkUnsignedIdentifiers() &&
-		checkRandomPointCount() && checkSpaceIDs();
+		checkRandomPointCount() && checkSpaceIDs() && checkResponseCodes();
 	const bool pickle = modules && checkPickle();
 	const bool vectorView = pickle && checkVectorView();
 	Pickler::finalise();
