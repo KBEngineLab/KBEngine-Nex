@@ -253,6 +253,8 @@ bool RestoreEntityHandler::process()
 				entity->restoreCell(nullptr, cellappID());
 				waiting = true;
 			}
+			else if (!entity->inRestore())
+				publishRestoredSpace(data, nullptr);
 			else if (entity->cellEntityCall())
 			{
 				entity->onRestore();
@@ -294,6 +296,13 @@ bool RestoreEntityHandler::process()
 				return true;
 			}
 
+			// 失败回调可能同步发起普通创建，旧任务不能等待或接管新 Cell。
+			if (data.creatingCell && !pEntity->inRestore() &&
+				(pEntity->creatingCell() || pEntity->cellEntityCall()))
+			{
+				iter = entities_.erase(iter);
+				continue;
+			}
 			if(pEntity->cellEntityCall() != NULL)
 			{
 				if(!data.processed)
@@ -349,7 +358,9 @@ bool RestoreEntityHandler::process()
 					}
 				}
 
-				if (data.creatingCell && !pEntity->creatingCell() && !pEntity->cellEntityCall())
+				if (pEntity->isDestroyed())
+					iter = entities_.erase(iter);
+				else if (data.creatingCell && !pEntity->creatingCell() && !pEntity->cellEntityCall())
 				{
 					iter = entities_.erase(iter);
 					pEntity->loseCell();

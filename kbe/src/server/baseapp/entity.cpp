@@ -931,8 +931,12 @@ void Entity::onCreateCellFailure(void)
 	SmartPointer<Entity> held(this);
 
 	creatingCell_ = false;
-	if (!inRestore_ && !cellEntityCall())
+	// 旧版整空间恢复没有分区激活回执。失败后先退出恢复态，再允许脚本在回调中重建。
+	if (!partitionRestorePending_ && !cellEntityCall())
+	{
+		inRestore_ = false;
 		createdSpace_ = false;
+	}
 	cellBackupWait_ = {};
 
 	CALL_ENTITY_AND_COMPONENTS_METHOD(this,
@@ -1217,6 +1221,7 @@ void Entity::loseCell()
 	const auto archive = clearCellArchive();
 	S_RELEASE(cellEntityCall_);
 	cancelPartitionRestore();
+	inRestore_ = false;
 	lostPartitionReal_.reset();
 	resetRecoveryCellBackup();
 
@@ -2771,8 +2776,10 @@ void Entity::onLegacyRestoreSpaceMissing()
 	// 已提交传送仍欠脚本一个失败结果；先通知，再由 onLoseCell 决定如何清理。
 	if (notifyTeleportFailureOnCellLoss_)
 		loseCell();
+	else if (pendingDestroy_)
+		finishPendingDestroy();
 	else
-		destroy();
+		destroyEntity();
 }
 
 bool Entity::canReserveCellTransfer(COMPONENT_ID source, SPACE_ID origin, uint64 epoch,
