@@ -166,6 +166,34 @@ bool checkResponseCodes()
 	return valid;
 }
 
+bool checkDestroyArgs()
+{
+	using namespace KBEngine::script;
+	int remove = 0, write = -1;
+	PyObject* values[] = {Py_False, Py_True};
+	PyObject* names = Py_BuildValue("(s)", "writeToDB");
+	const bool named = Args{values, 0, names}.parse(sig::destroy, &remove, &write) && remove == 0 && write == 0;
+	Py_DECREF(names);
+	names = Py_BuildValue("(s)", "deleteFromDB");
+	const bool duplicate = !Args{values, 1, names}.parse(sig::destroy, &remove, &write) &&
+		PyErr_ExceptionMatches(PyExc_TypeError);
+	PyErr_Clear();
+	Py_DECREF(names);
+	names = Py_BuildValue("(s)", "unknown");
+	const bool unknown = !Args{values, 0, names}.parse(sig::destroy, &remove, &write) &&
+		PyErr_ExceptionMatches(PyExc_TypeError);
+	PyErr_Clear();
+	Py_DECREF(names);
+	PyObject* globals = PyModule_GetDict(PyImport_AddModule("__main__"));
+	PyObject* broken = PyRun_String("type('BadFlag', (), {'__bool__': lambda self: 1/0})()",
+		Py_eval_input, globals, globals);
+	const bool failed = broken && !Args{&broken, 1, nullptr}.parse(sig::destroy, &remove, &write) &&
+		PyErr_ExceptionMatches(PyExc_ZeroDivisionError);
+	PyErr_Clear();
+	Py_XDECREF(broken);
+	return named && duplicate && unknown && failed;
+}
+
 bool checkStreamRollback()
 {
 	ScriptStdOut::installScript(nullptr);
@@ -297,7 +325,7 @@ int main(int argc, char** argv)
 	const bool modules = Py_Version == PY_VERSION_HEX &&
 		PyRun_SimpleString("import _ctypes, _decimal, _sqlite3, _ssl, _zstd, cProfile, pickle\n") == 0;
 	const bool bindings = modules && checkBindings() && checkUnsignedIdentifiers() &&
-		checkRandomPointCount() && checkSpaceIDs() && checkResponseCodes();
+		checkRandomPointCount() && checkSpaceIDs() && checkResponseCodes() && checkDestroyArgs();
 	const bool pickle = modules && checkPickle();
 	const bool vectorView = pickle && checkVectorView();
 	Pickler::finalise();

@@ -695,6 +695,14 @@ PyObject* Entity::__py_pyDestroyEntity(PyObject* self, const script::Args& args)
 {
 	Entity* pobj = static_cast<Entity*>(self);
 
+	// p 会执行 __bool__，可能抛异常或重入脚本。转换完成后再判断实体状态和设置延迟销毁标志。
+	int deleteFromDB = 0;
+	int writeToDB = -1;
+	if (!args.parse(script::sig::destroy, &deleteFromDB, &writeToDB))
+		return nullptr;
+	if (writeToDB < 0)
+		writeToDB = pobj->hasDB();
+
 	if(pobj->initing())
 	{
 		PyErr_Format(PyExc_AssertionError,
@@ -708,6 +716,19 @@ PyObject* Entity::__py_pyDestroyEntity(PyObject* self, const script::Args& args)
 		PyErr_Format(PyExc_AssertionError, "%s::destroy: %d is destroyed!\n",
 			pobj->scriptName(), pobj->id());
 		return nullptr;
+	}
+
+	if(deleteFromDB || writeToDB)
+	{
+		// 有可能已经请求了writeToDB但还未返回写入的dbid
+		// 这种情况需要返回给用户一个错误， 用户可以继续尝试这个操作
+		if(pobj->hasDB() && pobj->dbid() == 0)
+		{
+			PyErr_Format(PyExc_AssertionError, "%s::destroy: id:%i has db, current dbid is 0. "
+				"please wait for dbmgr to processing!\n",
+				pobj->scriptName(), pobj->id());
+			return nullptr;
+		}
 	}
 
 	if (pobj->creatingCell())
@@ -724,33 +745,6 @@ PyObject* Entity::__py_pyDestroyEntity(PyObject* self, const script::Args& args)
 		PyErr_Format(PyExc_Exception, "%s::destroy: id:%i has cell, please destroyCellEntity() first!\n",
 			pobj->scriptName(), pobj->id());
 		return nullptr;
-	}
-
-	PyObject* pyDeleteFromDB = NULL;
-	PyObject* pyWriteToDB = NULL;
-
-	if (!args.parse(script::sig::destroy, &pyDeleteFromDB, &pyWriteToDB))
-		return nullptr;
-
-	// __bool__ 抛异常时返回 -1，不能将它当成删除或写库指令。
-	const int deleteFromDB = pyDeleteFromDB ? PyObject_IsTrue(pyDeleteFromDB) : 0;
-	if (deleteFromDB < 0)
-		return nullptr;
-	const int writeToDB = pyWriteToDB ? PyObject_IsTrue(pyWriteToDB) : pobj->hasDB();
-	if (writeToDB < 0)
-		return nullptr;
-
-	if(deleteFromDB || writeToDB)
-	{
-		// 有可能已经请求了writeToDB但还未返回写入的dbid
-		// 这种情况需要返回给用户一个错误， 用户可以继续尝试这个操作
-		if(pobj->hasDB() && pobj->dbid() == 0)
-		{
-			PyErr_Format(PyExc_AssertionError, "%s::destroy: id:%i has db, current dbid is 0. "
-				"please wait for dbmgr to processing!\n", 
-				pobj->scriptName(), pobj->id());
-			return nullptr;
-		}
 	}
 
 	pobj->onDestroyEntity(deleteFromDB != 0, writeToDB != 0);
