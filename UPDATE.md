@@ -32,8 +32,29 @@
 - Linux 安装脚本支持主流包管理器，发布包提供 DEB、RPM 和 `.tar.gz`。（`a0bebd6`）
 - 完善 GitHub Actions 构建、发布和 Linux 安装包测试，并支持同步 Release notes 到 GitCode。（`1c7fd16`、`2a8bb50`、`d022832`、`d114da7`）
 
-### 其他修复
+### 插件优化
 
+- vscode、pycharm插件新增Entity浏览器
+- vscode、pycharm插件新增实体关系图
+- vscode、pycharm插件新增Entity 架构图
+- tips优化，更完善的自动补全、提示、跳转
+- spaceViewer支持扩缩容操作
+- 优化进程管理方式，加快app启动速度
+- pycharm下线远程及docker连接入口
+- 插件国际化支持，跟随IDE语言
+- 新增代码错误分析功能
+
+### Skill
+
+### 项目压测
+
+### 其他
+
+- [feat] python 升级到3.15
+- [feat] 新增assets压测模块
+- [feat] KBCMD 新增assets静态检查分析功能，给SKILL用 （kbcmd --check-scripts --assets="./game_assets"）
+- [perf] 优化底层对Python获取参数的方式，支持python关键字调用（rpc不支持），提高性能
+- [perf] API文档全量优化，对齐底层行为
 - [fix] 修复 DBMgr 崩溃和 SDK 组件属性解包问题。（`25a429f`、`0745dc3`）
 - [fix] 改进控制台退出处理，并修复 Windows 测试依赖问题。（`f1c6a7f`、`a8a9c5f`）
 - [fix] Base 实体或组件的同步 `onPreArchive()` 显式返回 `False` 时取消本次写库，未实现或返回 `None` 时继续。已有脚本若曾用 `False` 表示正常完成，需要调整返回值。
