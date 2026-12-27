@@ -72,6 +72,53 @@ namespace
 {
 const size_t ENTITY_TYPE_MAX_LENGTH = 128;
 
+bool serializeCreateParams(PyObject* params, std::string& data)
+{
+	if (!params)
+		return true;
+	if (!script::Pickler::tryPickle(params, data))
+		return false;
+	// 与 BaseAppMgr 的 validateEntityCreationRequest 保持一致，避免登记永远收不到响应的回调。
+	if (data.size() > NETWORK_MESSAGE_MAX_SIZE)
+	{
+		PyErr_SetString(PyExc_OverflowError, "serialized entity parameters exceed the BaseAppMgr message limit");
+		return false;
+	}
+	return true;
+}
+
+bool appendCreationCellData(Entity* entity, Network::Bundle& bundle)
+{
+	auto data = MemoryStream::createSmartPoolObj(OBJECTPOOL_POINT);
+	try
+	{
+		entity->addCellDataToStream(CELLAPP_TYPE, ED_FLAG_ALL, data->get());
+		if (PyErr_Occurred())
+			return false;
+		if (entity->isDestroyed())
+		{
+			PyErr_SetString(PyExc_RuntimeError, "entity destroyed while serializing cellData");
+			return false;
+		}
+		bundle.append(*data->get());
+		return true;
+	}
+	catch (MemoryStreamWriteOverflow& err)
+	{
+		PyErr_Format(PyExc_OverflowError, "serializing cellData: %s", err.what());
+		return false;
+	}
+}
+
+// 异步创建和恢复通过失败回调通知脚本，不能带着未处理的异常进入回调。
+void failCellCreation(Entity* entity, Network::Bundle* bundle)
+{
+	Network::Bundle::reclaimPoolObject(bundle);
+	SCRIPT_ERROR_CHECK();
+	if (!entity->isDestroyed())
+		entity->onCreateCellFailure();
+}
+
 // 默认库和显式指定的库必须走同一条校验路径，失败时不能登记回调或发起 DBMgr 请求。
 int entityDBInterfaceIndex(const std::string& name)
 {
@@ -1500,7 +1547,8 @@ PyObject* Baseapp::__py_createEntityAnywhere(PyObject* self, const script::Args&
 		return nullptr;
 	}
 
-	Baseapp::getSingleton().createEntityAnywhere(entityType, params, pyCallback);
+	if (!Baseapp::getSingleton().createEntityAnywhere(entityType, params, pyCallback))
+		return nullptr;
 	S_Return;
 }
 
@@ -1534,7 +1582,8 @@ PyObject* Baseapp::__py_createEntityRemotely(PyObject* self, const script::Args&
 		return nullptr;
 	}
 
-	Baseapp::getSingleton().createEntityRemotely(entityType, baseEntityCall->componentID(), params, pyCallback);
+	if (!Baseapp::getSingleton().createEntityRemotely(entityType, baseEntityCall->componentID(), params, pyCallback))
+		return nullptr;
 	S_Return;
 }
 
@@ -2748,30 +2797,18 @@ bool Baseapp::createCellEntityInNewSpace(Entity* pEntity, uint32 cellappIndex)
 	bool hasClient = (clientEntityCall != NULL);
 	(*pBundle) << hasClient;
 
-	MemoryStream* s = MemoryStream::createPoolObject(OBJECTPOOL_POINT);
-
-	try
+	if (!appendCreationCellData(pEntity, *pBundle))
 	{
-		pEntity->addCellDataToStream(CELLAPP_TYPE, ED_FLAG_ALL, s);
-		(*pBundle).append(*s);
-	}
-	catch (MemoryStreamWriteOverflow & err)
-	{
-		PyErr_Format(PyExc_OverflowError, "createCellEntityInNewSpace: %s", err.what());
-		MemoryStream::reclaimPoolObject(s);
 		Network::Bundle::reclaimPoolObject(pBundle);
 		return false;
 	}
 
-	MemoryStream::reclaimPoolObject(s);
 	// 序列化可能执行脚本，因此在交给网络层之前再确认实体和连接仍然有效。
 	auto* channel = Components::getSingleton().getCellappmgrChannel();
-	if (PyErr_Occurred() || pEntity->isDestroyed() || !channel || channel->isDestroyed() || channel->condemn())
+	if (!channel || channel->isDestroyed() || channel->condemn())
 	{
 		Network::Bundle::reclaimPoolObject(pBundle);
-		if (!PyErr_Occurred())
-			PyErr_SetString(PyExc_RuntimeError, pEntity->isDestroyed() ?
-				"createCellEntityInNewSpace: entity destroyed" : "createCellEntityInNewSpace: CellAppMgr unavailable");
+		PyErr_SetString(PyExc_RuntimeError, "createCellEntityInNewSpace: CellAppMgr unavailable");
 		return false;
 	}
 
@@ -2801,24 +2838,11 @@ void Baseapp::restoreSpaceInCell(Entity* pEntity, COMPONENT_ID lostCell)
 	if (g_serverConfig.getCellAppMgr().cellappmgr_space_partitioning_enabled)
 		(*pBundle) << pEntity->recoveryRoutingEpoch();
 
-	MemoryStream* s = MemoryStream::createPoolObject(OBJECTPOOL_POINT);
-
-	try
+	if (!appendCreationCellData(pEntity, *pBundle))
 	{
-		pEntity->addCellDataToStream(CELLAPP_TYPE, ED_FLAG_ALL, s);
-	}
-	catch (MemoryStreamWriteOverflow & err)
-	{
-		ERROR_MSG(fmt::format("{}::restoreSpaceInCell({}): {}\n",
-			pEntity->scriptName(), pEntity->id(), err.what()));
-
-		MemoryStream::reclaimPoolObject(s);
-		Network::Bundle::reclaimPoolObject(pBundle);
+		failCellCreation(pEntity, pBundle);
 		return;
 	}
-
-	(*pBundle).append(*s);
-	MemoryStream::reclaimPoolObject(s);
 	
 	Components::ComponentInfos* pComponents = Components::getSingleton().getCellappmgr();
 	if(pComponents)
@@ -2841,15 +2865,12 @@ void Baseapp::restoreSpaceInCell(Entity* pEntity, COMPONENT_ID lostCell)
 }
 
 //-------------------------------------------------------------------------------------
-void Baseapp::createEntityAnywhere(const char* entityType, PyObject* params, PyObject* pyCallback)
+bool Baseapp::createEntityAnywhere(const char* entityType, PyObject* params, PyObject* pyCallback)
 {
-	std::string strInitData = "";
-	uint32 initDataLength = 0;
-	if(params != NULL && PyDict_Check(params))
-	{
-		strInitData = script::Pickler::pickle(params);
-		initDataLength = (uint32)strInitData.length();
-	}
+	std::string strInitData;
+	if (!serializeCreateParams(params, strInitData))
+		return false;
+	const uint32 initDataLength = static_cast<uint32>(strInitData.size());
 
 	Network::Bundle* pBundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
 	(*pBundle).newMessage(BaseappmgrInterface::reqCreateEntityAnywhere);
@@ -2883,11 +2904,12 @@ void Baseapp::createEntityAnywhere(const char* entityType, PyObject* params, PyO
 			Network::Bundle::reclaimPoolObject(pBundle);
 		}
 		
-		return;
+		return true;
 	}
 
 	Network::Bundle::reclaimPoolObject(pBundle);
 	ERROR_MSG("Baseapp::createEntityAnywhere: not found baseappmgr.\n");
+	return true;
 }
 
 //-------------------------------------------------------------------------------------
@@ -3093,15 +3115,12 @@ void Baseapp::_onCreateEntityAnywhereCallback(Network::Channel* pChannel, CALLBA
 }
 
 //-------------------------------------------------------------------------------------
-void Baseapp::createEntityRemotely(const char* entityType, COMPONENT_ID componentID, PyObject* params, PyObject* pyCallback)
+bool Baseapp::createEntityRemotely(const char* entityType, COMPONENT_ID componentID, PyObject* params, PyObject* pyCallback)
 {
-	std::string strInitData = "";
-	uint32 initDataLength = 0;
-	if (params != NULL && PyDict_Check(params))
-	{
-		strInitData = script::Pickler::pickle(params);
-		initDataLength = (uint32)strInitData.length();
-	}
+	std::string strInitData;
+	if (!serializeCreateParams(params, strInitData))
+		return false;
+	const uint32 initDataLength = static_cast<uint32>(strInitData.size());
 
 	Network::Bundle* pBundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
 	(*pBundle).newMessage(BaseappmgrInterface::reqCreateEntityRemotely);
@@ -3139,11 +3158,12 @@ void Baseapp::createEntityRemotely(const char* entityType, COMPONENT_ID componen
 			Network::Bundle::reclaimPoolObject(pBundle);
 		}
 
-		return;
+		return true;
 	}
 
 	Network::Bundle::reclaimPoolObject(pBundle);
 	ERROR_MSG("Baseapp::createEntityRemotely: not found baseappmgr.\n");
+	return true;
 }
 
 //-------------------------------------------------------------------------------------
@@ -3394,25 +3414,11 @@ void Baseapp::createCellEntity(EntityCallAbstract* createToCellEntityCall, Entit
 	if (pEntity->inRestore() && g_serverConfig.getCellAppMgr().cellappmgr_space_partitioning_enabled)
 		(*pBundle) << pEntity->recoveryRoutingEpoch();
 
-	MemoryStream* s = MemoryStream::createPoolObject(OBJECTPOOL_POINT);
-
-	try
+	if (!appendCreationCellData(pEntity, *pBundle))
 	{
-		pEntity->addCellDataToStream(CELLAPP_TYPE, ED_FLAG_ALL, s);
-		pBundle->append(*s);
-	}
-	catch (MemoryStreamWriteOverflow & err)
-	{
-		ERROR_MSG(fmt::format("{}::createCellEntity({}): {}\n",
-			pEntity->scriptName(), pEntity->id(), err.what()));
-
-		MemoryStream::reclaimPoolObject(s);
-		Network::Bundle::reclaimPoolObject(pBundle);
-		pEntity->onCreateCellFailure();
+		failCellCreation(pEntity, pBundle);
 		return;
 	}
-
-	MemoryStream::reclaimPoolObject(s);
 
 	auto* channel = createToCellEntityCall->getChannel();
 	if (!channel || channel->isDestroyed() || channel->condemn())
@@ -3445,23 +3451,11 @@ void Baseapp::forwardCreateCellEntityToOtherBaseapp(EntityCallAbstract* createTo
 	if (pEntity->inRestore() && g_serverConfig.getCellAppMgr().cellappmgr_space_partitioning_enabled)
 		(*pBundle) << pEntity->recoveryRoutingEpoch();
 
-	MemoryStream* pCellData = MemoryStream::createPoolObject(OBJECTPOOL_POINT);
-	try
+	if (!appendCreationCellData(pEntity, *pBundle))
 	{
-		pEntity->addCellDataToStream(CELLAPP_TYPE, ED_FLAG_ALL, pCellData);
-		pBundle->append(*pCellData);
-	}
-	catch (MemoryStreamWriteOverflow& err)
-	{
-		ERROR_MSG(fmt::format("{}::forwardCreateCellEntityToOtherBaseapp({}): {}\n",
-			pEntity->scriptName(), pEntity->id(), err.what()));
-		MemoryStream::reclaimPoolObject(pCellData);
-		Network::Bundle::reclaimPoolObject(pBundle);
-		pEntity->onCreateCellFailure();
+		failCellCreation(pEntity, pBundle);
 		return;
 	}
-
-	MemoryStream::reclaimPoolObject(pCellData);
 
 	// 不能跨过序列化持有旧连接；发送前核对目标 BaseApp 的权威内部通道。
 	auto* pTargetChannel = createToCellEntityCall->getChannel();

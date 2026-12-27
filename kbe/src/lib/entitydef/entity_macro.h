@@ -743,7 +743,18 @@ public:																										\
 		EntityDef::context().currEntityID = previousEntityID;										\
 	}																										\
 																											\
-	void addPositionAndDirectionToStream(MemoryStream& s, bool useAliasID = false, bool persistentFrame = false);\
+	bool tryAddPositionAndDirectionToStream(MemoryStream& s, bool useAliasID, bool persistentFrame);			\
+	void addPositionAndDirectionToStream(MemoryStream& s, bool useAliasID = false, bool persistentFrame = false)\
+	{																										\
+		if (!tryAddPositionAndDirectionToStream(s, useAliasID, persistentFrame))								\
+		{																									\
+			/* Cell 已接管时 Base 不再暴露 cellData，非创建路径允许缺少该属性。 */							\
+			if (PyErr_ExceptionMatches(PyExc_AttributeError))												\
+				PyErr_Clear();																				\
+			else																							\
+				SCRIPT_ERROR_CHECK();																		\
+		}																									\
+	}																										\
 																											\
 	static PyObject* __py_reduce_ex__(PyObject* self, PyObject* protocol)									\
 	{																										\
@@ -1138,7 +1149,7 @@ public:																										\
 		return PyUnicode_FromString(scriptName());															\
 	}																										\
 																											\
-	void CLASS::addPositionAndDirectionToStream(MemoryStream& s, bool useAliasID, bool persistentFrame)		\
+	bool CLASS::tryAddPositionAndDirectionToStream(MemoryStream& s, bool useAliasID, bool persistentFrame)	\
 	{																										\
 		ENTITY_PROPERTY_UID posuid = ENTITY_BASE_PROPERTY_UTYPE_POSITION_XYZ;								\
 		ENTITY_PROPERTY_UID diruid = ENTITY_BASE_PROPERTY_UTYPE_DIRECTION_ROLL_PITCH_YAW;					\
@@ -1167,39 +1178,35 @@ public:																										\
 		{																									\
 			PyObject* cellDataDict = PyObject_GetAttrString(this, "cellData");								\
 			if(cellDataDict == NULL)																		\
+				return false;																				\
+			if (!PyDict_Check(cellDataDict))																\
 			{																								\
-				PyErr_Clear();																				\
-				return;																						\
+				Py_DECREF(cellDataDict);																	\
+				PyErr_SetString(PyExc_TypeError, "cellData must be a dict");								\
+				return false;																				\
 			}																								\
-			else																							\
-			{																								\
-				pyPos = Py_XNewRef(PyDict_GetItemString(cellDataDict, "position"));						\
-				pyDir = Py_XNewRef(PyDict_GetItemString(cellDataDict, "direction"));						\
-			}																								\
-																											\
-			Py_XDECREF(cellDataDict);																		\
-			if(pyPos == NULL && pyDir == NULL)																\
-			{																								\
-				PyErr_Clear();																				\
-				return;																						\
-			}																								\
+			pyPos = Py_XNewRef(PyDict_GetItemString(cellDataDict, "position"));								\
+			pyDir = Py_XNewRef(PyDict_GetItemString(cellDataDict, "direction"));							\
+			Py_DECREF(cellDataDict);																		\
 		}																									\
 		else																								\
 		{																									\
 			pyPos = PyObject_GetAttrString(this, "position");												\
-			pyDir = PyObject_GetAttrString(this, "direction");												\
+			if (pyPos)																						\
+				pyDir = PyObject_GetAttrString(this, "direction");											\
 		}																									\
 																											\
 																											\
 		Vector3 pos, dir;																					\
-		const bool valid = script::ScriptVector3::convertPyObjectToVector3(pos, pyPos) &&					\
+		const bool valid = pyPos && pyDir && script::ScriptVector3::convertPyObjectToVector3(pos, pyPos) &&	\
 			script::ScriptVector3::convertPyObjectToVector3(dir, pyDir);									\
 		Py_XDECREF(pyPos);																					\
 		Py_XDECREF(pyDir);																					\
 		if (!valid)																							\
 		{																									\
-			SCRIPT_ERROR_CHECK();																			\
-			return;																							\
+			if (!PyErr_Occurred())																			\
+				PyErr_SetString(PyExc_KeyError, "cellData requires position and direction");					\
+			return false;																					\
 		}																									\
 																											\
 		if(pScriptModule()->usePropertyDescrAlias() && useAliasID)											\
@@ -1214,7 +1221,7 @@ public:																										\
 		{																									\
 			ADD_POS_DIR_TO_STREAM(s, pos, dir)																\
 		}																									\
-																											\
+		return true;																						\
 	}																										\
 																											\
 	void CLASS::initProperty(bool isReload)																	\

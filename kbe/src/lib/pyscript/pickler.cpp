@@ -121,19 +121,27 @@ std::string Pickler::pickle(PyObject* pyobj, int8 protocol)
 //-------------------------------------------------------------------------------------
 std::string Pickler::pickleWithProtocol(PyObject* pyobj, int8 protocol)
 {
+	std::string result;
+	if (!tryPickle(pyobj, result, protocol))
+		SCRIPT_ERROR_CHECK();
+	return result;
+}
+
+bool Pickler::tryPickle(PyObject* pyobj, std::string& out, int8 protocol)
+{
 	PyObject* pyRet = PyObject_CallFunction(picklerMethod_, "Oi", pyobj, protocol);
-	
-	SCRIPT_ERROR_CHECK();
-	
-	if(pyRet)
+	if (!pyRet)
+		return false;
+	char* data;
+	Py_ssize_t size;
+	if (PyBytes_AsStringAndSize(pyRet, &data, &size) < 0)
 	{
-		std::string str;
-		str.assign(PyBytes_AsString(pyRet), PyBytes_Size(pyRet));
-		S_RELEASE(pyRet);
-		return str;
+		Py_DECREF(pyRet);
+		return false;
 	}
-	
-	return "";
+	out.assign(data, size);
+	Py_DECREF(pyRet);
+	return true;
 }
 
 //-------------------------------------------------------------------------------------

@@ -34,6 +34,8 @@ public:
 	*/
 	static std::string pickle(PyObject* pyobj);
 	static std::string pickle(PyObject* pyobj, int8 protocol);
+	// 同步接口需要将原始异常交给 Python 调用方，不能把失败解释为没有初始化数据。
+	static bool tryPickle(PyObject* pyobj, std::string& out, int8 protocol = 4);
 
 	/** 
 		代理 cPicket.loads 

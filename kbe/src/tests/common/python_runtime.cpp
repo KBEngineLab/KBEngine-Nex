@@ -280,10 +280,21 @@ bool checkPickle()
 	PyObject* value = Pickler::unpickle(legacy);
 	if (!value)
 		return false;
+	std::string data;
 	const bool compatible = PyLong_Check(value) && PyLong_AsLong(value) == 42 &&
+		Pickler::tryPickle(value, data) && data == legacy &&
 		Pickler::pickle(value) == legacy && Pickler::pickle(value, 0) == "I42\n.";
 	Py_DECREF(value);
-	return compatible;
+
+	// 失败不能被解释为没有初始化参数，也不能清除脚本本身抛出的异常。
+	PyObject* globals = PyModule_GetDict(PyImport_AddModule("__main__"));
+	PyObject* params = PyRun_String("{'bad': type('Bad', (), {'__reduce__': lambda self: 1/0})()}",
+		Py_eval_input, globals, globals);
+	const bool rejected = params && !Pickler::tryPickle(params, data) &&
+		PyErr_ExceptionMatches(PyExc_ZeroDivisionError) && data == legacy;
+	PyErr_Clear();
+	Py_XDECREF(params);
+	return compatible && rejected;
 }
 
 bool checkThreadState()

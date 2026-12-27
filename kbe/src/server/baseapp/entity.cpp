@@ -378,7 +378,13 @@ void Entity::createCellData(void)
 //-------------------------------------------------------------------------------------
 void Entity::addCellDataToStream(COMPONENT_TYPE sendTo, uint32 flags, MemoryStream* s, bool useAliasID)
 {
-	addPositionAndDirectionToStream(*s, useAliasID);
+	if (sendTo == CELLAPP_TYPE)
+	{
+		if (!tryAddPositionAndDirectionToStream(*s, useAliasID, false))
+			return;
+	}
+	else
+		addPositionAndDirectionToStream(*s, useAliasID);
 
 	if (!cellDataDict_)
 		return;
@@ -402,6 +408,14 @@ void Entity::addCellDataToStream(COMPONENT_TYPE sendTo, uint32 flags, MemoryStre
 				EntityComponentType* pComponentType = static_cast<EntityComponentType*>(propertyDescription->getDataType());
 				if(pComponentType->pScriptDefModule()->getCellPropertyDescriptions().empty())
 					continue;
+				if (!pyVal || !PyDict_Check(pyVal))
+				{
+					PyErr_Format(PyExc_TypeError, "cellData.%s must be a dict", propertyDescription->getName());
+					if (sendTo == CELLAPP_TYPE)
+						return;
+					SCRIPT_ERROR_CHECK();
+					continue;
+				}
 
 				if(useAliasID && pScriptModule_->usePropertyDescrAlias())
 				{
@@ -429,14 +443,23 @@ void Entity::addCellDataToStream(COMPONENT_TYPE sendTo, uint32 flags, MemoryStre
 					(*s) << propertyDescription->getUType();
 				}
 
-				if(!propertyDescription->getDataType()->isSameType(pyVal))
+				if(!pyVal || !propertyDescription->getDataType()->isSameType(pyVal))
 				{
+					if (sendTo == CELLAPP_TYPE && PyErr_Occurred())
+						return;
 					ERROR_MSG(fmt::format("{}::addCellDataToStream: {}({}) not is ({})!\n", this->scriptName(),
 						propertyDescription->getName(), (pyVal ? pyVal->ob_type->tp_name : "unknown"), propertyDescription->getDataType()->getName()));
 
-					PyObject* pydefval = propertyDescription->parseDefaultStr("");
-					propertyDescription->addToStream(s, pydefval);
-					Py_DECREF(pydefval);
+					PyObjectPtr fallback(propertyDescription->parseDefaultStr(""), PyObjectPtr::STEAL_REF);
+					if (!fallback.get())
+					{
+						if (!PyErr_Occurred())
+							PyErr_Format(PyExc_TypeError, "no default value for cellData.%s", propertyDescription->getName());
+						if (sendTo != CELLAPP_TYPE)
+							SCRIPT_ERROR_CHECK();
+						return;
+					}
+					propertyDescription->addToStream(s, fallback.get());
 				}
 				else
 				{
@@ -446,6 +469,8 @@ void Entity::addCellDataToStream(COMPONENT_TYPE sendTo, uint32 flags, MemoryStre
 
 			if (PyErr_Occurred())
  			{	
+				if (sendTo == CELLAPP_TYPE)
+					return;
 				PyErr_PrintEx(0);
 				DEBUG_MSG(fmt::format("{}::addCellDataToStream: {} error!\n", this->scriptName(),
 					propertyDescription->getName()));

@@ -185,7 +185,7 @@ public:
 	/** 
 		在一个负载较低的baseapp上创建一个baseEntity 
 	*/
-	void createEntityAnywhere(const char* entityType, PyObject* params, PyObject* pyCallback);
+	bool createEntityAnywhere(const char* entityType, PyObject* params, PyObject* pyCallback);
 
 	/** 收到baseappmgr决定将某个baseapp要求createEntityAnywhere的请求在本baseapp上执行 
 		@param entityType	: entity的类别， entities.xml中的定义的。
@@ -204,7 +204,7 @@ public:
 	/**
 	在一个负载较低的baseapp上创建一个baseEntity
 	*/
-	void createEntityRemotely(const char* entityType, COMPONENT_ID componentID, PyObject* params, PyObject* pyCallback);
+	bool createEntityRemotely(const char* entityType, COMPONENT_ID componentID, PyObject* params, PyObject* pyCallback);
 
 	/** 收到baseappmgr决定将某个baseapp要求createEntityAnywhere的请求在本baseapp上执行
 	@param entityType	: entity的类别， entities.xml中的定义的。
