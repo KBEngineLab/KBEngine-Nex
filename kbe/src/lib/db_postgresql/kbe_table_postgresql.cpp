@@ -259,9 +259,14 @@ bool KBEEntityLogTablePostgresql::queryEntity(DBInterface* pdbi, DBID dbid, Enti
 
 // 删除指定实体的在线记录。
 // Remove the online record for one entity.
-bool KBEEntityLogTablePostgresql::eraseEntityLog(DBInterface* pdbi, DBID dbid, ENTITY_SCRIPT_UID entityType)
+bool KBEEntityLogTablePostgresql::eraseEntityLog(DBInterface* pdbi, DBID dbid, ENTITY_SCRIPT_UID entityType,
+	const Owner* expected)
 {
-	return pdbi->query(fmt::format("DELETE FROM kbe_entitylog WHERE dbid={} AND entityType={}", dbid, entityType));
+	auto sql = fmt::format("DELETE FROM kbe_entitylog WHERE dbid={} AND entityType={}", dbid, entityType);
+	if (expected)
+		sql += fmt::format(" AND componentID={} AND entityID={} AND serverGroupID={}",
+			expected->componentID, expected->entityID, uint64(getUserUID()));
+	return pdbi->query(sql);
 }
 
 // 删除指定 baseapp 组件上的全部实体在线记录。

@@ -436,14 +436,20 @@ namespace KBEngine {
 		return entitylog.componentID > 0;
 	}
 
-	bool KBEEntityLogTableMongodb::eraseEntityLog(DBInterface* pdbi, DBID dbid, ENTITY_SCRIPT_UID entityType)
+	bool KBEEntityLogTableMongodb::eraseEntityLog(DBInterface* pdbi, DBID dbid, ENTITY_SCRIPT_UID entityType,
+		const Owner* expected)
 	{
 		bool r = true;
 		bson_t doc;
 		bson_init(&doc);
 		BSON_APPEND_INT64(&doc, "entityDBID", dbid);
 		BSON_APPEND_INT32(&doc, "entityType", entityType);
-
+		if (expected)
+		{
+			BSON_APPEND_INT64(&doc, "componentID", expected->componentID);
+			BSON_APPEND_INT32(&doc, "entityID", expected->entityID);
+			BSON_APPEND_INT64(&doc, "serverGroupID", uint64(getUserUID()));
+		}
 
 		DBInterfaceMongodb* pdbiMongodb = static_cast<DBInterfaceMongodb*>(pdbi);
 		r = pdbiMongodb->collectionRemove("kbe_entitylog", MONGOC_REMOVE_SINGLE_REMOVE, &doc, NULL);

@@ -49,7 +49,8 @@ namespace KBEngine {
 
 		bool queryEntity(DBInterface* pdbi, DBID dbid, EntityLog& entitylog, ENTITY_SCRIPT_UID entityType) override;
 
-		bool eraseEntityLog(DBInterface* pdbi, DBID dbid, ENTITY_SCRIPT_UID entityType) override;
+		bool eraseEntityLog(DBInterface* pdbi, DBID dbid, ENTITY_SCRIPT_UID entityType,
+			const Owner* expected = nullptr) override;
 		bool eraseBaseappEntityLog(DBInterface* pdbi, COMPONENT_ID componentID) override;
 
 	protected:

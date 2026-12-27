@@ -28,6 +28,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "entitydef/scriptdef_module.h"
 #include "server/serverconfig.h"
 #include "server/common.h"
+#include <mysql/mysqld_error.h>
 
 namespace KBEngine { 
 
@@ -200,25 +201,15 @@ bool KBEEntityLogTableMysql::logEntity(DBInterface * pdbi, const char* ip, uint3
 
 	try
 	{
-		if(!pdbi->query(sqlstr.c_str(), sqlstr.size(), false))
-		{
-			// 1062 int err = pdbi->getlasterror(); 
-			return false;
-		}
+		return pdbi->query(sqlstr.c_str(), sqlstr.size(), false);
 	}
-	catch (std::exception & e)
+	catch (const DBException& e)
 	{
-		DBException& dbe = static_cast<DBException&>(e);
-		if(dbe.isLostConnection())
-		{
-			if(pdbi->processException(e))
-				return true;
-		}
-
-		return false;
+		// 重连成功不代表 INSERT 已提交。只有唯一键冲突允许在当前事务内查询已有记录。
+		if (e.errorNumber() == ER_DUP_ENTRY)
+			return false;
+		throw;
 	}
-
-	return true;
 }
 
 //-------------------------------------------------------------------------------------
@@ -267,25 +258,15 @@ bool KBEEntityLogTableMysql::queryEntity(DBInterface * pdbi, DBID dbid, EntityLo
 }
 
 //-------------------------------------------------------------------------------------
-bool KBEEntityLogTableMysql::eraseEntityLog(DBInterface * pdbi, DBID dbid, ENTITY_SCRIPT_UID entityType)
+bool KBEEntityLogTableMysql::eraseEntityLog(DBInterface* pdbi, DBID dbid, ENTITY_SCRIPT_UID entityType,
+	const Owner* expected)
 {
-	std::string sqlstr = "delete from " KBE_TABLE_PERFIX "_entitylog where entityDBID=";
-
-	char tbuf[MAX_BUF];
-
-	kbe_snprintf(tbuf, MAX_BUF, "%" PRDBID, dbid);
-	sqlstr += tbuf;
-
-	sqlstr += " and entityType=";
-	kbe_snprintf(tbuf, MAX_BUF, "%u", entityType);
-	sqlstr += tbuf;
-
-	if(!pdbi->query(sqlstr.c_str(), sqlstr.size(), false))
-	{
-		return false;
-	}
-
-	return true;
+	auto sql = fmt::format("DELETE FROM " KBE_TABLE_PERFIX "_entitylog WHERE entityDBID={} AND entityType={}",
+		dbid, entityType);
+	if (expected)
+		sql += fmt::format(" AND componentID={} AND entityID={} AND serverGroupID={}",
+			expected->componentID, expected->entityID, uint64(getUserUID()));
+	return pdbi->query(sql.c_str(), sql.size(), false);
 }
 
 //-------------------------------------------------------------------------------------

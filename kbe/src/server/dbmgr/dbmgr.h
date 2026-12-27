@@ -23,6 +23,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 
 #include "db_interface/db_threadpool.h"
 #include "buffered_dbtasks.h"
+#include "pending_dbid_creations.h"
 #include "server/kbemain.h"
 #include "pyscript/script.h"
 #include "pyscript/pyobject_pointer.h"
@@ -153,6 +154,9 @@ public:
 	*/
 	void onEntityOffline(Network::Channel* pChannel, DBID dbid, ENTITY_SCRIPT_UID sid,
 		COMPONENT_ID componentID, uint16 dbInterfaceIndex);
+	void onDBIDCreationResult(Network::Channel* pChannel, ENTITY_ID entityID, DBID dbid, bool created);
+	bool trackDBIDCreation(const DBIDCreation& creation);
+	void rollbackDBIDCreation(const DBIDCreation& creation);
 
 	/** 网络接口
 		执行数据库查询
@@ -288,6 +292,7 @@ protected:
 	TelnetServer*										pTelnetServer_;
 
 	std::map<COMPONENT_ID, uint64>						loseBaseappts_;
+	PendingDBIDCreations								pendingDBIDCreations_;
 
 	PY_CALLBACKMGR										pyCallbackMgr_;
 };

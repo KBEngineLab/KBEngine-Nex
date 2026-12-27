@@ -34,7 +34,8 @@ public:
 	virtual bool logEntity(DBInterface* pdbi, const char* ip, uint32 port, DBID dbid,
 		COMPONENT_ID componentID, ENTITY_ID entityID, ENTITY_SCRIPT_UID entityType);
 	virtual bool queryEntity(DBInterface* pdbi, DBID dbid, EntityLog& entitylog, ENTITY_SCRIPT_UID entityType);
-	virtual bool eraseEntityLog(DBInterface* pdbi, DBID dbid, ENTITY_SCRIPT_UID entityType);
+	bool eraseEntityLog(DBInterface* pdbi, DBID dbid, ENTITY_SCRIPT_UID entityType,
+		const Owner* expected = nullptr) override;
 	virtual bool eraseBaseappEntityLog(DBInterface* pdbi, COMPONENT_ID componentID);
 };
 

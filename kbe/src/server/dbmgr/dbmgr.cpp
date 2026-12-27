@@ -404,6 +404,10 @@ void Dbmgr::handleMainTick()
 //-------------------------------------------------------------------------------------
 void Dbmgr::handleCheckStatusTick()
 {
+	const auto expired = pendingDBIDCreations_.expire(timestamp());
+	if (expired)
+		WARNING_MSG(fmt::format("Dbmgr: {} DBID creation receipts timed out.\n", expired));
+
 	// 检查丢失的组件进程，如果在一段时间之内仍然无法发现，需要清理数据库中entitylog
 	if (loseBaseappts_.size() > 0)
 	{
@@ -1146,6 +1150,48 @@ void Dbmgr::onEntityOffline(Network::Channel* pChannel, DBID dbid, ENTITY_SCRIPT
 	}
 
 	pBuffered_DBTasks->addTask(new DBTaskEntityOffline(pChannel->addr(), dbid, sid));
+}
+
+bool Dbmgr::trackDBIDCreation(const DBIDCreation& creation)
+{
+	auto* owner = Components::getSingleton().findComponent(BASEAPP_TYPE, creation.owner);
+	auto* channel = owner ? owner->pChannel : nullptr;
+	return channel && !channel->isDestroyed() && !channel->condemn() &&
+		channel->componentID() == creation.owner && channel->sessionEpoch() == creation.ownerSession &&
+		pendingDBIDCreations_.add(creation);
+}
+
+void Dbmgr::rollbackDBIDCreation(const DBIDCreation& creation)
+{
+	std::string name;
+	if (!resolveDbInterfaceName("Dbmgr::rollbackDBIDCreation", creation.dbInterfaceIndex, name))
+		return;
+	auto* tasks = findBufferedDBTask(name);
+	if (!tasks)
+	{
+		ERROR_MSG(fmt::format("Dbmgr::rollbackDBIDCreation: missing task queue for {}.\n", name));
+		return;
+	}
+
+	// 与同一数据库的下一次 DBID 查询串行执行，主线程不直接访问数据库。
+	tasks->addTask(new DBTaskEntityOffline(Network::Address(), creation.dbid, creation.scriptID,
+		creation.owner, creation.entityID));
+}
+
+void Dbmgr::onDBIDCreationResult(Network::Channel* pChannel, ENTITY_ID entityID, DBID dbid, bool created)
+{
+	auto* source = pChannel ? findBoundBaseappSource(pChannel, pChannel->componentID()) : nullptr;
+	if (!source || entityID <= 0 || !dbid)
+		return;
+	auto creation = pendingDBIDCreations_.take(entityID, dbid, source->cid, pChannel->sessionEpoch(), created);
+	if (!creation)
+	{
+		WARNING_MSG(fmt::format("Dbmgr::onDBIDCreationResult: unmatched receipt from {} for entityID={}, dbid={}.\n",
+			source->cid, entityID, dbid));
+		return;
+	}
+	if (!created)
+		rollbackDBIDCreation(*creation);
 }
 
 //-------------------------------------------------------------------------------------

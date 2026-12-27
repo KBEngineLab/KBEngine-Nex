@@ -202,6 +202,10 @@ NETWORK_INTERFACE_DECLARE_BEGIN(DbmgrInterface)
 	// 请求强制杀死当前app
 	DBMGR_MESSAGE_DECLARE_STREAM(reqKillServer,						NETWORK_VARIABLE_MESSAGE)
 
+	// 只报告创建结果，数据库和登记归属由 DBMgr 根据原请求确定。
+	DBMGR_MESSAGE_DECLARE_ARGS3(onDBIDCreationResult, NETWORK_FIXED_MESSAGE,
+		ENTITY_ID, entityID, DBID, dbid, bool, created)
+
 NETWORK_INTERFACE_DECLARE_END()
 
 #ifdef DEFINE_IN_INTERFACE

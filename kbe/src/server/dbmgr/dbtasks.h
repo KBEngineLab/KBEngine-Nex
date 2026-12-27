@@ -587,7 +587,8 @@ protected:
 class DBTaskEntityOffline : public EntityDBTask
 {
 public:
-	DBTaskEntityOffline(const Network::Address& addr, DBID dbid, ENTITY_SCRIPT_UID sid);
+	DBTaskEntityOffline(const Network::Address& addr, DBID dbid, ENTITY_SCRIPT_UID sid,
+		COMPONENT_ID ownerID = 0, ENTITY_ID entityID = 0);
 	virtual ~DBTaskEntityOffline();
 	virtual bool db_thread_process();
 	virtual thread::TPTask::TPTaskState presentMainThreadCommitted();
@@ -598,6 +599,7 @@ public:
 
 protected:
 	ENTITY_SCRIPT_UID sid_;
+	COMPONENT_ID ownerID_;
 };
 
 
@@ -664,6 +666,9 @@ protected:
 	DBID dbid_;
 	Network::Address ownerAddress_;
 	COMPONENT_ID ownerID_;
+	uint64 requesterSession_;
+	uint64 ownerSession_;
+	ENTITY_SCRIPT_UID scriptID_;
 	CALLBACK_ID callbackID_;
 	bool success_;
 	MemoryStream* s_;

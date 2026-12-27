@@ -1,4 +1,5 @@
 #include "server/component_routing_guard.h"
+#include "server/dbmgr/pending_dbid_creations.h"
 
 #include <cstdlib>
 #include <iostream>
@@ -121,6 +122,36 @@ bool testMalformedMetricsFailClosed()
 			"infinite component metric was accepted");
 }
 
+bool testDBIDCreationReceipts()
+{
+	KBEngine::PendingDBIDCreations pending;
+	const KBEngine::DBIDCreation remote{42, 123, 5, 2, 7, 11, 8, 12, 100};
+	if (!require(pending.add(remote) && !pending.add(remote), "duplicate DBID registration replaced the original") ||
+		!require(!pending.take(42, 124, 8, 12, false) && !pending.take(43, 123, 8, 12, false) &&
+			!pending.take(42, 123, 9, 12, false) && !pending.take(42, 123, 8, 13, false) &&
+			!pending.take(42, 123, 7, 12, false) && !pending.take(42, 123, 7, 11, true),
+			"wrong DBID, entity, session or non-owner success consumed the registration"))
+		return false;
+
+	const auto failure = pending.take(42, 123, 7, 11, false);
+	if (!require(failure && failure->owner == 8 && failure->entityID == 42 &&
+			failure->dbInterfaceIndex == 2 && failure->scriptID == 5 && failure->dbid == 123 &&
+			!pending.take(42, 123, 8, 12, false), "forwarding failure did not release the exact registration once"))
+		return false;
+
+	auto local = remote;
+	local.owner = local.requester;
+	local.ownerSession = local.requesterSession;
+	return require(pending.add(local) && pending.take(42, 123, 7, 11, false),
+			"local construction failure was ignored") &&
+		require(pending.add(remote) && pending.take(42, 123, 8, 12, false),
+			"target construction failure was ignored") &&
+		require(pending.add(remote) && pending.take(42, 123, 8, 12, true) &&
+			!pending.take(42, 123, 7, 11, false), "late failure could undo a successful creation") &&
+		require(pending.add(remote) && pending.expire(99) == 0 && pending.expire(100) == 1 &&
+			!pending.take(42, 123, 8, 12, false), "stale receipt matched an expired registration");
+}
+
 bool testMalformedDatabaseRequestsFailClosed()
 {
 	return require(KBEngine::Security::isValidPersistentEntityID(1),
@@ -160,6 +191,7 @@ int main()
 		!testLocallyBoundReverseChannelIsAccepted() ||
 		!testManagerPairHasExactlyOneConnectionInitiator() ||
 		!testMalformedMetricsFailClosed() ||
+		!testDBIDCreationReceipts() ||
 		!testMalformedDatabaseRequestsFailClosed())
 		return EXIT_FAILURE;
 

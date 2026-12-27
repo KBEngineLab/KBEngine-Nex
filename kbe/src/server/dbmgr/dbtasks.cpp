@@ -1474,6 +1474,11 @@ DBTaskQueryAccount::~DBTaskQueryAccount()
 //-------------------------------------------------------------------------------------
 bool DBTaskQueryAccount::db_thread_process()
 {
+	// 账号和 DBID 查询共用在线登记操作，登记异常导致整笔重试时不能拼接上一次查询结果。
+	s_->clear(false);
+	success_ = false;
+	error_.clear();
+	dbid_ = EntityDBTask_entityDBID();
 	if(accountName_.size() == 0)
 	{
 		error_ = "accountName_ is NULL";
@@ -1661,9 +1666,11 @@ thread::TPTask::TPTaskState DBTaskAccountOnline::presentMainThreadCommitted()
 }
 
 //-------------------------------------------------------------------------------------
-DBTaskEntityOffline::DBTaskEntityOffline(const Network::Address& addr, DBID dbid, ENTITY_SCRIPT_UID sid):
-EntityDBTask(addr, 0, dbid),
-sid_(sid)
+DBTaskEntityOffline::DBTaskEntityOffline(const Network::Address& addr, DBID dbid, ENTITY_SCRIPT_UID sid,
+	COMPONENT_ID ownerID, ENTITY_ID entityID):
+EntityDBTask(addr, entityID, dbid),
+sid_(sid),
+ownerID_(ownerID)
 {
 }
 
@@ -1680,7 +1687,13 @@ bool DBTaskEntityOffline::db_thread_process()
 
 	KBE_ASSERT(pELTable);
 
-	pELTable->eraseEntityLog(pdbi_, EntityDBTask_entityDBID(), sid_);
+	const KBEEntityLogTable::Owner expected{ownerID_, EntityDBTask_entityID()};
+	if (!pELTable->eraseEntityLog(pdbi_, EntityDBTask_entityDBID(), sid_, ownerID_ ? &expected : nullptr))
+	{
+		ERROR_MSG(fmt::format("DBTaskEntityOffline: failed to remove online record, dbid={}, sid={}, owner={}, entityID={}.\n",
+			EntityDBTask_entityDBID(), sid_, ownerID_, expected.entityID));
+		requestRollback();
+	}
 	return false;
 }
 
@@ -1940,6 +1953,9 @@ entityType_(entityType),
 dbid_(dbid),
 ownerAddress_(owner.addr()),
 ownerID_(owner.componentID()),
+requesterSession_(requester.sessionEpoch()),
+ownerSession_(owner.sessionEpoch()),
+scriptID_(0),
 callbackID_(callbackID),
 success_(false),
 s_(NULL),
@@ -1963,11 +1979,20 @@ DBTaskQueryEntity::~DBTaskQueryEntity()
 //-------------------------------------------------------------------------------------
 bool DBTaskQueryEntity::db_thread_process()
 {
+	// 事务重试不能复用前一次的字节或在线状态。
+	s_->clear(false);
+	success_ = false;
+	wasActive_ = false;
+	wasActiveCID_ = 0;
+	wasActiveEntityID_ = 0;
+	serverGroupID_ = 0;
 	EntityTables& entityTables = EntityTables::findByInterfaceName(pdbi_->name());
 	ScriptDefModule* pModule = EntityDef::findScriptModule(entityType_.c_str());
-	success_ = entityTables.queryEntity(pdbi_, dbid_, s_, pModule);
+	if (!pModule)
+		return false;
+	scriptID_ = pModule->getUType();
 
-	if(success_)
+	if (entityTables.queryEntity(pdbi_, dbid_, s_, pModule))
 	{
 		// 先写log， 如果写失败则可能这个entity已经在线
 		KBEEntityLogTable* pELTable = static_cast<KBEEntityLogTable*>
@@ -1975,42 +2000,15 @@ bool DBTaskQueryEntity::db_thread_process()
 
 		KBE_ASSERT(pELTable);
 
-		try
-		{
-			success_ = pELTable->logEntity(pdbi_, ownerAddress_.ipAsString(), ownerAddress_.port, dbid_,
-				ownerID_, entityID_, pModule->getUType());
-		}
-		catch (std::exception & e)
-		{
-			// 登录记录写入失败时让当前后端决定是否重试，数据库任务队列只负责重新调度。
-			// When login-log writes fail, the backend decides retryability while the DB task queue only reschedules the task.
-			if (pdbi_->processException(e))
-			{
-				return true;
-			}
-			else
-				success_ = false;
-		}
+		// 只有成功插入在线记录才允许构造实体；异常交给线程池回滚并按后端策略重试。
+		success_ = pELTable->logEntity(pdbi_, ownerAddress_.ipAsString(), ownerAddress_.port, dbid_,
+			ownerID_, entityID_, scriptID_);
 
 		if(!success_)
 		{
-			KBEEntityLogTable::EntityLog entitylog;
-
-			try
-			{
-				if (!pELTable->queryEntity(pdbi_, dbid_, entitylog, pModule->getUType()))
-					return false;
-			}
-			catch (std::exception & e)
-			{
-				// 查询已有登录记录也通过多态接口恢复连接，保证所有数据库后端遵循同一任务重试协议。
-				// Existing login-log queries also recover through the polymorphic interface so every backend follows one task retry contract.
-				if (pdbi_->processException(e))
-				{
-					return true;
-				}
+			KBEEntityLogTable::EntityLog entitylog{};
+			if (!pELTable->queryEntity(pdbi_, dbid_, entitylog, scriptID_))
 				return false;
-			}
 
 			if(entitylog.serverGroupID != (uint64)getUserUID())
 			{
@@ -2053,6 +2051,27 @@ thread::TPTask::TPTaskState DBTaskQueryEntity::presentMainThreadCommitted()
 			entityType_, dbid_, serverGroupID_, (uint64)getUserUID()));
 	}
 	
+	auto& dbmgr = Dbmgr::getSingleton();
+	auto* requester = dbmgr.networkInterface().findChannel(addr_);
+	const bool canReply = requester && !requester->isDestroyed() && !requester->condemn() &&
+		requester->componentID() == routeComponentID_ && requester->sessionEpoch() == requesterSession_ &&
+		Components::getSingleton().isExpectedComponentChannel(BASEAPP_TYPE, requester);
+	if (success_)
+	{
+		const DBIDCreation creation{entityID_, dbid_, scriptID_, pdbi_->dbIndex(), routeComponentID_,
+			requesterSession_, ownerID_, ownerSession_, timestamp() + uint64(300 * stampsPerSecond())};
+		if (!transactionCommitted() || !canReply || !dbmgr.trackDBIDCreation(creation))
+		{
+			dbmgr.rollbackDBIDCreation(creation);
+			success_ = false;
+		}
+	}
+	if (!canReply)
+	{
+		ERROR_MSG(fmt::format("DBTaskQueryEntity: requester {} disconnected, entityID={}.\n", routeComponentID_, entityID_));
+		return EntityDBTask::presentMainThreadCommitted();
+	}
+
 	Network::Bundle* pBundle = newReply(queryMode_);
 	(*pBundle) << ownerID_;
 	(*pBundle) << pdbi_->dbIndex();
@@ -2074,11 +2093,7 @@ thread::TPTask::TPTaskState DBTaskQueryEntity::presentMainThreadCommitted()
 		pBundle->append(s_);
 	}
 
-	if(!this->send(pBundle))
-	{
-		ERROR_MSG(fmt::format("DBTaskQueryEntity::presentMainThread: channel({}) not found.\n", addr_.c_str()));
-		Network::Bundle::reclaimPoolObject(pBundle);
-	}
+	requester->send(pBundle);
 
 	return EntityDBTask::presentMainThreadCommitted();
 }
@@ -2086,7 +2101,9 @@ thread::TPTask::TPTaskState DBTaskQueryEntity::presentMainThreadCommitted()
 //-------------------------------------------------------------------------------------
 thread::TPTask::TPTaskState DBTaskQueryEntity::presentMainThreadFailed()
 {
-	success_ = false;
+	// 提交结果未知时可能已登记，但一定不会发出创建请求，按本次归属做条件删除。
+	if (transactionResult() != DB_TRANSACTION_UNKNOWN)
+		success_ = false;
 	s_->clear(false);
 	wasActive_ = false;
 	wasActiveCID_ = 0;

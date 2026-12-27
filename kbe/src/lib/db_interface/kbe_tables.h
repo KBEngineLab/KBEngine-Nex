@@ -62,6 +62,12 @@ protected:
 class KBEEntityLogTable : public KBETable
 {
 public:
+	struct Owner
+	{
+		COMPONENT_ID componentID;
+		ENTITY_ID entityID;
+	};
+
 	struct EntityLog
 	{
 		DBID dbid;
@@ -89,7 +95,9 @@ public:
 
 	virtual bool queryEntity(DBInterface * pdbi, DBID dbid, EntityLog& entitylog, ENTITY_SCRIPT_UID entityType) = 0;
 
-	virtual bool eraseEntityLog(DBInterface * pdbi, DBID dbid, ENTITY_SCRIPT_UID entityType) = 0;
+	// 创建失败的补偿可能晚于下一次登录，必须在同一次删除中核对服务器组和实体归属。
+	virtual bool eraseEntityLog(DBInterface* pdbi, DBID dbid, ENTITY_SCRIPT_UID entityType,
+		const Owner* expected = nullptr) = 0;
 	virtual bool eraseBaseappEntityLog(DBInterface * pdbi, COMPONENT_ID componentID) = 0;
 
 protected:

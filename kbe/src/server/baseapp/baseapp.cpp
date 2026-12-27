@@ -407,6 +407,21 @@ PyObject* createDictDataFromPersistentStream(MemoryStream& s, const char* entity
 
 namespace
 {
+void reportDBIDCreation(ENTITY_ID entityID, DBID dbid, bool created)
+{
+	auto* dbmgr = Baseapp::availableDBMgr();
+	if (!dbmgr)
+	{
+		ERROR_MSG(fmt::format("Baseapp: DBMgr unavailable for creation receipt, entityID={}, dbid={}, created={}.\n",
+			entityID, dbid, created));
+		return;
+	}
+	auto* bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
+	bundle->newMessage(DbmgrInterface::onDBIDCreationResult);
+	(*bundle) << entityID << dbid << created;
+	dbmgr->pChannel->send(bundle);
+}
+
 void finishDBIDCreation(CALLBACK_ID callbackID, const CallbackSourceContext& source,
 	const std::string& entityType, DBID dbid, COMPONENT_ID owner = 0, ENTITY_ID entityID = 0, bool wasActive = false)
 {
@@ -1836,6 +1851,7 @@ void Baseapp::handleDBIDQuery(Network::Channel* pChannel, MemoryStream& s, const
 		if (!manager || manager->isDestroyed() || manager->condemn())
 		{
 			s.done();
+			reportDBIDCreation(entityID, dbid, false);
 			finishDBIDCreation(callbackID, callbackSource, entityType, dbid);
 			return;
 		}
@@ -1852,6 +1868,7 @@ void Baseapp::handleDBIDQuery(Network::Channel* pChannel, MemoryStream& s, const
 	}
 
 	const auto created = createFromDBIDStream(s, entityType, entityID, dbInterfaceIndex, dbid);
+	reportDBIDCreation(entityID, dbid, created != 0);
 	finishDBIDCreation(callbackID, callbackSource, entityType, dbid, g_componentID, created);
 }
 
@@ -1996,6 +2013,7 @@ void Baseapp::onDBIDCreationForwardFailed(Network::Channel* pChannel, ENTITY_ID 
 	if (!Security::isExpectedComponentSource(BASEAPPMGR_TYPE, manager, pChannel) || entityID <= 0 || !dbid)
 		return;
 
+	reportDBIDCreation(entityID, dbid, false);
 	if (callbackID)
 	{
 		SCOPED_PROFILE(SCRIPTCALL_PROFILE);
@@ -2058,8 +2076,13 @@ void Baseapp::createFromForwardedDBID(Network::Channel* pChannel, MemoryStream& 
 	}
 
 	// 只有查询成功的新实体才应被转发。即使目标端构造失败，也要让来源端结束这次请求。
-	const ENTITY_ID created = success && !wasActive && entityID > 0 ?
-		createFromDBIDStream(s, entityType, entityID, dbInterfaceIndex, dbid) : 0;
+	ENTITY_ID created = 0;
+	if (success && !wasActive && entityID > 0)
+	{
+		created = createFromDBIDStream(s, entityType, entityID, dbInterfaceIndex, dbid);
+		// 在线登记与脚本回调无关；回调缺失或回执转发失败不能撤销已成功创建的实体。
+		reportDBIDCreation(entityID, dbid, created != 0);
+	}
 	s.done();
 	if (!callbackID)
 		return;
