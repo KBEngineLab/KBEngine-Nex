@@ -224,6 +224,56 @@ target = Target()
 	});
 }
 
+bool checkCellSerialization(PyObject* globals)
+{
+	if (!script::Pickler::initialize() || PyRun_SimpleString(R"(
+class CellValue:
+    calls = 0
+    def __reduce__(self):
+        self.calls += 1
+        raise LookupError("cell value")
+bad_cell = CellValue()
+bad_dict = {"item": bad_cell}
+bad_list = [bad_cell]
+bad_tuple = (bad_cell,)
+good_cell = {"item": (1, 2, 3)}
+)") != 0)
+		return false;
+
+	MemoryStream stream;
+	const auto rejected = [&](DataType& type, const char* name, size_t prefix = 0) {
+		MemoryStream failedStream;
+		const bool failed = !type.tryAddCellValue(failedStream, PyDict_GetItemString(globals, name)) &&
+			PyErr_ExceptionMatches(PyExc_LookupError) && failedStream.length() == prefix;
+		PyErr_Clear();
+		return failed;
+	};
+	PythonType python;
+	PyDictType dict;
+	PyListType list;
+	PyTupleType tuple;
+	struct PythonArray : FixedArrayType
+	{
+		PythonArray()
+		{
+			dataType_ = new PythonType();
+			dataType_->incRef();
+		}
+	} array;
+	FixedDictType nested;
+	FixedDictType::DictItemDataTypePtr field(new FixedDictType::DictItemDataType{new PythonType(), false, 0});
+	field->dataType->incRef();
+	nested.getKeyTypes().emplace_back("item", field);
+	auto* good = PyDict_GetItemString(globals, "good_cell");
+	const bool ok = rejected(python, "bad_cell") && rejected(dict, "bad_dict") &&
+		rejected(list, "bad_list") && rejected(tuple, "bad_tuple") && rejected(nested, "bad_dict") &&
+		rejected(array, "bad_list", sizeof(ArraySize)) &&
+		PyRun_SimpleString("assert bad_cell.calls == 6") == 0 &&
+		dict.tryAddCellValue(stream, good) && stream.readBlobChecked() == script::Pickler::pickle(good);
+	script::Pickler::finalise();
+	return ok;
+}
+
 bool checkRpc(PyObject* globals)
 {
 	if (PyRun_SimpleString(R"(
@@ -341,10 +391,13 @@ Target.record = lambda self: events.append('reloaded')
 	SCRIPT_OBJECT_CALL_ARGS0(target, "record", false);
 	SCRIPT_OBJECT_CALL_ARGS0(target, "later", false);
 	const bool rpc = checkRpc(globals);
+	// 各组用例在栈上创建临时类型，析构后必须清掉对应的 UID 注册项。
+	DataTypes::finalise();
+	const bool cell = checkCellSerialization(globals);
 	DataTypes::finalise();
 	// 退出时推进已提交的协程，验证 C++ 释放返回引用后任务依然可执行。
 	AsyncioHelper::shutdown();
-	return rpc && PyRun_SimpleString(R"(
+	return rpc && cell && PyRun_SimpleString(R"(
 import gc
 gc.collect()
 assert events[-6:] == ['reloaded', 0, 0, 42, 'async', 'async'], events

@@ -414,6 +414,7 @@ void Entity::addCellDataToStream(COMPONENT_TYPE sendTo, uint32 flags, MemoryStre
 					(*s) << propertyDescription->getUType();
 				}
 
+				PyObjectPtr held(pyVal);
 				pComponentType->addCellDataToStream(s, flags, pyVal, id(), propertyDescription, sendTo, true);
 			}
 			else
@@ -429,10 +430,21 @@ void Entity::addCellDataToStream(COMPONENT_TYPE sendTo, uint32 flags, MemoryStre
 					(*s) << propertyDescription->getUType();
 				}
 
-				if(!pyVal || !propertyDescription->getDataType()->isSameType(pyVal))
+				if (sendTo == CELLAPP_TYPE)
 				{
-					if (sendTo == CELLAPP_TYPE && PyErr_Occurred())
+					PyObjectPtr held = pyVal ? PyObjectPtr(pyVal) :
+						PyObjectPtr(propertyDescription->parseDefaultStr(""), PyObjectPtr::STEAL_REF);
+					if (!held)
+					{
+						if (!PyErr_Occurred())
+							PyErr_Format(PyExc_KeyError, "missing cellData field '%s'", propertyDescription->getName());
 						return;
+					}
+					if (!propertyDescription->getDataType()->tryAddCellValue(*s, held.get()))
+						return;
+				}
+				else if(!pyVal || !propertyDescription->getDataType()->isSameType(pyVal))
+				{
 					ERROR_MSG(fmt::format("{}::addCellDataToStream: {}({}) not is ({})!\n", this->scriptName(),
 						propertyDescription->getName(), (pyVal ? pyVal->ob_type->tp_name : "unknown"), propertyDescription->getDataType()->getName()));
 
@@ -441,8 +453,7 @@ void Entity::addCellDataToStream(COMPONENT_TYPE sendTo, uint32 flags, MemoryStre
 					{
 						if (!PyErr_Occurred())
 							PyErr_Format(PyExc_TypeError, "no default value for cellData.%s", propertyDescription->getName());
-						if (sendTo != CELLAPP_TYPE)
-							SCRIPT_ERROR_CHECK();
+						SCRIPT_ERROR_CHECK();
 						return;
 					}
 					propertyDescription->addToStream(s, fallback.get());

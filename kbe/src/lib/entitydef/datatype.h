@@ -64,6 +64,9 @@ public:
 
 	virtual void addToStream(MemoryStream* mstream, PyObject* pyValue) = 0;
 
+	// 创建 Cell 的流在失败时整体丢弃；不能把字段异常降级为空值后继续发送。
+	virtual bool tryAddCellValue(MemoryStream& stream, PyObject* value);
+
 	virtual PyObject* createFromStream(MemoryStream* mstream) = 0;
 
 	static bool finalise();
@@ -587,6 +590,7 @@ public:
 
 	virtual bool isSameType(PyObject* pyValue);
 	virtual void addToStream(MemoryStream* mstream, PyObject* pyValue);
+	bool tryAddCellValue(MemoryStream& stream, PyObject* value) override;
 
 	virtual PyObject* createFromStream(MemoryStream* mstream);
 
@@ -704,6 +708,7 @@ public:
 
 	void addToStream(MemoryStream* mstream, PyObject* pyValue);
 	void addToStreamEx(MemoryStream* mstream, PyObject* pyValue, bool onlyPersistents);
+	bool tryAddCellValue(MemoryStream& stream, PyObject* value) override;
 
 	PyObject* createFromStream(MemoryStream* mstream);
 	PyObject* createFromStreamEx(MemoryStream* mstream, bool onlyPersistents);
@@ -764,6 +769,7 @@ public:
 
 	void addToStream(MemoryStream* mstream, PyObject* pyValue);
 	void addToStreamEx(MemoryStream* mstream, PyObject* pyValue, bool onlyPersistents);
+	bool tryAddCellValue(MemoryStream& stream, PyObject* value) override;
 
 	PyObject* createFromStream(MemoryStream* mstream);
 	PyObject* createFromStreamEx(MemoryStream* mstream, bool onlyPersistents);

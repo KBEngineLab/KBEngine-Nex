@@ -31,6 +31,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "pyscript/vector4.h"
 #include "pyscript/copy.h"
 #include "pyscript/py_memorystream.h"
+#include "pyscript/pyobject_pointer.h"
 
 #include <memory>
 
@@ -130,6 +131,18 @@ bool DataType::finalise()
 bool DataType::initialize(XML* xml, TiXmlNode* node)
 {
 	return true;
+}
+
+bool DataType::tryAddCellValue(MemoryStream& stream, PyObject* value)
+{
+	if (!isSameType(value))
+	{
+		if (!PyErr_Occurred())
+			PyErr_Format(PyExc_TypeError, "invalid cellData value for %s", getName());
+		return false;
+	}
+	addToStream(&stream, value);
+	return !PyErr_Occurred();
 }
 
 //-------------------------------------------------------------------------------------
@@ -1224,6 +1237,21 @@ void PythonType::addToStream(MemoryStream* mstream, PyObject* pyValue)
 	mstream->appendBlob(datas);
 }
 
+bool PythonType::tryAddCellValue(MemoryStream& stream, PyObject* value)
+{
+	// PYTHON 的 isSameType 本身就会 pickle，不能重复执行用户的 __reduce__。
+	if (type() != DATA_TYPE_PYTHON && !isSameType(value))
+	{
+		PyErr_Format(PyExc_TypeError, "invalid cellData value for %s", getName());
+		return false;
+	}
+	std::string data;
+	if (!script::Pickler::tryPickle(value, data))
+		return false;
+	stream.appendBlob(data);
+	return true;
+}
+
 //-------------------------------------------------------------------------------------
 PyObject* PythonType::createFromStream(MemoryStream* mstream)
 {
@@ -1761,6 +1789,26 @@ PyObject* FixedArrayType::parseDefaultStr(std::string defaultVal)
 void FixedArrayType::addToStream(MemoryStream* mstream, PyObject* pyValue)
 {
 	addToStreamEx(mstream, pyValue, false);
+}
+
+bool FixedArrayType::tryAddCellValue(MemoryStream& stream, PyObject* value)
+{
+	const auto size = PySequence_Size(value);
+	if (size < 0)
+		return false;
+	if (static_cast<size_t>(size) > UINT32_MAX)
+	{
+		PyErr_SetString(PyExc_OverflowError, "cellData array too large");
+		return false;
+	}
+	stream << static_cast<ArraySize>(size);
+	for (Py_ssize_t i = 0; i < size; ++i)
+	{
+		PyObjectPtr item(PySequence_GetItem(value, i), PyObjectPtr::STEAL_REF);
+		if (!item || !dataType_->tryAddCellValue(stream, item.get()))
+			return false;
+	}
+	return true;
 }
 
 //-------------------------------------------------------------------------------------
@@ -2384,6 +2432,47 @@ void FixedDictType::addToStream(MemoryStream* mstream, PyObject* pyValue)
 	addToStreamEx(mstream, pyValue, false);
 }
 
+bool FixedDictType::tryAddCellValue(MemoryStream& stream, PyObject* value)
+{
+	PyObjectPtr converted;
+	if (hasImpl())
+	{
+		// 常规 impl_getDictFromObj 在转换异常时返回默认对象，创建请求必须保留原异常。
+		converted = PyObjectPtr(PyObject_CallOneArg(pygetDictFromObj_, value), PyObjectPtr::STEAL_REF);
+		if (!converted)
+			return false;
+		value = converted.get();
+	}
+	if (PyObject_TypeCheck(value, FixedDict::getScriptType()))
+	{
+		auto* dict = static_cast<FixedDict*>(value);
+		if (dict->getDataType()->id() != id())
+		{
+			PyErr_Format(PyExc_TypeError, "incompatible cellData FIXED_DICT(%s)", aliasName());
+			return false;
+		}
+		value = dict->getDictObject();
+	}
+	if (!PyDict_Check(value) || PyDict_Size(value) != static_cast<Py_ssize_t>(keyTypes_.size()))
+	{
+		PyErr_Format(PyExc_TypeError, "invalid cellData FIXED_DICT(%s)", aliasName());
+		return false;
+	}
+	for (const auto& field : keyTypes_)
+	{
+		// 子项序列化可能重入脚本并修改字典，持有强引用直至本次写入结束。
+		PyObjectPtr item(PyDict_GetItemString(value, field.first.c_str()));
+		if (!item)
+		{
+			PyErr_Format(PyExc_KeyError, "missing cellData field '%s'", field.first.c_str());
+			return false;
+		}
+		if (!field.second->dataType->tryAddCellValue(stream, item.get()))
+			return false;
+	}
+	return true;
+}
+
 //-------------------------------------------------------------------------------------
 void FixedDictType::addToStreamEx(MemoryStream* mstream, PyObject* pyValue, bool onlyPersistents)
 {
@@ -2712,6 +2801,22 @@ void EntityComponentType::addCellDataToStream(MemoryStream* mstream, uint32 flag
 		{
 			PyObject* pyVal = PyDict_GetItemString(pyValue, propertyDescription->getName());
 
+			if (sendtoComponentType == CELLAPP_TYPE && checkValue)
+			{
+				PyObjectPtr held = pyVal ? PyObjectPtr(pyVal) :
+					PyObjectPtr(propertyDescription->newDefaultVal(), PyObjectPtr::STEAL_REF);
+				if (!held)
+				{
+					if (!PyErr_Occurred())
+						PyErr_Format(PyExc_KeyError, "missing component field '%s'", propertyDescription->getName());
+					return;
+				}
+				if (parentPropertyDescription)
+					(*mstream) << parentPropertyDescription->getUType() << propertyDescription->getUType();
+				if (!propertyDescription->getDataType()->tryAddCellValue(*mstream, held.get()))
+					return;
+				continue;
+			}
 			if (pyVal)
 			{
 				if (checkValue && !propertyDescription->getDataType()->isSameType(pyVal))
