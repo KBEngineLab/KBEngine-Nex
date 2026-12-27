@@ -729,64 +729,65 @@ PyObject* Entity::__py_pyDestroyEntity(PyObject* self, const script::Args& args)
 		return nullptr;
 	}
 
-	// 首次写库尚未回包时，即使不再存档，也没有可用于注销在线记录的 DBID。
-	if (pobj->hasDB() && !pobj->dbid() && (deleteFromDB || writeToDB || pobj->latestWrite_))
-	{
-		PyErr_Format(PyExc_AssertionError, "%s::destroy: id:%i has db, current dbid is 0. "
-			"please wait for dbmgr to processing!\n", pobj->scriptName(), pobj->id());
+	if (!pobj->requestDestroy({deleteFromDB != 0, writeToDB != 0}))
 		return nullptr;
-	}
-
-	if (pobj->creatingCell())
-	{
-		if (pobj->dbid() && !Baseapp::requireDBMgr())
-			return nullptr;
-		WARNING_MSG(fmt::format("{}::destroy(): id={} creating cell! automatic 'destroy' process will begin after 'onGetCell'.\n",
-			pobj->scriptName(), pobj->id()));
-
-		pobj->addFlags(ENTITY_FLAGS_DESTROY_AFTER_GETCELL);
-		S_Return;
-	}
-
-	if (pobj->cellEntityCall() != NULL)
-	{
-		PyErr_Format(PyExc_Exception, "%s::destroy: id:%i has cell, please destroyCellEntity() first!\n",
-			pobj->scriptName(), pobj->id());
-		return nullptr;
-	}
-
-	if (!pobj->onDestroyEntity(deleteFromDB != 0, writeToDB != 0))
-		return nullptr;
-	pobj->destroyEntity();
-
 	S_Return;
 }
 
-//-------------------------------------------------------------------------------------
-bool Entity::onDestroyEntity(bool deleteFromDB, bool writeToDB)
+bool Entity::requestDestroy(DestroyOptions options)
 {
-	// 进入 destroyEntity 后会从实体表移除，不能等到 onDestroy 再报告已知的断连。
-	if (dbid())
+	// onLoseCell / onCreateCellFailure 里的 destroy() 不能覆盖已受理的删除或禁止存档请求。
+	if (pendingDestroy_)
+		options = *pendingDestroy_;
+
+	// 首次写库尚未回包时，即使不再存档，也没有可用于注销在线记录的 DBID。
+	if (hasDB() && !dbid() && (options.deleteFromDB || options.writeToDB || latestWrite_))
 	{
-		auto* dbmgr = Baseapp::requireDBMgr();
-		if (!dbmgr)
-			return false;
-		if (deleteFromDB && hasDB())
-		{
-			auto* bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
-			bundle->newMessage(DbmgrInterface::removeEntity);
-			(*bundle) << dbInterfaceIndex() << g_componentID << id() << dbid() << pScriptModule()->getUType();
-			dbmgr->pChannel->send(bundle);
-			hasDB(false);
-		}
+		PyErr_Format(PyExc_AssertionError, "%s::destroy: id:%i has db, current dbid is 0. "
+			"please wait for dbmgr to processing!\n", scriptName(), id());
+		return false;
 	}
 
-	if (!writeToDB)
+	if (!creatingCell() && cellEntityCall())
+	{
+		PyErr_Format(PyExc_Exception, "%s::destroy: id:%i has cell, please destroyCellEntity() first!\n",
+			scriptName(), id());
+		return false;
+	}
+
+	// 延迟请求在真正移除实体前重新检查连接，不能复用创建 Cell 前的通道。
+	auto* dbmgr = dbid() ? Baseapp::requireDBMgr() : nullptr;
+	if (dbid() && !dbmgr)
+		return false;
+	if (creatingCell())
+	{
+		pendingDestroy_ = options;
+		return true;
+	}
+
+	pendingDestroy_.reset();
+	if (dbmgr && options.deleteFromDB && hasDB())
+	{
+		auto* bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
+		bundle->newMessage(DbmgrInterface::removeEntity);
+		(*bundle) << dbInterfaceIndex() << g_componentID << id() << dbid() << pScriptModule()->getUType();
+		dbmgr->pChannel->send(bundle);
+		hasDB(false);
+	}
+
+	if (!options.writeToDB)
 		hasDB(false);
 
 	shouldAutoArchive_ = 0;
 	shouldAutoBackup_ = 0;
+	destroyEntity();
 	return true;
+}
+
+void Entity::finishPendingDestroy()
+{
+	if (!isDestroyed() && pendingDestroy_ && !requestDestroy(*pendingDestroy_))
+		SCRIPT_ERROR_CHECK();
 }
 
 //-------------------------------------------------------------------------------------
@@ -927,6 +928,7 @@ PyObject* Entity::pyGetShouldAutoBackup()
 void Entity::onCreateCellFailure(void)
 {
 	SCOPED_PROFILE(SCRIPTCALL_PROFILE);
+	SmartPointer<Entity> held(this);
 
 	creatingCell_ = false;
 	if (!inRestore_ && !cellEntityCall())
@@ -935,6 +937,7 @@ void Entity::onCreateCellFailure(void)
 
 	CALL_ENTITY_AND_COMPONENTS_METHOD(this,
 		SCRIPT_OBJECT_CALL_ARGS0(pyTempObj, const_cast<char*>("onCreateCellFailure"), GETERR));
+	finishPendingDestroy();
 }
 
 //-------------------------------------------------------------------------------------
@@ -1129,7 +1132,7 @@ void Entity::onGetCell(Network::Channel* pChannel, COMPONENT_ID componentID)
 			SCRIPT_OBJECT_CALL_ARGS0(pyTempObj, const_cast<char*>("onGetCell"), GETERR));
 	}
 
-	if (!isDestroyed() && hasFlags(ENTITY_FLAGS_DESTROY_AFTER_GETCELL))
+	if (!isDestroyed() && pendingDestroy_)
 	{
 		WARNING_MSG(fmt::format("{}::onGetCell(): Automatically destroy cell! id={}.\n",
 			this->scriptName(), this->id()));
@@ -1247,13 +1250,7 @@ void Entity::loseCell()
 	if (!isDestroyed())
 		invokeWriteToDBCallback(archive.callback, false);
 
-	if (!isDestroyed() && hasFlags(ENTITY_FLAGS_DESTROY_AFTER_GETCELL))
-	{
-		WARNING_MSG(fmt::format("{}::onLoseCell(): Automatically destroy! id={}.\n",
-			this->scriptName(), this->id()));
-
-		destroy();
-	}
+	finishPendingDestroy();
 
 	Py_DECREF(this);
 }
@@ -1954,7 +1951,7 @@ PyObject* Entity::createCellEntity(PyObject* pyobj)
 		return nullptr;
 	}
 
-	if(creatingCell_ || createdSpace_ || this->cellEntityCall())
+	if(creatingCell_ || createdSpace_ || pendingDestroy_ || this->cellEntityCall())
 	{
 		PyErr_Format(PyExc_AssertionError, "%s::createCellEntity: %d has a cell!\n", 
 			scriptName(), id());
@@ -2018,7 +2015,7 @@ PyObject* Entity::createCellEntityInNewSpace(PyObject* pyIndex)
 		return nullptr;
 	}	
 
-	if(creatingCell_ || createdSpace_ || this->cellEntityCall() != NULL)
+	if(creatingCell_ || createdSpace_ || pendingDestroy_ || this->cellEntityCall() != NULL)
 	{
 		PyErr_Format(PyExc_AssertionError, "%s::createCellEntityInNewSpace: %d in space!\n", 
 			scriptName(), id());
@@ -2028,9 +2025,17 @@ PyObject* Entity::createCellEntityInNewSpace(PyObject* pyIndex)
 
 	// 序列化期间阻止重复创建；请求未交给网络层时允许脚本立即重试。
 	createdSpace_ = true;
+	creatingCell_ = true;
 	if (!Baseapp::getSingleton().createCellEntityInNewSpace(this, cellappIndex))
 	{
+		creatingCell_ = false;
 		createdSpace_ = false;
+		if (pendingDestroy_)
+		{
+			auto* error = PyErr_GetRaisedException();
+			finishPendingDestroy();
+			PyErr_SetRaisedException(error);
+		}
 		return nullptr;
 	}
 	S_Return;
@@ -2754,8 +2759,8 @@ bool Entity::prepareLegacyTeleportRecovery(const CellRecovery::LostReal& loss)
 	}
 
 	S_RELEASE(cellEntityCall_);
-	if (destroyCellAfterHandoff_)
-		addFlags(ENTITY_FLAGS_DESTROY_AFTER_GETCELL);
+	if (destroyCellAfterHandoff_ && !pendingDestroy_)
+		pendingDestroy_ = DestroyOptions{false, hasDB()};
 	onCellAppDeath(true);
 	installCellDataAttr(decoded.get());
 	return !isDestroyed();

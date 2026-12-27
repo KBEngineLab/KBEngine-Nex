@@ -38,6 +38,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "server/cell_handoff.h"
 #include "server/cell_recovery.h"
 #include "server/teleport_status.h"
+#include <optional>
 	
 namespace KBEngine{
 
@@ -205,11 +206,6 @@ public:
 	*/
 	void onDestroy(bool callScript);
 
-	/**
-		销毁base内部通知
-	*/
-	bool onDestroyEntity(bool deleteFromDB, bool writeToDB);
-
 	/** 
 		为一个baseEntity在指定的cell上创建一个cellEntity 
 	*/
@@ -352,6 +348,14 @@ protected:
 		从db擦除在线log
 	*/
 	void eraseEntityLog();
+	struct DestroyOptions
+	{
+		bool deleteFromDB;
+		bool writeToDB;
+	};
+	bool requestDestroy(DestroyOptions options);
+	void finishPendingDestroy();
+	std::optional<DestroyOptions> pendingDestroy_;
 
 protected:
 	// 这个entity的客户端entitycall cellapp entitycall
