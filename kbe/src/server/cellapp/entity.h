@@ -409,7 +409,7 @@ public:
 		entity获得随机点 
 	*/
 	bool getRandomPoints(std::vector<Position3D>& outPoints, const Position3D& centerPos, float maxRadius, uint32 maxPoints, int8 layer);
-	PyObject* pyGetRandomPoints(PyObject*, float, uint32, int8);
+	PyObject* pyGetRandomPoints(PyObject*, float, PyObject*, int8);
 
 	/** 
 		entity移动到某个点 

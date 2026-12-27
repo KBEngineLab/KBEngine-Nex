@@ -79,6 +79,21 @@ bool parseUnsigned(PyObject* value, T& out)
 	return true;
 }
 
+template<class T>
+bool parseBoundedUnsigned(PyObject* value, T& out, T maximum, const char* name)
+{
+	T parsed;
+	if (!parseUnsigned(value, parsed))
+		return false;
+	if (parsed > maximum)
+	{
+		PyErr_Format(PyExc_ValueError, "%s must not exceed %llu", name, static_cast<unsigned long long>(maximum));
+		return false;
+	}
+	out = parsed;
+	return true;
+}
+
 // FASTCALL 借用的参数只在调用期间有效。关键字值紧随位置参数，names 只包含名称。
 struct Args
 {

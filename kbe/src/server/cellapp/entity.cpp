@@ -3627,8 +3627,14 @@ bool Entity::getRandomPoints(std::vector<Position3D>& outPoints, const Position3
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Entity::pyGetRandomPoints(PyObject_ptr pyCenterPos, float maxRadius, uint32 maxPoints, int8 layer)
+PyObject* Entity::pyGetRandomPoints(PyObject_ptr pyCenterPos, float maxRadius, PyObject* pyMaxPoints, int8 layer)
 {
+	// 导航采样和 Python 列表构造都在主线程完成，限制单次请求的工作量，不能只检查 uint32 溢出。
+	constexpr uint32 maxPointsPerQuery = 4096;
+	uint32 maxPoints;
+	if (!script::parseBoundedUnsigned(pyMaxPoints, maxPoints, maxPointsPerQuery, "maxPoints"))
+		return nullptr;
+
 	Position3D centerPos;
 	if (!script::ScriptVector3::convertPyObjectToVector3(centerPos, pyCenterPos))
 		return nullptr;

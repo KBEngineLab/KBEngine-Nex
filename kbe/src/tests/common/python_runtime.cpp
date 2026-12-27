@@ -84,6 +84,34 @@ bool checkUnsignedIdentifiers()
 	return underflow && overflow && typeError && valid;
 }
 
+bool checkRandomPointCount()
+{
+	using namespace KBEngine::script;
+	PyObject* names = Py_BuildValue("(ss)", "layer", "maxPoints");
+	PyObject* values[] = {Py_None, PyFloat_FromDouble(1), PyLong_FromLong(0), nullptr};
+	const Args args{values, 2, names};
+	const auto check = [&](long long input, PyObject* error) {
+		values[3] = PyLong_FromLongLong(input);
+		PyObject *center, *count;
+		float radius;
+		unsigned char layer;
+		uint32_t result = 7;
+		const bool ok = args.parse(sig::getRandomPoints, &center, &radius, &count, &layer) &&
+			parseBoundedUnsigned(count, result, uint32_t{4096}, "maxPoints");
+		const bool valid = error ? !ok && PyErr_ExceptionMatches(error) && result == 7 :
+			ok && result == input;
+		PyErr_Clear();
+		Py_DECREF(values[3]);
+		return valid;
+	};
+	const bool valid = check(-1, PyExc_OverflowError) && check(1LL << 32, PyExc_OverflowError) &&
+		check(4097, PyExc_ValueError) && check(4096, nullptr) && check(0, nullptr);
+	Py_DECREF(names);
+	Py_DECREF(values[1]);
+	Py_DECREF(values[2]);
+	return valid;
+}
+
 bool checkStreamRollback()
 {
 	ScriptStdOut::installScript(nullptr);
@@ -214,7 +242,7 @@ int main(int argc, char** argv)
 
 	const bool modules = Py_Version == PY_VERSION_HEX &&
 		PyRun_SimpleString("import _ctypes, _decimal, _sqlite3, _ssl, _zstd, cProfile, pickle\n") == 0;
-	const bool bindings = modules && checkBindings() && checkUnsignedIdentifiers();
+	const bool bindings = modules && checkBindings() && checkUnsignedIdentifiers() && checkRandomPointCount();
 	const bool pickle = modules && checkPickle();
 	const bool vectorView = pickle && checkVectorView();
 	Pickler::finalise();

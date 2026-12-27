@@ -75,7 +75,7 @@ KBE_SIGNATURE(navigate, "OffffbbO:navigate", "destination", "velocity", "distanc
 KBE_SIGNATURE(navigateToDetour, "OffffbbO:navigateToDetour", "destination", "velocity", "distance", "maxMoveDistance", "maxSearchDistance", "faceMovement", "layer", "userData")
 KBE_SIGNATURE(setNavigationBlockCollider, "OO:setNavigationBlockCollider", "shape", "size")
 KBE_SIGNATURE(setNavigationAvoidCollider, "ff:setNavigationAvoidCollider", "radius", "height")
-KBE_SIGNATURE(getRandomPoints, "OfIb:getRandomPoints", "centerPos", "maxRadius", "maxPoints", "layer")
+KBE_SIGNATURE(getRandomPoints, "OfOb:getRandomPoints", "centerPos", "maxRadius", "maxPoints", "layer")
 KBE_SIGNATURE(moveToPoint, "OffOii:moveToPoint", "destination", "velocity", "distance", "userData", "faceMovement", "moveVertically")
 KBE_SIGNATURE(moveToEntity, "iffOii|O:moveToEntity", "destEntityID", "velocity", "distance", "userData", "faceMovement", "moveVertically", "offsetPos")
 KBE_SIGNATURE(accelerate, "sf:accelerate", "accelerateType", "acceleration")
