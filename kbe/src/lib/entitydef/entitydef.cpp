@@ -2564,7 +2564,7 @@ bool EntityDef::installScript(PyObject* mod)
 		return true;
 
 	script::PyMemoryStream::installScript(NULL);
-	APPEND_SCRIPT_MODULE_METHOD(mod, MemoryStream, script::PyMemoryStream::py_new, METH_VARARGS, 0);
+	APPEND_SCRIPT_MODULE_METHOD(mod, MemoryStream, script::PyMemoryStream::py_new, METH_NOARGS, 0);
 
 	EntityCall::installScript(NULL);
 	FixedArray::installScript(NULL);

@@ -59,9 +59,9 @@ bool isCurrentCellChannel(Network::Channel* channel, const EntityCall* cell)
 }
 
 ENTITY_METHOD_DECLARE_BEGIN(Baseapp, Entity)
-SCRIPT_METHOD_DECLARE("createCellEntity",				createCellEntity,				METH_VARARGS,			0)
-SCRIPT_METHOD_DECLARE("createCellEntityInNewSpace",		createCellEntityInNewSpace,		METH_VARARGS,			0)
-SCRIPT_METHOD_DECLARE("destroyCellEntity",				pyDestroyCellEntity,			METH_VARARGS,			0)
+SCRIPT_TYPED_METHOD("createCellEntity", createCellEntity, createCellEntity)
+SCRIPT_TYPED_METHOD("createCellEntityInNewSpace", createCellEntityInNewSpace, createCellEntityInNewSpace)
+SCRIPT_NOARGS_METHOD("destroyCellEntity", pyDestroyCellEntity)
 ENTITY_METHOD_DECLARE_END()
 
 SCRIPT_MEMBER_DECLARE_BEGIN(Entity)
@@ -126,19 +126,19 @@ Entity::~Entity()
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Entity::__py_pyRegisterEvent(PyObject* self, PyObject* args)
+PyObject* Entity::__py_pyRegisterEvent(PyObject* self, const script::Args& args)
 {
 	return EntityEvents::pyRegister(self, args);
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Entity::__py_pyDeregisterEvent(PyObject* self, PyObject* args)
+PyObject* Entity::__py_pyDeregisterEvent(PyObject* self, const script::Args& args)
 {
 	return EntityEvents::pyDeregister(self, args);
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Entity::__py_pyFireEvent(PyObject* self, PyObject* args)
+PyObject* Entity::__py_pyFireEvent(PyObject* self, const script::Args& args)
 {
 	return EntityEvents::pyFire(self, args);
 }
@@ -682,8 +682,7 @@ PyObject* Entity::pyDestroyCellEntity()
 		PyErr_Format(PyExc_AssertionError, "%s::destroyCellEntity: id:%i no cell! creatingCell=%s\n", 
 			this->scriptName(), this->id(),
 			creatingCell_ ? "true" : "false");
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 	else
 		destroyCellEntity();
@@ -692,7 +691,7 @@ PyObject* Entity::pyDestroyCellEntity()
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Entity::__py_pyDestroyEntity(PyObject* self, PyObject* args, PyObject * kwargs)
+PyObject* Entity::__py_pyDestroyEntity(PyObject* self, const script::Args& args)
 {
 	Entity* pobj = static_cast<Entity*>(self);
 
@@ -701,24 +700,14 @@ PyObject* Entity::__py_pyDestroyEntity(PyObject* self, PyObject* args, PyObject 
 		PyErr_Format(PyExc_AssertionError,
 			"%s::destroy(): %d initing, reject the request!\n",	
 			pobj->scriptName(), pobj->id());
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
-
-	static char * keywords[] =
-	{
-		const_cast<char *> ("deleteFromDB"),
-		const_cast<char *> ("writeToDB"),
-		NULL
-	};
 
 	if(pobj->isDestroyed())	
 	{
 		PyErr_Format(PyExc_AssertionError, "%s::destroy: %d is destroyed!\n",
 			pobj->scriptName(), pobj->id());
-
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
 	if (pobj->creatingCell())
@@ -734,29 +723,22 @@ PyObject* Entity::__py_pyDestroyEntity(PyObject* self, PyObject* args, PyObject 
 	{
 		PyErr_Format(PyExc_Exception, "%s::destroy: id:%i has cell, please destroyCellEntity() first!\n",
 			pobj->scriptName(), pobj->id());
-
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
 	PyObject* pyDeleteFromDB = NULL;
 	PyObject* pyWriteToDB = NULL;
 
-	if (!PyArg_ParseTupleAndKeywords(args, kwargs, "|OO", 
-		keywords, &pyDeleteFromDB, &pyWriteToDB))
-	{
-		PyErr_Format(PyExc_AssertionError, "%s::destroy: %d ParseTupleAndKeywords(deleteFromDB, &writeToDB) error!\n",
-			pobj->scriptName(), pobj->id());
+	if (!args.parse(script::sig::destroy, &pyDeleteFromDB, &pyWriteToDB))
+		return nullptr;
 
-		PyErr_PrintEx(0);
-		return NULL;
-	}
-
-	bool deleteFromDB = (pyDeleteFromDB != NULL) ? 
-		(PyObject_IsTrue(pyDeleteFromDB) ? true : false) : false; 
-
-	bool writeToDB = (pyWriteToDB != NULL) ? 
-		(PyObject_IsTrue(pyWriteToDB) ? true : false) : pobj->hasDB();
+	// __bool__ 抛异常时返回 -1，不能将它当成删除或写库指令。
+	const int deleteFromDB = pyDeleteFromDB ? PyObject_IsTrue(pyDeleteFromDB) : 0;
+	if (deleteFromDB < 0)
+		return nullptr;
+	const int writeToDB = pyWriteToDB ? PyObject_IsTrue(pyWriteToDB) : pobj->hasDB();
+	if (writeToDB < 0)
+		return nullptr;
 
 	if(deleteFromDB || writeToDB)
 	{
@@ -767,13 +749,11 @@ PyObject* Entity::__py_pyDestroyEntity(PyObject* self, PyObject* args, PyObject 
 			PyErr_Format(PyExc_AssertionError, "%s::destroy: id:%i has db, current dbid is 0. "
 				"please wait for dbmgr to processing!\n", 
 				pobj->scriptName(), pobj->id());
-
-			PyErr_PrintEx(0);
-			return NULL;
+			return nullptr;
 		}
 	}
 
-	pobj->onDestroyEntity(deleteFromDB, writeToDB);
+	pobj->onDestroyEntity(deleteFromDB != 0, writeToDB != 0);
 	pobj->destroyEntity();
 
 	S_Return;
@@ -964,7 +944,7 @@ void Entity::onCreateCellFailure(void)
 	SCOPED_PROFILE(SCRIPTCALL_PROFILE);
 
 	creatingCell_ = false;
-	if (!inRestore_ && !cellEntityCall() && ServerConfig::getSingleton().getCellAppMgr().cellappmgr_space_partitioning_enabled)
+	if (!inRestore_ && !cellEntityCall())
 		createdSpace_ = false;
 	cellBackupWait_ = {};
 
@@ -1477,7 +1457,10 @@ std::unique_ptr<CellRecovery::CellBackup> Entity::decodeRecoveryCellBackup(Memor
 	Vector3 position;
 	if (!script::ScriptVector3::convertPyObjectToVector3(position, PyDict_GetItemString(decoded.get(), "position")) ||
 		!std::isfinite(position.x) || !std::isfinite(position.z))
+	{
+		SCRIPT_ERROR_CHECK();
 		return nullptr;
+	}
 	auto backup = std::make_unique<CellRecovery::CellBackup>();
 	backup->process = process;
 	backup->data.assign(data, data + length);
@@ -1976,8 +1959,7 @@ PyObject* Entity::createCellEntity(PyObject* pyobj)
 	{
 		PyErr_Format(PyExc_AssertionError, "%s::createCellEntity: %d is destroyed!\n",
 			scriptName(), id());
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	if(Baseapp::getSingleton().findEntity(id()) == NULL)
@@ -1985,17 +1967,15 @@ PyObject* Entity::createCellEntity(PyObject* pyobj)
 		PyErr_Format(PyExc_AssertionError, "%s::createCellEntity: %d not found!\n", 
 			scriptName(), id());
 
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
-	if(creatingCell_ || this->cellEntityCall())
+	if(creatingCell_ || createdSpace_ || this->cellEntityCall())
 	{
 		PyErr_Format(PyExc_AssertionError, "%s::createCellEntity: %d has a cell!\n", 
 			scriptName(), id());
 
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	if(!PyObject_TypeCheck(pyobj, EntityCall::getScriptType()))
@@ -2003,8 +1983,7 @@ PyObject* Entity::createCellEntity(PyObject* pyobj)
 		PyErr_Format(PyExc_TypeError, "create %s arg1 is not cellEntityCall!", 
 			this->scriptName());
 
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 	
 	EntityCallAbstract* cellEntityCall = static_cast<EntityCallAbstract*>(pyobj);
@@ -2014,8 +1993,7 @@ PyObject* Entity::createCellEntity(PyObject* pyobj)
 		PyErr_Format(PyExc_TypeError, "create %s arg1 is not a cell EntityCall!",
 			this->scriptName());
 
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 	
 	creatingCell_ = true;
@@ -2042,27 +2020,35 @@ void Entity::restoreCell(EntityCallAbstract* cellEntityCall, COMPONENT_ID lostCe
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Entity::createCellEntityInNewSpace(PyObject* args)
+PyObject* Entity::createCellEntityInNewSpace(PyObject* pyIndex)
 {
+	// None 和 0 均由 CellAppMgr 自动选择。__index__ 可以重入脚本，状态检查必须在其后。
+	uint32 cellappIndex = 0;
+	if (pyIndex != Py_None && !script::parseUnsigned(pyIndex, cellappIndex))
+		return nullptr;
+
 	if(isDestroyed())
 	{
 		PyErr_Format(PyExc_AssertionError, "%s::createCellEntityInNewSpace: %d is destroyed!\n",
 			scriptName(), id());
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}	
 
-	if(createdSpace_ || this->cellEntityCall() != NULL)
+	if(creatingCell_ || createdSpace_ || this->cellEntityCall() != NULL)
 	{
 		PyErr_Format(PyExc_AssertionError, "%s::createCellEntityInNewSpace: %d in space!\n", 
 			scriptName(), id());
 
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
+	// 序列化期间阻止重复创建；请求未交给网络层时允许脚本立即重试。
 	createdSpace_ = true;
-	Baseapp::getSingleton().createCellEntityInNewSpace(this, args);
+	if (!Baseapp::getSingleton().createCellEntityInNewSpace(this, cellappIndex))
+	{
+		createdSpace_ = false;
+		return nullptr;
+	}
 	S_Return;
 }
 

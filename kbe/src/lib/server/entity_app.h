@@ -23,6 +23,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 
 // common include
 #include "pyscript/py_gc.h"
+#include "pyscript/py_resource.h"
 #include "pyscript/script.h"
 #include "pyscript/pyprofile.h"
 #include "pyscript/pyprofile_handler.h"
@@ -142,6 +143,30 @@ public:
 	E* createEntity(const char* entityType, PyObject* params,
 		bool isInitializeScript = true, ENTITY_ID eid = 0, bool initProperty = true);
 
+	static bool validateCreateParams(PyObject*& params)
+	{
+		if (params == Py_None)
+			params = nullptr;
+		if (params && !PyDict_Check(params))
+		{
+			PyErr_SetString(PyExc_TypeError, "entity params must be a dict or None");
+			return false;
+		}
+		return true;
+	}
+
+	static bool validateCreateArgs(PyObject*& params, PyObject*& callback)
+	{
+		if (callback == Py_None)
+			callback = nullptr;
+		if (callback && !PyCallable_Check(callback))
+		{
+			PyErr_SetString(PyExc_TypeError, "entity callback must be callable or None");
+			return false;
+		}
+		return validateCreateParams(params);
+	}
+
 	virtual E* onCreateEntity(PyObject* pyEntity, ScriptDefModule* sm, ENTITY_ID eid);
 
 	/** 网络接口
@@ -190,18 +215,18 @@ public:
 		转发到 PythonApp 的自定义配置实现，确保 EntityApp 组件使用相同的类型和缺省值语义。
 		Forwards custom configuration reads to PythonApp so EntityApp components keep identical type/default semantics.
 	*/
-	static PyObject* __py_getCustomCfg(PyObject* self, PyObject* args);
+	static PyObject* __py_getCustomCfg(PyObject* self, const script::Args& args);
 
 	/**
 		设置脚本输出类型前缀
 	*/
-	static PyObject* __py_setScriptLogType(PyObject* self, PyObject* args);
+	static PyObject* __py_setScriptLogType(PyObject* self, const script::Args& args);
 
 	/**
 		获取watcher值
 	*/
-	static PyObject* __py_getWatcher(PyObject* self, PyObject* args);
-	static PyObject* __py_getWatcherDir(PyObject* self, PyObject* args);
+	static PyObject* __py_getWatcher(PyObject* self, const script::Args& args);
+	static PyObject* __py_getWatcherDir(PyObject* self, const script::Args& args);
 
 	/**
 		重新导入所有的脚本
@@ -212,27 +237,27 @@ public:
 	/**
 		通过相对路径获取资源的全路径
 	*/
-	static PyObject* __py_getResFullPath(PyObject* self, PyObject* args);
+	static PyObject* __py_getResFullPath(PyObject* self, const script::Args& args);
 
 	/**
 		通过相对路径判断资源是否存在
 	*/
-	static PyObject* __py_hasRes(PyObject* self, PyObject* args);
+	static PyObject* __py_hasRes(PyObject* self, const script::Args& args);
 
 	/**
 		open文件
 	*/
-	static PyObject* __py_kbeOpen(PyObject* self, PyObject* args);
+	static PyObject* __py_kbeOpen(PyObject* self, const script::Args& args);
 
 	/**
 		列出目录下所有文件
 	*/
-	static PyObject* __py_listPathRes(PyObject* self, PyObject* args);
+	static PyObject* __py_listPathRes(PyObject* self, const script::Args& args);
 
 	/**
 		匹配相对路径获得全路径 
 	*/
-	static PyObject* __py_matchPath(PyObject* self, PyObject* args);
+	static PyObject* __py_matchPath(PyObject* self, const script::Args& args);
 
 	/**
 		更新负载情况
@@ -494,38 +519,38 @@ bool EntityApp<E>::installPyModules()
 	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),	kbassert,			__py_assert,							METH_VARARGS,	0);
 	
 	// 向脚本注册app发布状态
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),	publish,			__py_getAppPublish,						METH_VARARGS,	0);
+	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(), publish, __py_getAppPublish, METH_NOARGS, 0);
 
 	// 获取只读的业务自定义配置
 	// Expose read-only project custom configuration.
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),	getCustomCfg,		__py_getCustomCfg,					METH_VARARGS,	0);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), getCustomCfg, __py_getCustomCfg);
 
 	// 注册设置脚本输出类型
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),	scriptLogType,		__py_setScriptLogType,					METH_VARARGS,	0);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), scriptLogType, __py_setScriptLogType);
 	
 	// 获得资源全路径
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),	getResFullPath,		__py_getResFullPath,					METH_VARARGS,	0);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), getResFullPath, __py_getResFullPath);
 
 	// 是否存在某个资源
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),	hasRes,				__py_hasRes,							METH_VARARGS,	0);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), hasRes, __py_hasRes);
 
 	// 打开一个文件
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),	open,				__py_kbeOpen,							METH_VARARGS,	0);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), open, __py_kbeOpen);
 
 	// 列出目录下所有文件
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),	listPathRes,		__py_listPathRes,						METH_VARARGS,	0);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), listPathRes, __py_listPathRes);
 
 	// 匹配相对路径获得全路径
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),	matchPath,			__py_matchPath,							METH_VARARGS,	0);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), matchPath, __py_matchPath);
 
 	// 获取watcher值
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),	getWatcher,			__py_getWatcher,						METH_VARARGS,	0);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), getWatcher, __py_getWatcher);
 
 	// 获取watcher目录
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),	getWatcherDir,		__py_getWatcherDir,						METH_VARARGS,	0);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), getWatcherDir, __py_getWatcherDir);
 
 	// debug追踪kbe封装的py对象计数
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),	debugTracing,		script::PyGC::__py_debugTracing,		METH_VARARGS,	0);
+	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(), debugTracing, script::PyGC::__py_debugTracing, METH_NOARGS, 0);
 
 	if(PyModule_AddIntConstant(this->getScript().getModule(), "LOG_TYPE_NORMAL", log4cxx::ScriptLevel::SCRIPT_INT))
 	{
@@ -848,30 +873,18 @@ PyObject* EntityApp<E>::__py_getAppPublish(PyObject* self, PyObject* args)
 }
 
 template<class E>
-PyObject* EntityApp<E>::__py_getCustomCfg(PyObject* self, PyObject* args)
+PyObject* EntityApp<E>::__py_getCustomCfg(PyObject* self, const script::Args& args)
 {
 	return PythonApp::__py_getCustomCfg(self, args);
 }
 
 template<class E>
-PyObject* EntityApp<E>::__py_getWatcher(PyObject* self, PyObject* args)
+PyObject* EntityApp<E>::__py_getWatcher(PyObject* self, const script::Args& args)
 {
-	int argCount = (int)PyTuple_Size(args);
-	if(argCount != 1)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::getWatcher(): args[strpath] error!");
-		PyErr_PrintEx(0);
-		return 0;
-	}
-	
 	char* path;
 
-	if(!PyArg_ParseTuple(args, "s", &path))
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::getWatcher(): args[strpath] error!");
-		PyErr_PrintEx(0);
-		return 0;
-	}
+	if (!args.parse(script::sig::getWatcher, &path))
+		return nullptr;
 
 	//DebugHelper::getSingleton().setScriptMsgType(type);
 
@@ -879,8 +892,7 @@ PyObject* EntityApp<E>::__py_getWatcher(PyObject* self, PyObject* args)
 	if(pWobj.get() == NULL)
 	{
 		PyErr_Format(PyExc_TypeError, "KBEngine::getWatcher(): not found watcher[%s]!", path);
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	WATCHER_VALUE_TYPE wtype = pWobj->getType();
@@ -993,24 +1005,12 @@ PyObject* EntityApp<E>::__py_getWatcher(PyObject* self, PyObject* args)
 }
 
 template<class E>
-PyObject* EntityApp<E>::__py_getWatcherDir(PyObject* self, PyObject* args)
+PyObject* EntityApp<E>::__py_getWatcherDir(PyObject* self, const script::Args& args)
 {
-	int argCount = (int)PyTuple_Size(args);
-	if(argCount != 1)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::getWatcherDir(): args[strpath] error!");
-		PyErr_PrintEx(0);
-		return 0;
-	}
-	
 	char* path;
 
-	if(!PyArg_ParseTuple(args, "s", &path))
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::getWatcherDir(): args[strpath] error!");
-		PyErr_PrintEx(0);
-		return 0;
-	}
+	if (!args.parse(script::sig::getWatcherDir, &path))
+		return nullptr;
 
 	std::vector<std::string> vec;
 	WatcherPaths::root().dirPath(path, vec);
@@ -1027,48 +1027,24 @@ PyObject* EntityApp<E>::__py_getWatcherDir(PyObject* self, PyObject* args)
 }
 
 template<class E>
-PyObject* EntityApp<E>::__py_setScriptLogType(PyObject* self, PyObject* args)
+PyObject* EntityApp<E>::__py_setScriptLogType(PyObject* self, const script::Args& args)
 {
-	int argCount = (int)PyTuple_Size(args);
-	if(argCount != 1)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::scriptLogType(): args error!");
-		PyErr_PrintEx(0);
-		return 0;
-	}
-
 	int type = -1;
 
-	if(!PyArg_ParseTuple(args, "i", &type))
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::scriptLogType(): args error!");
-		PyErr_PrintEx(0);
-		return 0;
-	}
+	if (!args.parse(script::sig::scriptLogType, &type))
+		return nullptr;
 
 	DebugHelper::getSingleton().setScriptMsgType(type);
 	S_Return;
 }
 
 template<class E>
-PyObject* EntityApp<E>::__py_getResFullPath(PyObject* self, PyObject* args)
+PyObject* EntityApp<E>::__py_getResFullPath(PyObject* self, const script::Args& args)
 {
-	int argCount = (int)PyTuple_Size(args);
-	if(argCount != 1)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::getResFullPath(): args error!");
-		PyErr_PrintEx(0);
-		return 0;
-	}
-
 	char* respath = NULL;
 
-	if(!PyArg_ParseTuple(args, "s", &respath))
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::getResFullPath(): args error!");
-		PyErr_PrintEx(0);
-		return 0;
-	}
+	if (!args.parse(script::sig::getResFullPath, &respath))
+		return nullptr;
 
 	if(!Resmgr::getSingleton().hasRes(respath))
 		return PyUnicode_FromString("");
@@ -1078,234 +1054,38 @@ PyObject* EntityApp<E>::__py_getResFullPath(PyObject* self, PyObject* args)
 }
 
 template<class E>
-PyObject* EntityApp<E>::__py_hasRes(PyObject* self, PyObject* args)
+PyObject* EntityApp<E>::__py_hasRes(PyObject* self, const script::Args& args)
 {
-	int argCount = (int)PyTuple_Size(args);
-	if(argCount != 1)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::hasRes(): args error!");
-		PyErr_PrintEx(0);
-		return 0;
-	}
-
 	char* respath = NULL;
 
-	if(!PyArg_ParseTuple(args, "s", &respath))
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::hasRes(): args error!");
-		PyErr_PrintEx(0);
-		return 0;
-	}
+	if (!args.parse(script::sig::hasRes, &respath))
+		return nullptr;
 
 	return PyBool_FromLong(Resmgr::getSingleton().hasRes(respath));
 }
 
 template<class E>
-PyObject* EntityApp<E>::__py_kbeOpen(PyObject* self, PyObject* args)
+PyObject* EntityApp<E>::__py_kbeOpen(PyObject* self, const script::Args& args)
 {
-	int argCount = (int)PyTuple_Size(args);
-	if(argCount < 1)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::open(): args error!");
-		PyErr_PrintEx(0);
-		return 0;
-	}
-
-	char* respath = NULL;
-	char* fargs = NULL;
-	char* encodingArg = NULL;
-
-	if(!PyArg_ParseTuple(args, "s|ss", &respath, &fargs, &encodingArg))
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::open(): args error!");
-		PyErr_PrintEx(0);
-		return 0;
-	}
-
-	std::string sfullpath = Resmgr::getSingleton().matchRes(respath);
-
-	PyObject *ioMod = PyImport_ImportModule("io");
-
-	// SCOPED_PROFILE(SCRIPTCALL_PROFILE);
-	PyObject *openedFile = NULL;
-	if (argCount > 1)
-	{
-		openedFile = PyObject_CallMethod(ioMod, const_cast<char*>("open"),
-			const_cast<char*>("ssis"),
-			const_cast<char*>(sfullpath.c_str()),
-			fargs,
-			-1,
-			encodingArg);
-	}
-	else
-	{
-		openedFile = PyObject_CallMethod(ioMod, const_cast<char*>("open"),
-			const_cast<char*>("s"),
-			const_cast<char*>(sfullpath.c_str()));
-	}
-
-	Py_DECREF(ioMod);
-	
-	if(openedFile == NULL)
-	{
-		SCRIPT_ERROR_CHECK();
-	}
-
-	return openedFile;
+	return script::openResource<true>(args);
 }
 
 template<class E>
-PyObject* EntityApp<E>::__py_matchPath(PyObject* self, PyObject* args)
+PyObject* EntityApp<E>::__py_matchPath(PyObject* self, const script::Args& args)
 {
-	int argCount = (int)PyTuple_Size(args);
-	if(argCount != 1)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::matchPath(): args error!");
-		PyErr_PrintEx(0);
-		return 0;
-	}
-
 	char* respath = NULL;
 
-	if(!PyArg_ParseTuple(args, "s", &respath))
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::matchPath(): args error!");
-		PyErr_PrintEx(0);
-		return 0;
-	}
+	if (!args.parse(script::sig::matchPath, &respath))
+		return nullptr;
 
 	std::string path = Resmgr::getSingleton().matchPath(respath);
 	return PyUnicode_FromStringAndSize(path.c_str(), path.size());
 }
 
 template<class E>
-PyObject* EntityApp<E>::__py_listPathRes(PyObject* self, PyObject* args)
+PyObject* EntityApp<E>::__py_listPathRes(PyObject* self, const script::Args& args)
 {
-	int argCount = (int)PyTuple_Size(args);
-	if(argCount < 1 || argCount > 2)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::listPathRes(): args[path, pathargs=\'*.*\'] error!");
-		PyErr_PrintEx(0);
-		return 0;
-	}
-
-	std::wstring wExtendName = L"*";
-	PyObject* pathobj = NULL;
-	PyObject* path_argsobj = NULL;
-
-	if(argCount == 1)
-	{
-		if(!PyArg_ParseTuple(args, "O", &pathobj))
-		{
-			PyErr_Format(PyExc_TypeError, "KBEngine::listPathRes(): args[path] error!");
-			PyErr_PrintEx(0);
-			return 0;
-		}
-	}
-	else
-	{
-		if(!PyArg_ParseTuple(args, "O|O", &pathobj, &path_argsobj))
-		{
-			PyErr_Format(PyExc_TypeError, "KBEngine::listPathRes(): args[path, pathargs=\'*.*\'] error!");
-			PyErr_PrintEx(0);
-			return 0;
-		}
-		
-		if(PyUnicode_Check(path_argsobj))
-		{
-			wchar_t* fargs = NULL;
-			fargs = PyUnicode_AsWideCharString(path_argsobj, NULL);
-			wExtendName = fargs;
-			PyMem_Free(fargs);
-		}
-		else
-		{
-			if(PySequence_Check(path_argsobj))
-			{
-				wExtendName = L"";
-				Py_ssize_t size = PySequence_Size(path_argsobj);
-				for(int i=0; i<size; ++i)
-				{
-					PyObject* pyobj = PySequence_GetItem(path_argsobj, i);
-					if(!PyUnicode_Check(pyobj))
-					{
-						PyErr_Format(PyExc_TypeError, "KBEngine::listPathRes(): args[path, pathargs=\'*.*\'] error!");
-						PyErr_PrintEx(0);
-						return 0;
-					}
-					
-					wchar_t* wtemp = NULL;
-					wtemp = PyUnicode_AsWideCharString(pyobj, NULL);
-					wExtendName += wtemp;
-					wExtendName += L"|";
-					PyMem_Free(wtemp);
-				}
-			}
-			else
-			{
-				PyErr_Format(PyExc_TypeError, "KBEngine::listPathRes(): args[pathargs] error!");
-				PyErr_PrintEx(0);
-				return 0;
-			}
-		}
-	}
-
-	if(!PyUnicode_Check(pathobj))
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::listPathRes(): args[path] error!");
-		PyErr_PrintEx(0);
-		return 0;
-	}
-
-	if(PyUnicode_GET_LENGTH(pathobj) == 0)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::listPathRes(): args[path] is NULL!");
-		PyErr_PrintEx(0);
-		return 0;
-	}
-
-	if(wExtendName.size() == 0)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::listPathRes(): args[pathargs] is NULL!");
-		PyErr_PrintEx(0);
-		return 0;
-	}
-
-	if(wExtendName[0] == '.')
-		wExtendName.erase(wExtendName.begin());
-
-	if(wExtendName.size() == 0)
-		wExtendName = L"*";
-
-	wchar_t* respath = PyUnicode_AsWideCharString(pathobj, NULL);
-	if(respath == NULL)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::listPathRes(): args[path] is NULL!");
-		PyErr_PrintEx(0);
-		return 0;
-	}
-
-	char* cpath = strutil::wchar2char(respath);
-	std::string foundPath = Resmgr::getSingleton().matchPath(cpath);
-	free(cpath);
-	PyMem_Free(respath);
-
-	respath = strutil::char2wchar(foundPath.c_str());
-
-	std::vector<std::wstring> results;
-	Resmgr::getSingleton().listPathRes(respath, wExtendName, results);
-	PyObject* pyresults = PyTuple_New(results.size());
-
-	std::vector<std::wstring>::iterator iter = results.begin();
-	int i = 0;
-
-	for(; iter != results.end(); ++iter)
-	{
-		PyTuple_SET_ITEM(pyresults, i++, PyUnicode_FromWideChar((*iter).c_str(), (*iter).size()));
-	}
-
-	free(respath);
-	return pyresults;
+	return script::listPathRes(args);
 }
 
 template<class E>

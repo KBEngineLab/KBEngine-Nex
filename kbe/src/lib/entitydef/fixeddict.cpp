@@ -50,10 +50,10 @@ PySequenceMethods FixedDict::mappingSequenceMethods =
 
 SCRIPT_METHOD_DECLARE_BEGIN(FixedDict)
 SCRIPT_METHOD_DECLARE("__reduce_ex__",				reduce_ex__,			METH_VARARGS,		0)
-SCRIPT_METHOD_DECLARE("has_key",					has_key,				METH_VARARGS,		0)
-SCRIPT_METHOD_DECLARE("keys",						keys,					METH_VARARGS,		0)
-SCRIPT_METHOD_DECLARE("values",						values,					METH_VARARGS,		0)
-SCRIPT_METHOD_DECLARE("items",						items,					METH_VARARGS,		0)
+SCRIPT_FAST_METHOD("has_key", __py_has_key)
+SCRIPT_METHOD_DECLARE("keys", keys, METH_NOARGS, 0)
+SCRIPT_METHOD_DECLARE("values", values, METH_NOARGS, 0)
+SCRIPT_METHOD_DECLARE("items", items, METH_NOARGS, 0)
 SCRIPT_METHOD_DECLARE_END()
 
 

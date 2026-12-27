@@ -39,12 +39,12 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 namespace KBEngine{
 
 SCRIPT_METHOD_DECLARE_BEGIN(Proxy)
-SCRIPT_METHOD_DECLARE("giveClientTo",					pyGiveClientTo,					METH_VARARGS,			0)
-SCRIPT_METHOD_DECLARE("getClientType",					pyGetClientType,				METH_VARARGS,			0)
-SCRIPT_METHOD_DECLARE("getClientDatas",					pyGetClientDatas,				METH_VARARGS,			0)
-SCRIPT_METHOD_DECLARE("streamStringToClient",			pyStreamStringToClient,			METH_VARARGS,			0)
-SCRIPT_METHOD_DECLARE("streamFileToClient",				pyStreamFileToClient,			METH_VARARGS,			0)
-SCRIPT_METHOD_DECLARE("disconnect",						pyDisconnect,					METH_VARARGS,			0)
+SCRIPT_TYPED_METHOD("giveClientTo", pyGiveClientTo, giveClientTo)
+SCRIPT_NOARGS_METHOD("getClientType", pyGetClientType)
+SCRIPT_NOARGS_METHOD("getClientDatas", pyGetClientDatas)
+SCRIPT_FAST_METHOD("streamStringToClient", __py_pyStreamStringToClient)
+SCRIPT_FAST_METHOD("streamFileToClient", __py_pyStreamFileToClient)
+SCRIPT_NOARGS_METHOD("disconnect", pyDisconnect)
 SCRIPT_METHOD_DECLARE_END()
 
 SCRIPT_MEMBER_DECLARE_BEGIN(Proxy)
@@ -306,18 +306,14 @@ PyObject* Proxy::pyGiveClientTo(PyObject* pyOterProxy)
 	{
 		PyErr_Format(PyExc_AssertionError, "%s: %d is destroyed!\n",
 			scriptName(), id());		
-		PyErr_PrintEx(0);
-
-		return 0;
+		return nullptr;
 	}
 
 	if (pyOterProxy == NULL || !PyObject_TypeCheck(pyOterProxy, Proxy::getScriptType()))
 	{
 		PyErr_Format(PyExc_AssertionError, "%s[%d]::giveClientTo: arg1 not is Proxy!\n",
 			scriptName(), id());
-		PyErr_PrintEx(0);
-
-		return 0;
+		return nullptr;
 	}
 
 	// 如果为None 则设置为NULL
@@ -594,79 +590,33 @@ PyObject* Proxy::pyGetClientEnabled()
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Proxy::__py_pyStreamFileToClient(PyObject* self, PyObject* args)
+PyObject* Proxy::__py_pyStreamFileToClient(PyObject* self, const script::Args& args)
 {
-	Py_ssize_t currargsSize = PyTuple_Size(args);
 	Proxy* pobj = static_cast<Proxy*>(self);
 
 	if(pobj->clientEntityCall() == NULL)
 	{
 		PyErr_Format(PyExc_AssertionError,
-						"Proxy::streamStringToClient: has no client.");
-		PyErr_PrintEx(0);
-		return NULL;
+						"Proxy::streamFileToClient: has no client.");
+		return nullptr;
 	}
 
-	if(currargsSize > 3 || currargsSize == 0)
-	{
-		PyErr_Format(PyExc_AssertionError,
-						"Proxy::streamFileToClient: args max require 3, gived %d! is script[%s].\n",
-			currargsSize, pobj->scriptName());
-		PyErr_PrintEx(0);
-		return NULL;
-	}
-
-	PyObject* pyResourceName = NULL;
-	PyObject* pyDesc = NULL;
-	int16 id = -1;
-
-	if(currargsSize == 1)
-	{
-		if(!PyArg_ParseTuple(args, "O", &pyResourceName))
-		{
-			PyErr_Format(PyExc_TypeError, "Proxy::streamFileToClient: args error!");
-			PyErr_PrintEx(0);
-			return NULL;
-		}
-	}
-	else if(currargsSize == 2)
-	{
-		if(!PyArg_ParseTuple(args, "O|O", &pyResourceName, &pyDesc))
-		{
-			PyErr_Format(PyExc_TypeError, "Proxy::streamFileToClient: args error!");
-			PyErr_PrintEx(0);
-			return NULL;
-		}
-	}
-	else if(currargsSize == 3)
-	{
-		if(!PyArg_ParseTuple(args, "O|O|H", &pyResourceName, &pyDesc, &id))
-		{
-			PyErr_Format(PyExc_TypeError, "Proxy::streamFileToClient: args error!");
-			PyErr_PrintEx(0);
-			return NULL;
-		}
-	}
-
-	const char* pDescr = NULL;
-
-	if (pyDesc)
-	{
-		pDescr = PyUnicode_AsUTF8AndSize(pyDesc, NULL);
-	}
+	PyObject* pyResourceName;
+	const char* pDescr = nullptr;
+	uint16 rawID = static_cast<uint16>(-1);
+	if (!args.parse(script::sig::streamFileToClient, &pyResourceName, &pDescr, &rawID))
+		return nullptr;
 
 	if(pDescr && strlen(pDescr) > 255)
 	{
-		PyErr_Format(PyExc_TypeError, "Proxy::streamFileToClient: the descr-size(%d > 255)!", 
+		PyErr_Format(PyExc_TypeError, "Proxy::streamFileToClient: the descr-size(%zu > 255)!",
 			strlen(pDescr));
-
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
 	int16 rid = pobj->streamFileToClient(pyResourceName, 
 							(pDescr == NULL ? "" : pDescr),  
-							id);
+							static_cast<int16>(rawID));
 
 	return PyLong_FromLong(rid);
 }
@@ -683,74 +633,29 @@ int16 Proxy::streamFileToClient(PyObjectPtr objptr,
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Proxy::__py_pyStreamStringToClient(PyObject* self, PyObject* args)
+PyObject* Proxy::__py_pyStreamStringToClient(PyObject* self, const script::Args& args)
 {
-	Py_ssize_t currargsSize = PyTuple_Size(args);
 	Proxy* pobj = static_cast<Proxy*>(self);
 
 	if(pobj->clientEntityCall() == NULL)
 	{
 		PyErr_Format(PyExc_AssertionError,
 						"Proxy::streamStringToClient: has no client.");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
-	if(currargsSize > 3 || currargsSize == 0)
-	{
-		PyErr_Format(PyExc_AssertionError,
-						"Proxy::streamStringToClient: args max require 3, gived %d! is script[%s].\n",
-			currargsSize, pobj->scriptName());
-		PyErr_PrintEx(0);
-		return NULL;
-	}
-
-	PyObject* pyData = NULL;
-	PyObject* pyDesc = NULL;
-	int16 id = -1;
-
-	if(currargsSize == 1)
-	{
-		if(!PyArg_ParseTuple(args, "O", &pyData))
-		{
-			PyErr_Format(PyExc_TypeError, "Proxy::streamStringToClient: args error!");
-			PyErr_PrintEx(0);
-			return NULL;
-		}
-	}
-	else if(currargsSize == 2)
-	{
-		if(!PyArg_ParseTuple(args, "O|O", &pyData, &pyDesc))
-		{
-			PyErr_Format(PyExc_TypeError, "Proxy::streamStringToClient: args error!");
-			PyErr_PrintEx(0);
-			return NULL;
-		}
-	}
-	else if(currargsSize == 3)
-	{
-		if(!PyArg_ParseTuple(args, "O|O|H", &pyData, &pyDesc, &id))
-		{
-			PyErr_Format(PyExc_TypeError, "Proxy::streamStringToClient: args error!");
-			PyErr_PrintEx(0);
-			return NULL;
-		}
-	}
-
-	const char* pDescr = NULL;
-
-	if (pyDesc)
-	{
-		pDescr = PyUnicode_AsUTF8AndSize(pyDesc, NULL);
-	}
+	PyObject* pyData;
+	const char* pDescr = nullptr;
+	uint16 rawID = static_cast<uint16>(-1);
+	if (!args.parse(script::sig::streamStringToClient, &pyData, &pDescr, &rawID))
+		return nullptr;
+	const int16 id = static_cast<int16>(rawID);
 
 	if(pDescr && strlen(pDescr) > 255)
 	{
-		PyErr_Format(PyExc_TypeError, "Proxy::streamFileToClient: the descr-size(%d > 255)!", 
+		PyErr_Format(PyExc_TypeError, "Proxy::streamStringToClient: the descr-size(%zu > 255)!",
 			strlen(pDescr));
-
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
 	int16 rid = pobj->streamStringToClient(pyData, 

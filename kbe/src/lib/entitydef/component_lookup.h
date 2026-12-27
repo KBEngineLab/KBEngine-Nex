@@ -5,10 +5,10 @@
 
 namespace KBEngine { namespace ComponentLookup {
 
-inline bool parse(PyObject* args, const char*& name, int& all)
+inline bool parse(const script::Args& args, const char*& name, int& all)
 {
 	all = 0;
-	return PyArg_ParseTuple(args, "s|p:getComponent", &name, &all) != 0;
+	return args.parse(script::sig::getComponent, &name, &all);
 }
 
 // 按类型匹配，按挂载名取值。同类型的多个挂载必须保留各自的实例或代理。

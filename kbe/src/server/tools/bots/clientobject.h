@@ -98,11 +98,11 @@ public:
 		return started;
 	}
 
-	DECLARE_PY_MOTHOD_ARG3(pySendMeasuredPosition, float, float, float);
-	DECLARE_PY_MOTHOD_ARG3(pyStageMeasuredPosition, float, float, float);
-	DECLARE_PY_MOTHOD_ARG0(pyReloginForTest);
-	DECLARE_PY_MOTHOD_ARG3(pyWatchMeasuredPosition, ENTITY_ID, float, float);
-	DECLARE_PY_MOTHOD_ARG0(pyReadMeasuredPositions);
+	PyObject* pySendMeasuredPosition(float, float, float);
+	PyObject* pyStageMeasuredPosition(float, float, float);
+	PyObject* pyReloginForTest();
+	PyObject* pyWatchMeasuredPosition(ENTITY_ID, float, float);
+	PyObject* pyReadMeasuredPositions();
 
 	virtual void onHelloCB_(Network::Channel* pChannel, const std::string& verInfo,
 		const std::string& scriptVerInfo, const std::string& protocolMD5, 

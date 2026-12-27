@@ -43,42 +43,27 @@ inline bool _delWatcher(std::string path)
 };
 
 //-------------------------------------------------------------------------------------
-static PyObject* addWatcher(PyObject* self, PyObject* args)
+static PyObject* addWatcher(PyObject* self, const script::Args& args)
 {
-	if(PyTuple_Size(args) != 3)
-	{
-		PyErr_Format(PyExc_Exception, "KBEngine::addWatcher: args error! "
-			"arg(watcherName, deftype[UINT32|STRING...], pyCallable).\n");
-		PyErr_PrintEx(0);
-		return NULL;
-	}
-
 	PyObject* pyName = NULL;
 	PyObject* pyType = NULL;
 	PyObject* pyObj = NULL;
 	
-	if(!PyArg_ParseTuple(args, "O|O|O", &pyName, &pyType, &pyObj))
-	{
-		PyErr_Format(PyExc_Exception, "KBEngine::addWatcher: args error! "
-			"arg(watcherPath, deftype[UINT32|STRING...], pyCallable).\n");
-		PyErr_PrintEx(0);
-		return NULL;
-	}
+	if (!args.parse(script::sig::addWatcher, &pyName, &pyType, &pyObj))
+		return nullptr;
 
 	if(!PyUnicode_Check(pyName))
 	{
 		PyErr_Format(PyExc_Exception, "KBEngine::addWatcher: args1 error! "
 			"arg=watcherPath\n");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
 	if(!PyUnicode_Check(pyType))
 	{
 		PyErr_Format(PyExc_Exception, "KBEngine::addWatcher: args2 error! "
 			"arg=deftype[UINT32|STRING...]\n");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
 	std::string watchername = PyUnicode_AsUTF8AndSize(pyName, NULL);
@@ -90,8 +75,7 @@ static PyObject* addWatcher(PyObject* self, PyObject* args)
 	{
 		PyErr_Format(PyExc_Exception, "Baseapp::addWatcher: args3 error! "
 			"arg=pyCallable.\n");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
 	pyObj1 = PyObject_CallFunction(pyObj, const_cast<char*>(""));
@@ -100,8 +84,7 @@ static PyObject* addWatcher(PyObject* self, PyObject* args)
 		PyErr_Clear();
 		PyErr_Format(PyExc_Exception, "Baseapp::addWatcher: return error for args3! "
 			"arg=pyCallable.\n");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 	
 	Py_INCREF(pyObj);
@@ -160,29 +143,17 @@ static PyObject* addWatcher(PyObject* self, PyObject* args)
 }
 
 //-------------------------------------------------------------------------------------
-static PyObject* delWatcher(PyObject* self, PyObject* args)
+static PyObject* delWatcher(PyObject* self, const script::Args& args)
 {
-	if(PyTuple_Size(args) != 1)
-	{
-		PyErr_Format(PyExc_Exception, "KBEngine::delWatcher: watcherName error!\n");
-		PyErr_PrintEx(0);
-		return NULL;
-	}
-
 	PyObject* pyName = NULL;
 	
-	if(!PyArg_ParseTuple(args, "O", &pyName))
-	{
-		PyErr_Format(PyExc_Exception, "KBEngine::delWatcher: watcherName error!\n");
-		PyErr_PrintEx(0);
-		return NULL;
-	}
+	if (!args.parse(script::sig::delWatcher, &pyName))
+		return nullptr;
 
 	if(!PyUnicode_Check(pyName))
 	{
 		PyErr_Format(PyExc_Exception, "KBEngine::delWatcher: watcherName error!\n");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
 	bool ret = _delWatcher(PyUnicode_AsUTF8AndSize(pyName, NULL));
@@ -199,8 +170,8 @@ static PyObject* delWatcher(PyObject* self, PyObject* args)
 bool initializePyWatcher(Script* pScript)
 {
 	// 注册产生uuid方法到py
-	APPEND_SCRIPT_MODULE_METHOD(pScript->getModule(),		addWatcher,			addWatcher,					METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(pScript->getModule(),		delWatcher,			delWatcher,					METH_VARARGS,			0);
+	APPEND_SCRIPT_FAST_METHOD(pScript->getModule(), addWatcher, addWatcher);
+	APPEND_SCRIPT_FAST_METHOD(pScript->getModule(), delWatcher, delWatcher);
 	return true;
 }
 

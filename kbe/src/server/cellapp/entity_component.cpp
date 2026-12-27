@@ -29,9 +29,9 @@ Cellapp 在本模块注册空间相关的组件接口，确保 real、ghost 与�
 Cellapp registers spatial component interfaces here so real, ghost, and client broadcast capabilities share one script type.
 */
 SCRIPT_METHOD_DECLARE_BEGIN(EntityComponent)
-SCRIPT_METHOD_DECLARE("addTimer", pyAddTimer, METH_VARARGS, 0)
-SCRIPT_METHOD_DECLARE("delTimer", pyDelTimer, METH_VARARGS, 0)
-SCRIPT_METHOD_DECLARE("clientEntity", pyClientEntity, METH_VARARGS, 0)
+SCRIPT_TYPED_METHOD("addTimer", pyAddTimer, addTimer)
+SCRIPT_TYPED_METHOD("delTimer", pyDelTimer, delTimer)
+SCRIPT_TYPED_METHOD("clientEntity", pyClientEntity, clientEntity)
 SCRIPT_METHOD_DECLARE_END()
 
 SCRIPT_GETSET_DECLARE_BEGIN(EntityComponent)

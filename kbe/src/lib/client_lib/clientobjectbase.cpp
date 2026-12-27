@@ -36,14 +36,14 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 namespace KBEngine{
 
 SCRIPT_METHOD_DECLARE_BEGIN(ClientObjectBase)
-SCRIPT_DIRECT_METHOD_DECLARE("getSpaceData",		__py_GetSpaceData,			METH_VARARGS,					0)
-SCRIPT_DIRECT_METHOD_DECLARE("callback",			__py_callback,				METH_VARARGS,					0)
-SCRIPT_DIRECT_METHOD_DECLARE("cancelCallback",		__py_cancelCallback,		METH_VARARGS,					0)
-SCRIPT_DIRECT_METHOD_DECLARE("getWatcher",			__py_getWatcher,			METH_VARARGS,					0)
-SCRIPT_DIRECT_METHOD_DECLARE("getWatcherDir",		__py_getWatcherDir,			METH_VARARGS,					0)
-SCRIPT_DIRECT_METHOD_DECLARE("disconnect",			__py_disconnect,			METH_VARARGS,					0)
+SCRIPT_FAST_METHOD("getSpaceData", __py_GetSpaceData)
+SCRIPT_FAST_METHOD("callback", __py_callback)
+SCRIPT_FAST_METHOD("cancelCallback", __py_cancelCallback)
+SCRIPT_FAST_METHOD("getWatcher", __py_getWatcher)
+SCRIPT_FAST_METHOD("getWatcherDir", __py_getWatcherDir)
+SCRIPT_FAST_METHOD("disconnect", __py_disconnect)
 SCRIPT_DIRECT_METHOD_DECLARE("kbassert",			__py_assert,				METH_VARARGS,					0)
-SCRIPT_DIRECT_METHOD_DECLARE("player",				__py_getPlayer,				METH_VARARGS,					0)
+SCRIPT_DIRECT_METHOD_DECLARE("player", __py_getPlayer, METH_NOARGS, 0)
 SCRIPT_METHOD_DECLARE_END()
 
 SCRIPT_MEMBER_DECLARE_BEGIN(ClientObjectBase)
@@ -350,30 +350,18 @@ void ClientObjectBase::handleTimers()
 }
 
 //-------------------------------------------------------------------------------------	
-PyObject* ClientObjectBase::__py_callback(PyObject* self, PyObject* args)
+PyObject* ClientObjectBase::__py_callback(PyObject* self, const script::Args& args)
 {
-	if(PyTuple_Size(args) != 2)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::callback: (argssize != (time, callback)) error!");
-		PyErr_PrintEx(0);
-		S_Return;
-	}
-	
 	float time = 0;
 	PyObject* pyCallback = NULL;
 
-	if(!PyArg_ParseTuple(args, "f|O",  &time, &pyCallback))
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::callback: args error!");
-		PyErr_PrintEx(0);
-		S_Return;
-	}
+	if (!args.parse(script::sig::callback, &time, &pyCallback))
+		return nullptr;
 
 	if(!PyCallable_Check(pyCallback))
 	{
 		PyErr_Format(PyExc_TypeError, "KBEngine::callback: invalid pycallback!");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 	
 	ClientObjectBase* pClientObjectBase = static_cast<ClientObjectBase*>(self);
@@ -383,25 +371,14 @@ PyObject* ClientObjectBase::__py_callback(PyObject* self, PyObject* args)
 }
 
 //-------------------------------------------------------------------------------------	
-PyObject* ClientObjectBase::__py_cancelCallback(PyObject* self, PyObject* args)
+PyObject* ClientObjectBase::__py_cancelCallback(PyObject* self, const script::Args& args)
 {
-	if(PyTuple_Size(args) != 1)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::cancelCallback: (argssize != (callbackID)) error!");
-		PyErr_PrintEx(0);
-		S_Return;
-	}
-	
 	ClientObjectBase* pClientObjectBase = static_cast<ClientObjectBase*>(self);
 
 	ScriptID id = 0;
 
-	if(!PyArg_ParseTuple(args, "i",  &id))
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::cancelCallback: args error!");
-		PyErr_PrintEx(0);
-		S_Return;
-	}
+	if (!args.parse(script::sig::cancelCallback, &id))
+		return nullptr;
 
 	pClientObjectBase->scriptCallbacks().delCallback(id);
 	S_Return;
@@ -2828,22 +2805,11 @@ void ClientObjectBase::delSpaceData(Network::Channel* pChannel, SPACE_ID spaceID
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* ClientObjectBase::__py_GetSpaceData(PyObject* self, PyObject* args)
+PyObject* ClientObjectBase::__py_GetSpaceData(PyObject* self, const script::Args& args)
 {
-	if(PyTuple_Size(args) != 1)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::getSpaceData: (argssize != (key)) error!");
-		PyErr_PrintEx(0);
-		S_Return
-	}
-	
 	char* key = NULL;
-	if(!PyArg_ParseTuple(args, "s",  &key))
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::getSpaceData: args error!");
-		PyErr_PrintEx(0);
-		S_Return
-	}
+	if (!args.parse(script::sig::clientGetSpaceData, &key))
+		return nullptr;
 	
 	ClientObjectBase* pClientObjectBase = static_cast<ClientObjectBase*>(self);
 
@@ -2860,24 +2826,12 @@ PyObject* ClientObjectBase::__py_GetSpaceData(PyObject* self, PyObject* args)
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* ClientObjectBase::__py_getWatcher(PyObject* self, PyObject* args)
+PyObject* ClientObjectBase::__py_getWatcher(PyObject* self, const script::Args& args)
 {
-	int argCount = (int)PyTuple_Size(args);
-	if(argCount != 1)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::getWatcher(): args[strpath] error!");
-		PyErr_PrintEx(0);
-		S_Return
-	}
-	
 	char* path;
 
-	if(!PyArg_ParseTuple(args, "s", &path))
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::getWatcher(): args[strpath] error!");
-		PyErr_PrintEx(0);
-		S_Return
-	}
+	if (!args.parse(script::sig::getWatcher, &path))
+		return nullptr;
 
 	//DebugHelper::getSingleton().setScriptMsgType(type);
 
@@ -2999,24 +2953,12 @@ PyObject* ClientObjectBase::__py_getWatcher(PyObject* self, PyObject* args)
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* ClientObjectBase::__py_getWatcherDir(PyObject* self, PyObject* args)
+PyObject* ClientObjectBase::__py_getWatcherDir(PyObject* self, const script::Args& args)
 {
-	int argCount = (int)PyTuple_Size(args);
-	if(argCount != 1)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::getWatcherDir(): args[strpath] error!");
-		PyErr_PrintEx(0);
-		S_Return
-	}
-	
 	char* path;
 
-	if(!PyArg_ParseTuple(args, "s", &path))
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::getWatcherDir(): args[strpath] error!");
-		PyErr_PrintEx(0);
-		S_Return
-	}
+	if (!args.parse(script::sig::getWatcherDir, &path))
+		return nullptr;
 
 	std::vector<std::string> vec;
 	WatcherPaths::root().dirPath(path, vec);
@@ -3033,26 +2975,17 @@ PyObject* ClientObjectBase::__py_getWatcherDir(PyObject* self, PyObject* args)
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* ClientObjectBase::__py_disconnect(PyObject* self, PyObject* args)
+PyObject* ClientObjectBase::__py_disconnect(PyObject* self, const script::Args& args)
 {
-	ClientObjectBase* pClientObjectBase = static_cast<ClientObjectBase*>(self);
-	pClientObjectBase->reset();
-	pClientObjectBase->canReset(true);
-
-	if(PyTuple_Size(args) == 1)
-	{
-		uint32 i = 0;
-		if(!PyArg_ParseTuple(args, "I", &i))
-		{
-			PyErr_Format(PyExc_TypeError, "KBEngine::disconnect(): args[lock_secs] error!");
-			PyErr_PrintEx(0);
-			S_Return
-		}
-
-		pClientObjectBase->locktime(timestamp() + stampsPerSecond() * i);
-	}
-
-	S_Return;
+	uint32 seconds = 0;
+	if (!args.parse(script::sig::disconnect, &seconds))
+		return nullptr;
+	auto* client = static_cast<ClientObjectBase*>(self);
+	client->reset();
+	client->canReset(true);
+	if (args.size())
+		client->locktime(timestamp() + stampsPerSecond() * seconds);
+	Py_RETURN_NONE;
 }
 
 //-------------------------------------------------------------------------------------

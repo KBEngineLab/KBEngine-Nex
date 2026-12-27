@@ -102,11 +102,11 @@ public:
 	/**
 		添加space的几何映射
 	*/
-	static PyObject* __py_AddSpaceGeometryMapping(PyObject* self, PyObject* args);
+	static PyObject* __py_AddSpaceGeometryMapping(PyObject* self, const script::Args& args);
 	bool addSpaceGeometryMapping(std::string respath, bool shouldLoadOnServer, const std::map< int, std::string >& params,
 		bool replaceMapping = false);
 	void invalidateNavigationBlockColliders();
-	static PyObject* __py_GetSpaceGeometryMapping(PyObject* self, PyObject* args);
+	static PyObject* __py_GetSpaceGeometryMapping(PyObject* self, const script::Args& args);
 	const std::string& getGeometryPath();
 	const std::string& getScriptModuleName() const { return scriptModuleName_; }
 	bool getViewerBounds(float& minimumX, float& minimumZ, float& maximumX, float& maximumZ,
@@ -193,9 +193,9 @@ public:
 	bool hasSpaceData(const std::string& key);
 	const std::string& getSpaceData(const std::string& key);
 	void onSpaceDataChanged(const std::string& key, const std::string& value, bool isdel);
-	static PyObject* __py_SetSpaceData(PyObject* self, PyObject* args);
-	static PyObject* __py_GetSpaceData(PyObject* self, PyObject* args);
-	static PyObject* __py_DelSpaceData(PyObject* self, PyObject* args);
+	static PyObject* __py_SetSpaceData(PyObject* self, const script::Args& args);
+	static PyObject* __py_GetSpaceData(PyObject* self, const script::Args& args);
+	static PyObject* __py_DelSpaceData(PyObject* self, const script::Args& args);
 
 	CoordinateSystem* pCoordinateSystem(){ return &coordinateSystem_; }
 

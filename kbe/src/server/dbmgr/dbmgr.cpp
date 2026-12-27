@@ -570,7 +570,7 @@ void Dbmgr::onInstallPyModules()
 		}
 	}
 
-	APPEND_SCRIPT_MODULE_METHOD(module,		executeRawDatabaseCommand,		__py_executeRawDatabaseCommand,		METH_VARARGS,	0);
+	APPEND_SCRIPT_FAST_METHOD(module, executeRawDatabaseCommand, __py_executeRawDatabaseCommand);
 }
 
 //-------------------------------------------------------------------------------------		
@@ -1220,46 +1220,26 @@ void Dbmgr::executeRawDatabaseCommand(Network::Channel* pChannel,
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Dbmgr::__py_executeRawDatabaseCommand(PyObject* self, PyObject* args)
+PyObject* Dbmgr::__py_executeRawDatabaseCommand(PyObject* self, const script::Args& args)
 {
-	int argCount = (int)PyTuple_Size(args);
-	PyObject* pycallback = NULL;
-	PyObject* pyDBInterfaceName = NULL;
-	int ret = 0;
+	PyObject* pycallback = nullptr;
 	ENTITY_ID eid = -1;
-
-	char* data = NULL;
+	const char* data = nullptr;
 	Py_ssize_t size;
-
-	if (argCount == 4)
-		ret = PyArg_ParseTuple(args, "s#|O|i|O", &data, &size, &pycallback, &eid, &pyDBInterfaceName);
-	else if (argCount == 3)
-		ret = PyArg_ParseTuple(args, "s#|O|i", &data, &size, &pycallback, &eid);
-	else if (argCount == 2)
-		ret = PyArg_ParseTuple(args, "s#|O", &data, &size, &pycallback);
-	else if (argCount == 1)
-		ret = PyArg_ParseTuple(args, "s#", &data, &size);
-
-	if (!ret)
+	const char* dbInterfaceName = "default";
+	if (!args.parse(script::sig::executeRawDatabaseCommand, &data, &size, &pycallback, &eid, &dbInterfaceName))
+		return nullptr;
+	if (pycallback == Py_None)
+		pycallback = nullptr;
+	if (pycallback && !PyCallable_Check(pycallback))
 	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::executeRawDatabaseCommand: args error!");
-		PyErr_PrintEx(0);
-		S_Return;
+		PyErr_SetString(PyExc_TypeError, "executeRawDatabaseCommand callback must be callable or None");
+		return nullptr;
 	}
-
-	std::string dbInterfaceName = "default";
-	if (pyDBInterfaceName)
+	if (!g_kbeSrvConfig.dbInterface(dbInterfaceName))
 	{
-		dbInterfaceName = PyUnicode_AsUTF8AndSize(pyDBInterfaceName, NULL);
-
-		if (!g_kbeSrvConfig.dbInterface(dbInterfaceName))
-		{
-			PyErr_Format(PyExc_TypeError, "KBEngine::executeRawDatabaseCommand: args4, incorrect dbInterfaceName(%s)!",
-				dbInterfaceName.c_str());
-
-			PyErr_PrintEx(0);
-			S_Return;
-		}
+		PyErr_Format(PyExc_TypeError, "executeRawDatabaseCommand: unknown dbInterfaceName '%s'", dbInterfaceName);
+		return nullptr;
 	}
 
 	Dbmgr::getSingleton().executeRawDatabaseCommand(data, (uint32)size, pycallback, eid, dbInterfaceName);

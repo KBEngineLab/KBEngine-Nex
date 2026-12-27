@@ -177,7 +177,7 @@ int main()
 		"class MigratingEntity:\n"
 		"    def __init__(self):\n"
 		"        self.total = 0\n"
-		"    def on_ping(self, value):\n"
+		"    def on_ping(self, value=1):\n"
 		"        self.total += value\n"
 		"class TargetEntity(MigratingEntity):\n"
 		"    bindings = 0\n"
@@ -202,13 +202,14 @@ int main()
 	PyObject* source = PyDict_GetItemString(globals, "source");
 	PyObject* target = PyDict_GetItemString(globals, "target");
 	PyObject* callback = source ? PyObject_GetAttrString(source, "on_ping") : NULL;
-	PyObject* registerArgs = callback ? Py_BuildValue("(sO)", "ping", callback) : NULL;
-	PyObject* registered = registerArgs ?
-		KBEngine::EntityEvents::pyRegister(source, registerArgs) : NULL;
+	PyObject* eventName = PyUnicode_FromString("ping");
+	PyObject* registerArgs[] = {eventName, callback};
+	PyObject* registered = callback && eventName ?
+		KBEngine::EntityEvents::pyRegister(source, {registerArgs, 2, nullptr}) : NULL;
 	const bool registrationOk = require(registered == Py_True,
 		"failed to register source Entity event callback");
 	Py_XDECREF(registered);
-	Py_XDECREF(registerArgs);
+	Py_XDECREF(eventName);
 	Py_XDECREF(callback);
 	if (!registrationOk)
 	{
@@ -236,12 +237,26 @@ int main()
 	}
 	KBEngine::EntityEvents::installMigratedEvents(target, preparedEvents);
 
-	PyObject* fireArgs = Py_BuildValue("(si)", "ping", 7);
-	PyObject* fired = fireArgs ? KBEngine::EntityEvents::pyFire(target, fireArgs) : NULL;
+	PyObject* fireArgs[] = {PyUnicode_FromString("ping"), PyLong_FromLong(7)};
+	PyObject* fired = fireArgs[0] && fireArgs[1] ?
+		KBEngine::EntityEvents::pyFire(target, {fireArgs, 2, nullptr}) : NULL;
+	const bool positionalOk = fired == Py_True;
 	Py_XDECREF(fired);
-	Py_XDECREF(fireArgs);
+	PyObject* names = Py_BuildValue("(s)", "eventName");
+	fired = names && fireArgs[0] ? KBEngine::EntityEvents::pyFire(target, {fireArgs, 0, names}) : NULL;
+	const bool namedOk = fired == Py_True;
+	Py_XDECREF(fired);
+	Py_XDECREF(names);
+	names = Py_BuildValue("(s)", "value");
+	fired = names && fireArgs[0] && fireArgs[1] ? KBEngine::EntityEvents::pyFire(target, {fireArgs, 1, names}) : NULL;
+	const bool rejectedPayload = !fired && PyErr_ExceptionMatches(PyExc_TypeError);
+	PyErr_Clear();
+	Py_XDECREF(fired);
+	Py_XDECREF(names);
+	Py_XDECREF(fireArgs[0]);
+	Py_XDECREF(fireArgs[1]);
 	PyObject* total = PyObject_GetAttrString(target, "total");
-	const bool firedOnTarget = require(total != NULL && PyLong_AsLong(total) == 7,
+	const bool firedOnTarget = require(positionalOk && namedOk && rejectedPayload && total && PyLong_AsLong(total) == 8,
 		"restored Entity event callback did not execute on the target object");
 	Py_XDECREF(total);
 	if (!firedOnTarget)

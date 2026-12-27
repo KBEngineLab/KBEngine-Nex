@@ -72,6 +72,34 @@ namespace
 {
 const size_t ENTITY_TYPE_MAX_LENGTH = 128;
 
+// 默认库和显式指定的库必须走同一条校验路径，失败时不能登记回调或发起 DBMgr 请求。
+int entityDBInterfaceIndex(const std::string& name)
+{
+	const auto* info = g_kbeSrvConfig.dbInterface(name);
+	if (!info || info->index < 0)
+	{
+		PyErr_Format(PyExc_TypeError, "unknown dbInterfaceName '%s'", name.c_str());
+		return -1;
+	}
+	if (info->isPure)
+	{
+		PyErr_Format(PyExc_ValueError, "database interface '%s' does not support entities", name.c_str());
+		return -1;
+	}
+	return info->index;
+}
+
+Components::ComponentInfos* requireDBMgr()
+{
+	auto* info = Components::getSingleton().getDbmgr();
+	if (!info || !info->cid || !info->pChannel || info->pChannel->isDestroyed() || info->pChannel->condemn())
+	{
+		PyErr_SetString(PyExc_RuntimeError, "DBMgr unavailable");
+		return nullptr;
+	}
+	return info;
+}
+
 bool validateDBIDCallbackHeader(const MemoryStream& stream, bool hasSourceComponent)
 {
 	BoundedStreamReader reader(stream);
@@ -569,35 +597,35 @@ bool Baseapp::installPyModules()
 	}
 
 	// 注册创建entity的方法到py 
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),		time,							__py_gametime,												METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),		createEntity,					__py_createEntity,											METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),		createEntityLocally,			__py_createEntity,											METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(), 		createEntityAnywhere,			__py_createEntityAnywhere,									METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),		createEntityRemotely,			__py_createEntityRemotely,									METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(), 		createEntityFromDBID,			__py_createEntityFromDBID,									METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(), 		createEntityAnywhereFromDBID,	__py_createEntityAnywhereFromDBID,							METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),		createEntityRemotelyFromDBID,	__py_createEntityRemotelyFromDBID,							METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(), 		executeRawDatabaseCommand,		__py_executeRawDatabaseCommand,								METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(), 		quantumPassedPercent,			__py_quantumPassedPercent,									METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(), 		charge,							__py_charge,												METH_VARARGS,			0);
+	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(), time, __py_gametime, METH_NOARGS, 0);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), createEntity, __py_createEntity);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), createEntityLocally, __py_createEntity);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), createEntityAnywhere, __py_createEntityAnywhere);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), createEntityRemotely, __py_createEntityRemotely);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), createEntityFromDBID, __py_createEntityFromDBID);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), createEntityAnywhereFromDBID, __py_createEntityAnywhereFromDBID);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), createEntityRemotelyFromDBID, __py_createEntityRemotelyFromDBID);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), executeRawDatabaseCommand, __py_executeRawDatabaseCommand);
+	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(), quantumPassedPercent, __py_quantumPassedPercent, METH_NOARGS, 0);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), charge, __py_charge);
 	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(), 		registerReadFileDescriptor,		PyFileDescriptor::__py_registerReadFileDescriptor,			METH_VARARGS,			0);
 	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(), 		registerWriteFileDescriptor,	PyFileDescriptor::__py_registerWriteFileDescriptor,			METH_VARARGS,			0);
 	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(), 		deregisterReadFileDescriptor,	PyFileDescriptor::__py_deregisterReadFileDescriptor,		METH_VARARGS,			0);
 	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(), 		deregisterWriteFileDescriptor,	PyFileDescriptor::__py_deregisterWriteFileDescriptor,		METH_VARARGS,			0);
 	// BaseApp 同时导出完成式接口，使服务器脚本模块与 Nex 2.8 的公共 API 保持一致。
 	// BaseApp exports completion APIs as well, keeping the server script module aligned with the Nex 2.8 public API.
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(), 		registerReadDataFileDescriptor,	PyFileDescriptor::__py_registerReadDataFileDescriptor,		METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(), 		deregisterReadDataFileDescriptor,	PyFileDescriptor::__py_deregisterReadDataFileDescriptor,	METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(), 		registerAcceptFileDescriptor,	PyFileDescriptor::__py_registerAcceptFileDescriptor,		METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(), 		deregisterAcceptFileDescriptor,	PyFileDescriptor::__py_deregisterAcceptFileDescriptor,	METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(), 		writeFileDescriptor,			PyFileDescriptor::__py_writeFileDescriptor,			METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),		reloadScript,					__py_reloadScript,											METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),		isShuttingDown,					__py_isShuttingDown,										METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),		address,						__py_address,												METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),		deleteEntityByDBID,				__py_deleteEntityByDBID,									METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),		lookUpEntityByDBID,				__py_lookUpEntityByDBID,									METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(), 		setAppFlags,					__py_setFlags,												METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(), 		getAppFlags,					__py_getFlags,												METH_VARARGS,			0);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), registerReadDataFileDescriptor, PyFileDescriptor::__py_registerReadDataFileDescriptor);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), deregisterReadDataFileDescriptor, PyFileDescriptor::__py_deregisterReadDataFileDescriptor);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), registerAcceptFileDescriptor, PyFileDescriptor::__py_registerAcceptFileDescriptor);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), deregisterAcceptFileDescriptor, PyFileDescriptor::__py_deregisterAcceptFileDescriptor);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), writeFileDescriptor, PyFileDescriptor::__py_writeFileDescriptor);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), reloadScript, __py_reloadScript);
+	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(), isShuttingDown, __py_isShuttingDown, METH_NOARGS, 0);
+	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(), address, __py_address, METH_NOARGS, 0);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), deleteEntityByDBID, __py_deleteEntityByDBID);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), lookUpEntityByDBID, __py_lookUpEntityByDBID);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), setAppFlags, __py_setFlags);
+	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(), getAppFlags, __py_getFlags, METH_NOARGS, 0);
 		
 	return EntityApp<Entity>::installPyModules();
 }
@@ -1441,118 +1469,61 @@ Entity* Baseapp::onCreateEntity(PyObject* pyEntity, ScriptDefModule* sm, ENTITY_
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Baseapp::__py_createEntity(PyObject* self, PyObject* args)
+PyObject* Baseapp::__py_createEntity(PyObject* self, const script::Args& args)
 {
-	int argCount = (int)PyTuple_Size(args);
 	PyObject* params = NULL;
 	char* entityType = NULL;
-	int ret = 0;
+	if (!args.parse(script::sig::createEntity, &entityType, &params) || !validateCreateParams(params))
+		return nullptr;
 
-	if(argCount == 2)
-		ret = PyArg_ParseTuple(args, "s|O", &entityType, &params);
-	else
-		ret = PyArg_ParseTuple(args, "s", &entityType);
-
-	if(entityType == NULL || !ret)
-	{
-		PyErr_Format(PyExc_AssertionError, "Baseapp::createEntity: args error!");
-		PyErr_PrintEx(0);
-		return NULL;
-	}
-	
 	PyObject* e = Baseapp::getSingleton().createEntity(entityType, params);
 	if(e != NULL)
 		Py_INCREF(e);
+	else if (!PyErr_Occurred())
+		PyErr_Format(PyExc_RuntimeError, "KBEngine.createEntity: failed to create entityType=%s", entityType);
 
 	return e;
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Baseapp::__py_createEntityAnywhere(PyObject* self, PyObject* args)
+PyObject* Baseapp::__py_createEntityAnywhere(PyObject* self, const script::Args& args)
 {
-	int argCount = (int)PyTuple_Size(args);
 	PyObject* params = NULL, *pyCallback = NULL;
 	char* entityType = NULL;
-	int ret = 0;
-
-	switch(argCount)
-	{
-	case 3:
-		ret = PyArg_ParseTuple(args, "s|O|O", &entityType, &params, &pyCallback);
-		break;
-	case 2:
-		ret = PyArg_ParseTuple(args, "s|O", &entityType, &params);
-		break;
-	default:
-		ret = PyArg_ParseTuple(args, "s", &entityType);
-	};
-
-
-	if(entityType == NULL || !ret)
-	{
-		PyErr_Format(PyExc_AssertionError, "Baseapp::createEntityAnywhere: args error!");
-		PyErr_PrintEx(0);
-		return NULL;
-	}
+	if (!args.parse(script::sig::createEntityAnywhere, &entityType, &params, &pyCallback) ||
+		!validateCreateArgs(params, pyCallback))
+		return nullptr;
 
 	if (EntityDef::findScriptModule(entityType) == NULL)
 	{
 		PyErr_Format(PyExc_AssertionError, "Baseapp::createEntityAnywhere: entityType(%s) error!", entityType);
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
-
-	if(!PyCallable_Check(pyCallback))
-		pyCallback = NULL;
 
 	Baseapp::getSingleton().createEntityAnywhere(entityType, params, pyCallback);
 	S_Return;
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Baseapp::__py_createEntityRemotely(PyObject* self, PyObject* args)
+PyObject* Baseapp::__py_createEntityRemotely(PyObject* self, const script::Args& args)
 {
-	int argCount = (int)PyTuple_Size(args);
 	PyObject* params = NULL, *pyCallback = NULL, *pyEntityCall = NULL;
 	char* entityType = NULL;
-	int ret = 0;
-
-	switch (argCount)
-	{
-	case 4:
-		ret = PyArg_ParseTuple(args, "s|O|O|O", &entityType, &pyEntityCall, &params, &pyCallback);
-		break;
-	case 3:
-		ret = PyArg_ParseTuple(args, "s|O|O", &entityType, &pyEntityCall, &params);
-		break;
-	default:
-		ret = PyArg_ParseTuple(args, "s|O", &entityType, &pyEntityCall);
-	};
-
-	if (entityType == NULL || !ret)
-	{
-		PyErr_Format(PyExc_AssertionError, "Baseapp::createEntityRemotely: args error!");
-		PyErr_PrintEx(0);
-		return NULL;
-	}
+	if (!args.parse(script::sig::createEntityRemotely, &entityType, &pyEntityCall, &params, &pyCallback) ||
+		!validateCreateArgs(params, pyCallback))
+		return nullptr;
 
 	if (EntityDef::findScriptModule(entityType) == NULL)
 	{
 		PyErr_Format(PyExc_AssertionError, "Baseapp::createEntityRemotely: entityType(%s) error!", entityType);
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
-
-	if (!PyCallable_Check(pyCallback))
-		pyCallback = NULL;
 
 	if (pyEntityCall == NULL || !PyObject_TypeCheck(pyEntityCall, EntityCall::getScriptType()))
 	{
 		PyErr_Format(PyExc_TypeError, "create %s arg2 is not baseEntityCall!",
 			entityType);
-
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	EntityCallAbstract* baseEntityCall = static_cast<EntityCallAbstract*>(pyEntityCall);
@@ -1560,9 +1531,7 @@ PyObject* Baseapp::__py_createEntityRemotely(PyObject* self, PyObject* args)
 	{
 		PyErr_Format(PyExc_TypeError, "create %s args2 not is a direct baseEntityCall!",
 			entityType);
-
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	Baseapp::getSingleton().createEntityRemotely(entityType, baseEntityCall->componentID(), params, pyCallback);
@@ -1570,105 +1539,34 @@ PyObject* Baseapp::__py_createEntityRemotely(PyObject* self, PyObject* args)
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Baseapp::__py_createEntityFromDBID(PyObject* self, PyObject* args)
+PyObject* Baseapp::__py_createEntityFromDBID(PyObject* self, const script::Args& args)
 {
-	int argCount = (int)PyTuple_Size(args);
 	PyObject* pyCallback = NULL;
 	const char* entityType = NULL;
-	int ret = 0;
 	DBID dbid = 0;
-	PyObject* pyEntityType = NULL;
-	PyObject* pyDBInterfaceName = NULL;
-	std::string dbInterfaceName = "default";
+	PyObject* pyDBID;
+	const char* name = "default";
+	if (!args.parse(script::sig::createEntityFromDBID, &entityType, &pyDBID, &pyCallback, &name) ||
+		!script::parseUnsigned(pyDBID, dbid))
+		return nullptr;
 
-	switch(argCount)
-	{
-	case 4:
-		{
-			ret = PyArg_ParseTuple(args, "O|K|O|O", &pyEntityType, &dbid, &pyCallback, &pyDBInterfaceName);
-			break;
-		}
-	case 3:
-		{
-			ret = PyArg_ParseTuple(args, "O|K|O", &pyEntityType, &dbid, &pyCallback);
-			break;
-		}
-	case 2:
-		{
-			ret = PyArg_ParseTuple(args, "O|K", &pyEntityType, &dbid);
-			break;
-		}
-	default:
-		{
-			PyErr_Format(PyExc_AssertionError, "%s: args require 2 or 3 args, gived %d!\n",
-				__FUNCTION__, argCount);	
-			PyErr_PrintEx(0);
-			return NULL;
-		}
-	};
-
-	if (!ret)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::createEntityFromDBID: args error!");
-		PyErr_PrintEx(0);
-		return NULL;
-	}
-
-	if (pyDBInterfaceName)
-	{
-		dbInterfaceName = PyUnicode_AsUTF8AndSize(pyDBInterfaceName, NULL);
-
-		DBInterfaceInfo* pDBInterfaceInfo = g_kbeSrvConfig.dbInterface(dbInterfaceName);
-		if (pDBInterfaceInfo->isPure)
-		{
-			ERROR_MSG(fmt::format("KBEngine::createEntityFromDBID: dbInterface({}) is a pure database does not support Entity! "
-				"kbengine[_defs].xml->dbmgr->databaseInterfaces->*->pure\n",
-				dbInterfaceName));
-
-			return NULL;
-		}
-
-		int dbInterfaceIndex = pDBInterfaceInfo->index;
-		if (dbInterfaceIndex < 0)
-		{
-			PyErr_Format(PyExc_TypeError, "Baseapp::createEntityFromDBID: not found dbInterface(%s)!",
-				dbInterfaceName.c_str());
-
-			PyErr_PrintEx(0);
-			return NULL;
-		}
-	}
-
-	if(pyEntityType)
-	{
-		entityType = PyUnicode_AsUTF8AndSize(pyEntityType, NULL);
-		if (!entityType)
-		{
-			SCRIPT_ERROR_CHECK();
-		}
-	}
-
-	if(entityType == NULL || strlen(entityType) <= 0 || ret == -1)
+	if(entityType == NULL || strlen(entityType) <= 0)
 	{
 		PyErr_Format(PyExc_AssertionError, "Baseapp::createEntityFromDBID: args error, entityType=%s!", 
 			(entityType ? entityType : "NULL"));
-
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
 	if (EntityDef::findScriptModule(entityType) == NULL)
 	{
 		PyErr_Format(PyExc_AssertionError, "Baseapp::createEntityFromDBID: entityType(%s) error!", entityType);
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
 	if(dbid <= 0)
 	{
 		PyErr_Format(PyExc_AssertionError, "Baseapp::createEntityFromDBID: dbid error!");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
 	if(pyCallback && !PyCallable_Check(pyCallback))
@@ -1676,44 +1574,23 @@ PyObject* Baseapp::__py_createEntityFromDBID(PyObject* self, PyObject* args)
 		pyCallback = NULL;
 
 		PyErr_Format(PyExc_AssertionError, "Baseapp::createEntityFromDBID: callback error!");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
-	Baseapp::getSingleton().createEntityFromDBID(entityType, dbid, pyCallback, dbInterfaceName);
+	if (!Baseapp::getSingleton().createEntityFromDBID(entityType, dbid, pyCallback, name))
+		return nullptr;
 	S_Return;
 }
 
 //-------------------------------------------------------------------------------------
-void Baseapp::createEntityFromDBID(const char* entityType, DBID dbid, PyObject* pyCallback, const std::string& dbInterfaceName)
+bool Baseapp::createEntityFromDBID(const char* entityType, DBID dbid, PyObject* pyCallback, const std::string& dbInterfaceName)
 {
-	Components::ComponentInfos* dbmgrinfos = Components::getSingleton().getDbmgr();
-	if(dbmgrinfos == NULL || dbmgrinfos->pChannel == NULL || dbmgrinfos->cid == 0)
-	{
-		PyErr_Format(PyExc_AssertionError, "Baseapp::createEntityFromDBID: not found dbmgr!\n");
-		PyErr_PrintEx(0);
-		return;
-	}
-
-	DBInterfaceInfo* pDBInterfaceInfo = g_kbeSrvConfig.dbInterface(dbInterfaceName);
-	if (pDBInterfaceInfo->isPure)
-	{
-		ERROR_MSG(fmt::format("Baseapp::createEntityFromDBID: dbInterface({}) is a pure database does not support Entity! "
-			"kbengine[_defs].xml->dbmgr->databaseInterfaces->*->pure\n",
-			dbInterfaceName));
-
-		return;
-	}
-
-	int dbInterfaceIndex = pDBInterfaceInfo->index;
+	const int dbInterfaceIndex = entityDBInterfaceIndex(dbInterfaceName);
 	if (dbInterfaceIndex < 0)
-	{
-		PyErr_Format(PyExc_TypeError, "Baseapp::createEntityFromDBID: not found dbInterface(%s)!", 
-			dbInterfaceName.c_str());
-
-		PyErr_PrintEx(0);
-		return;
-	}
+		return false;
+	auto* dbmgrinfos = requireDBMgr();
+	if (!dbmgrinfos)
+		return false;
 
 	CALLBACK_ID callbackID = 0;
 	if(pyCallback != NULL)
@@ -1733,6 +1610,7 @@ void Baseapp::createEntityFromDBID(const char* entityType, DBID dbid, PyObject* 
 		dbInterfaceIndex, g_componentID, 0, dbid, entityType, callbackID, entityID);
 	
 	dbmgrinfos->pChannel->send(pBundle);
+	return true;
 }
 
 //-------------------------------------------------------------------------------------
@@ -1933,105 +1811,34 @@ void Baseapp::onCreateEntityFromDBIDCallback(Network::Channel* pChannel, KBEngin
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Baseapp::__py_createEntityAnywhereFromDBID(PyObject* self, PyObject* args)
+PyObject* Baseapp::__py_createEntityAnywhereFromDBID(PyObject* self, const script::Args& args)
 {
-	int argCount = (int)PyTuple_Size(args);
 	PyObject* pyCallback = NULL;
 	const char* entityType = NULL;
-	int ret = 0;
 	DBID dbid = 0;
-	PyObject* pyEntityType = NULL;
-	PyObject* pyDBInterfaceName = NULL;
-	std::string dbInterfaceName = "default";
+	PyObject* pyDBID;
+	const char* name = "default";
+	if (!args.parse(script::sig::createEntityAnywhereFromDBID, &entityType, &pyDBID, &pyCallback, &name) ||
+		!script::parseUnsigned(pyDBID, dbid))
+		return nullptr;
 
-	switch(argCount)
-	{
-		case 4:
-		{
-			ret = PyArg_ParseTuple(args, "O|K|O|O", &pyEntityType, &dbid, &pyCallback, &pyDBInterfaceName);
-			break;
-		}
-		case 3:
-		{
-				ret = PyArg_ParseTuple(args, "O|K|O", &pyEntityType, &dbid, &pyCallback);
-				break;
-		}
-		case 2:
-		{
-				ret = PyArg_ParseTuple(args, "O|K", &pyEntityType, &dbid);
-				break;
-		}
-		default:
-		{
-				PyErr_Format(PyExc_AssertionError, "%s: args require 2 or 3 args, gived %d!\n",
-					__FUNCTION__, argCount);	
-				PyErr_PrintEx(0);
-				return NULL;
-		}
-	};
-
-	if (!ret)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::createEntityAnywhereFromDBID: args error!");
-		PyErr_PrintEx(0);
-		return NULL;
-	}
-
-	if (pyDBInterfaceName)
-	{
-		dbInterfaceName = PyUnicode_AsUTF8AndSize(pyDBInterfaceName, NULL);
-
-		DBInterfaceInfo* pDBInterfaceInfo = g_kbeSrvConfig.dbInterface(dbInterfaceName);
-		if (pDBInterfaceInfo->isPure)
-		{
-			ERROR_MSG(fmt::format("Baseapp::createEntityAnywhereFromDBID: dbInterface({}) is a pure database does not support Entity! "
-				"kbengine[_defs].xml->dbmgr->databaseInterfaces->*->pure\n",
-				dbInterfaceName));
-
-			return NULL;
-		}
-
-		int dbInterfaceIndex = pDBInterfaceInfo->index;
-		if (dbInterfaceIndex < 0)
-		{
-			PyErr_Format(PyExc_TypeError, "Baseapp::createEntityAnywhereFromDBID: not found dbInterface(%s)!",
-				dbInterfaceName.c_str());
-
-			PyErr_PrintEx(0);
-			return NULL;
-		}
-	}
-
-	if(pyEntityType)
-	{
-		entityType = PyUnicode_AsUTF8AndSize(pyEntityType, NULL);
-		if (!entityType)
-		{
-			SCRIPT_ERROR_CHECK();
-		}
-	}
-
-	if(entityType == NULL || strlen(entityType) <= 0 || ret == -1)
+	if(entityType == NULL || strlen(entityType) <= 0)
 	{
 		PyErr_Format(PyExc_AssertionError, "Baseapp::createEntityAnywhereFromDBID: args error, entityType=%s!", 
 			(entityType ? entityType : "NULL"));
-
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
 	if(EntityDef::findScriptModule(entityType) == NULL)
 	{
 		PyErr_Format(PyExc_AssertionError, "Baseapp::createEntityAnywhereFromDBID: entityType error!");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
 	if(dbid <= 0)
 	{
 		PyErr_Format(PyExc_AssertionError, "Baseapp::createEntityAnywhereFromDBID: dbid error!");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
 	if(pyCallback && !PyCallable_Check(pyCallback))
@@ -2039,44 +1846,25 @@ PyObject* Baseapp::__py_createEntityAnywhereFromDBID(PyObject* self, PyObject* a
 		pyCallback = NULL;
 
 		PyErr_Format(PyExc_AssertionError, "Baseapp::createEntityAnywhereFromDBID: callback error!");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
-	Baseapp::getSingleton().createEntityAnywhereFromDBID(entityType, dbid, pyCallback, dbInterfaceName);
+	if (!Baseapp::getSingleton().createEntityAnywhereFromDBID(entityType, dbid, pyCallback, name))
+		return nullptr;
 	S_Return;
 }
 
 //-------------------------------------------------------------------------------------
-void Baseapp::createEntityAnywhereFromDBID(const char* entityType, DBID dbid, PyObject* pyCallback, const std::string& dbInterfaceName)
+bool Baseapp::createEntityAnywhereFromDBID(const char* entityType, DBID dbid, PyObject* pyCallback, const std::string& dbInterfaceName)
 {
-	Network::Channel* pBaseappmgrChannel = Components::getSingleton().getBaseappmgrChannel();
-	if (pBaseappmgrChannel == NULL)
-	{
-		ERROR_MSG(fmt::format("Baseapp::createEntityAnywhereFromDBID: create {}({}) error, not found baseappmgr!\n",
-			entityType, dbid));
-
-		return;
-	}
-
-	DBInterfaceInfo* pDBInterfaceInfo = g_kbeSrvConfig.dbInterface(dbInterfaceName);
-	if (pDBInterfaceInfo->isPure)
-	{
-		ERROR_MSG(fmt::format("Baseapp::createEntityAnywhereFromDBID: dbInterface({}) is a pure database does not support Entity! "
-			"kbengine[_defs].xml->dbmgr->databaseInterfaces->*->pure\n",
-			dbInterfaceName));
-
-		return;
-	}
-
-	int dbInterfaceIndex = pDBInterfaceInfo->index;
+	const int dbInterfaceIndex = entityDBInterfaceIndex(dbInterfaceName);
 	if (dbInterfaceIndex < 0)
+		return false;
+	Network::Channel* pBaseappmgrChannel = Components::getSingleton().getBaseappmgrChannel();
+	if (!pBaseappmgrChannel || pBaseappmgrChannel->isDestroyed() || pBaseappmgrChannel->condemn())
 	{
-		PyErr_Format(PyExc_TypeError, "Baseapp::createEntityAnywhereFromDBID: not found dbInterface(%s)!", 
-			dbInterfaceName.c_str());
-
-		PyErr_PrintEx(0);
-		return;
+		PyErr_SetString(PyExc_RuntimeError, "createEntityAnywhereFromDBID: BaseAppMgr unavailable");
+		return false;
 	}
 
 	uint16 udbInterfaceIndex = dbInterfaceIndex;
@@ -2093,6 +1881,7 @@ void Baseapp::createEntityAnywhereFromDBID(const char* entityType, DBID dbid, Py
 	pBundle->newMessage(BaseappmgrInterface::reqCreateEntityAnywhereFromDBIDQueryBestBaseappID);
 	(*pBundle) << entityType << dbid << callbackID << udbInterfaceIndex;
 	pBaseappmgrChannel->send(pBundle);
+	return true;
 }
 
 //-------------------------------------------------------------------------------------
@@ -2500,105 +2289,34 @@ void Baseapp::onCreateEntityAnywhereFromDBIDOtherBaseappCallback(Network::Channe
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Baseapp::__py_createEntityRemotelyFromDBID(PyObject* self, PyObject* args)
+PyObject* Baseapp::__py_createEntityRemotelyFromDBID(PyObject* self, const script::Args& args)
 {
-	int argCount = (int)PyTuple_Size(args);
 	PyObject* pyCallback = NULL, *pyEntityCall = NULL;
 	const char* entityType = NULL;
-	int ret = 0;
 	DBID dbid = 0;
-	PyObject* pyEntityType = NULL;
-	PyObject* pyDBInterfaceName = NULL;
-	std::string dbInterfaceName = "default";
+	PyObject* pyDBID;
+	const char* name = "default";
+	if (!args.parse(script::sig::createEntityRemotelyFromDBID, &entityType, &pyDBID, &pyEntityCall, &pyCallback, &name) ||
+		!script::parseUnsigned(pyDBID, dbid))
+		return nullptr;
 
-	switch(argCount)
-	{
-		case 5:
-		{
-			ret = PyArg_ParseTuple(args, "O|K|O|O|O", &pyEntityType, &dbid, &pyEntityCall, &pyCallback, &pyDBInterfaceName);
-			break;
-		}
-		case 4:
-		{
-				ret = PyArg_ParseTuple(args, "O|K|O|O", &pyEntityType, &dbid, &pyEntityCall, &pyCallback);
-				break;
-		}
-		case 3:
-		{
-				ret = PyArg_ParseTuple(args, "O|K|O", &pyEntityType, &dbid, &pyEntityCall);
-				break;
-		}
-		default:
-		{
-				PyErr_Format(PyExc_AssertionError, "%s: args require 3 ~ 5 args, gived %d!\n",
-					__FUNCTION__, argCount);	
-				PyErr_PrintEx(0);
-				return NULL;
-		}
-	};
-
-	if (!ret)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::createEntityRemotelyFromDBID: args error!");
-		PyErr_PrintEx(0);
-		return NULL;
-	}
-
-	if (pyDBInterfaceName)
-	{
-		dbInterfaceName = PyUnicode_AsUTF8AndSize(pyDBInterfaceName, NULL);
-
-		DBInterfaceInfo* pDBInterfaceInfo = g_kbeSrvConfig.dbInterface(dbInterfaceName);
-		if (pDBInterfaceInfo->isPure)
-		{
-			ERROR_MSG(fmt::format("Baseapp::createEntityRemotelyFromDBID: dbInterface({}) is a pure database does not support Entity! "
-				"kbengine[_defs].xml->dbmgr->databaseInterfaces->*->pure\n",
-				dbInterfaceName));
-
-			return NULL;
-		}
-
-		int dbInterfaceIndex = pDBInterfaceInfo->index;
-		if (dbInterfaceIndex < 0)
-		{
-			PyErr_Format(PyExc_TypeError, "Baseapp::createEntityRemotelyFromDBID: not found dbInterface(%s)!",
-				dbInterfaceName.c_str());
-
-			PyErr_PrintEx(0);
-			return NULL;
-		}
-	}
-
-	if(pyEntityType)
-	{
-		entityType = PyUnicode_AsUTF8AndSize(pyEntityType, NULL);
-		if (!entityType)
-		{
-			SCRIPT_ERROR_CHECK();
-		}
-	}
-
-	if(entityType == NULL || strlen(entityType) <= 0 || ret == -1)
+	if(entityType == NULL || strlen(entityType) <= 0)
 	{
 		PyErr_Format(PyExc_AssertionError, "Baseapp::createEntityRemotelyFromDBID: args error, entityType=%s!", 
 			(entityType ? entityType : "NULL"));
-
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
 	if(EntityDef::findScriptModule(entityType) == NULL)
 	{
 		PyErr_Format(PyExc_AssertionError, "Baseapp::createEntityRemotelyFromDBID: entityType error!");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
 	if(dbid <= 0)
 	{
 		PyErr_Format(PyExc_AssertionError, "Baseapp::createEntityRemotelyFromDBID: dbid error!");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
 	if(pyCallback && !PyCallable_Check(pyCallback))
@@ -2606,17 +2324,14 @@ PyObject* Baseapp::__py_createEntityRemotelyFromDBID(PyObject* self, PyObject* a
 		pyCallback = NULL;
 
 		PyErr_Format(PyExc_AssertionError, "Baseapp::createEntityRemotelyFromDBID: callback error!");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
 	if (pyEntityCall == NULL || !PyObject_TypeCheck(pyEntityCall, EntityCall::getScriptType()))
 	{
 		PyErr_Format(PyExc_TypeError, "create %s arg2 is not baseEntityCall!",
 			entityType);
-
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	EntityCallAbstract* baseEntityCall = static_cast<EntityCallAbstract*>(pyEntityCall);
@@ -2624,44 +2339,23 @@ PyObject* Baseapp::__py_createEntityRemotelyFromDBID(PyObject* self, PyObject* a
 	{
 		PyErr_Format(PyExc_TypeError, "create %s args2 not is a direct baseEntityCall!",
 			entityType);
-
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
-	Baseapp::getSingleton().createEntityRemotelyFromDBID(entityType, dbid, baseEntityCall->componentID(), pyCallback, dbInterfaceName);
+	if (!Baseapp::getSingleton().createEntityRemotelyFromDBID(entityType, dbid, baseEntityCall->componentID(), pyCallback, name))
+		return nullptr;
 	S_Return;
 }
 
 //-------------------------------------------------------------------------------------
-void Baseapp::createEntityRemotelyFromDBID(const char* entityType, DBID dbid, COMPONENT_ID createToComponentID, PyObject* pyCallback, const std::string& dbInterfaceName)
+bool Baseapp::createEntityRemotelyFromDBID(const char* entityType, DBID dbid, COMPONENT_ID createToComponentID, PyObject* pyCallback, const std::string& dbInterfaceName)
 {
-	Components::ComponentInfos* dbmgrinfos = Components::getSingleton().getDbmgr();
-	if (dbmgrinfos == NULL || dbmgrinfos->pChannel == NULL || dbmgrinfos->cid == 0)
-	{
-		ERROR_MSG(fmt::format("Baseapp::createEntityRemotelyFromDBID: not found dbmgr!\n"));
-		return;
-	}
-
-	DBInterfaceInfo* pDBInterfaceInfo = g_kbeSrvConfig.dbInterface(dbInterfaceName);
-	if (pDBInterfaceInfo->isPure)
-	{
-		ERROR_MSG(fmt::format("Baseapp::createEntityRemotelyFromDBID: dbInterface({}) is a pure database does not support Entity! "
-			"kbengine[_defs].xml->dbmgr->databaseInterfaces->*->pure\n",
-			dbInterfaceName));
-
-		return;
-	}
-
-	int dbInterfaceIndex = pDBInterfaceInfo->index;
+	const int dbInterfaceIndex = entityDBInterfaceIndex(dbInterfaceName);
 	if (dbInterfaceIndex < 0)
-	{
-		PyErr_Format(PyExc_TypeError, "Baseapp::createEntityRemotelyFromDBID: not found dbInterface(%s)!", 
-			dbInterfaceName.c_str());
-
-		PyErr_PrintEx(0);
-		return;
-	}
+		return false;
+	auto* dbmgrinfos = requireDBMgr();
+	if (!dbmgrinfos)
+		return false;
 
 	CALLBACK_ID callbackID = 0;
 	if(pyCallback != NULL)
@@ -2681,6 +2375,7 @@ void Baseapp::createEntityRemotelyFromDBID(const char* entityType, DBID dbid, CO
 		dbInterfaceIndex, createToComponentID, 2, dbid, entityType, callbackID, entityID);
 
 	dbmgrinfos->pChannel->send(pBundle);
+	return true;
 }
 
 //-------------------------------------------------------------------------------------
@@ -3028,24 +2723,14 @@ void Baseapp::onCreateEntityRemotelyFromDBIDOtherBaseappCallback(Network::Channe
 }
 
 //-------------------------------------------------------------------------------------
-void Baseapp::createCellEntityInNewSpace(Entity* pEntity, PyObject* pyCellappIndex)
+bool Baseapp::createCellEntityInNewSpace(Entity* pEntity, uint32 cellappIndex)
 {
 	ScriptDefModule* pScriptModule = pEntity->pScriptModule();
 	if (!pScriptModule || !pScriptModule->hasCell())
 	{
-		ERROR_MSG(fmt::format("{}::createCellEntityInNewSpace: cannot find the cellapp script({})!\n",
-			pEntity->scriptName(), pEntity->scriptName()));
-
-		return;
+		PyErr_Format(PyExc_RuntimeError, "%s::createCellEntityInNewSpace: missing cell script", pEntity->scriptName());
+		return false;
 	}
-
-	// 如果cellappIndex为0，则代表不强制指定cellapp
-	// 非0的情况下，选择的cellapp可以用1,2,3,4来代替
-	// 假如预期有4个cellapp， 假如不够4个， 只有3个， 那么4代表1
-	uint32 cellappIndex = 0;
-
-	if (PyLong_Check(pyCellappIndex))
-		cellappIndex = (uint32)PyLong_AsUnsignedLong(pyCellappIndex);
 
 	ENTITY_ID id = pEntity->id();
 	std::string entityType = pEntity->ob_type->tp_name;
@@ -3068,38 +2753,30 @@ void Baseapp::createCellEntityInNewSpace(Entity* pEntity, PyObject* pyCellappInd
 	try
 	{
 		pEntity->addCellDataToStream(CELLAPP_TYPE, ED_FLAG_ALL, s);
+		(*pBundle).append(*s);
 	}
 	catch (MemoryStreamWriteOverflow & err)
 	{
-		ERROR_MSG(fmt::format("{}::createCellEntityInNewSpace({}): {}\n",
-			pEntity->scriptName(), pEntity->id(), err.what()));
-
+		PyErr_Format(PyExc_OverflowError, "createCellEntityInNewSpace: %s", err.what());
 		MemoryStream::reclaimPoolObject(s);
 		Network::Bundle::reclaimPoolObject(pBundle);
-		return;
+		return false;
 	}
 
-	(*pBundle).append(*s);
 	MemoryStream::reclaimPoolObject(s);
-	
-	Components::ComponentInfos* pComponents = Components::getSingleton().getCellappmgr();
-	if(pComponents)
+	// 序列化可能执行脚本，因此在交给网络层之前再确认实体和连接仍然有效。
+	auto* channel = Components::getSingleton().getCellappmgrChannel();
+	if (PyErr_Occurred() || pEntity->isDestroyed() || !channel || channel->isDestroyed() || channel->condemn())
 	{
-		if(pComponents->pChannel != NULL)
-		{
-			pComponents->pChannel->send(pBundle);
-		}
-		else
-		{
-			ERROR_MSG("Baseapp::createCellEntityInNewSpace: cellappmgr channel is NULL.\n");
-			Network::Bundle::reclaimPoolObject(pBundle);
-		}
-		
-		return;
+		Network::Bundle::reclaimPoolObject(pBundle);
+		if (!PyErr_Occurred())
+			PyErr_SetString(PyExc_RuntimeError, pEntity->isDestroyed() ?
+				"createCellEntityInNewSpace: entity destroyed" : "createCellEntityInNewSpace: CellAppMgr unavailable");
+		return false;
 	}
 
-	Network::Bundle::reclaimPoolObject(pBundle);
-	ERROR_MSG("Baseapp::createCellEntityInNewSpace: not found cellappmgr.\n");
+	channel->send(pBundle);
+	return true;
 }
 
 //-------------------------------------------------------------------------------------
@@ -4019,46 +3696,26 @@ bool Baseapp::createClientProxies(Proxy* pEntity, Network::Channel* pChannel, bo
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Baseapp::__py_executeRawDatabaseCommand(PyObject* self, PyObject* args)
+PyObject* Baseapp::__py_executeRawDatabaseCommand(PyObject* self, const script::Args& args)
 {
-	int argCount = (int)PyTuple_Size(args);
-	PyObject* pycallback = NULL;
-	PyObject* pyDBInterfaceName = NULL;
-	int ret = 0;
+	PyObject* pycallback = nullptr;
 	ENTITY_ID eid = -1;
-
-	char* data = NULL;
+	const char* data = nullptr;
 	Py_ssize_t size;
-	
-	if (argCount == 4)
-		ret = PyArg_ParseTuple(args, "s#|O|i|O", &data, &size, &pycallback, &eid, &pyDBInterfaceName);
-	else if(argCount == 3)
-		ret = PyArg_ParseTuple(args, "s#|O|i", &data, &size, &pycallback, &eid);
-	else if(argCount == 2)
-		ret = PyArg_ParseTuple(args, "s#|O", &data, &size, &pycallback);
-	else if(argCount == 1)
-		ret = PyArg_ParseTuple(args, "s#", &data, &size);
-
-	if(!ret)
+	const char* dbInterfaceName = "default";
+	if (!args.parse(script::sig::executeRawDatabaseCommand, &data, &size, &pycallback, &eid, &dbInterfaceName))
+		return nullptr;
+	if (pycallback == Py_None)
+		pycallback = nullptr;
+	if (pycallback && !PyCallable_Check(pycallback))
 	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::executeRawDatabaseCommand: args error!");
-		PyErr_PrintEx(0);
-		S_Return;
+		PyErr_SetString(PyExc_TypeError, "executeRawDatabaseCommand callback must be callable or None");
+		return nullptr;
 	}
-	
-	std::string dbInterfaceName = "default";
-	if (pyDBInterfaceName)
+	if (!g_kbeSrvConfig.dbInterface(dbInterfaceName))
 	{
-		dbInterfaceName = PyUnicode_AsUTF8AndSize(pyDBInterfaceName, NULL);
-		
-		if (!g_kbeSrvConfig.dbInterface(dbInterfaceName))
-		{
-			PyErr_Format(PyExc_TypeError, "KBEngine::executeRawDatabaseCommand: args4, incorrect dbInterfaceName(%s)!", 
-				dbInterfaceName.c_str());
-			
-			PyErr_PrintEx(0);
-			S_Return;
-		}
+		PyErr_Format(PyExc_TypeError, "executeRawDatabaseCommand: unknown dbInterfaceName '%s'", dbInterfaceName);
+		return nullptr;
 	}
 
 	Baseapp::getSingleton().executeRawDatabaseCommand(data, (uint32)size, pycallback, eid, dbInterfaceName);
@@ -4240,66 +3897,51 @@ void Baseapp::onExecuteRawDatabaseCommandCB(Network::Channel* pChannel, KBEngine
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Baseapp::__py_charge(PyObject* self, PyObject* args)
+PyObject* Baseapp::__py_charge(PyObject* self, const script::Args& args)
 {
-	if(PyTuple_Size(args) != 4)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::charge: args != (ordersID, dbid, byteDatas[bytes], pycallback)!");
-		PyErr_PrintEx(0);
-		return NULL;
-	}
-
 	PyObject* pyDatas = NULL, *pycallback = NULL;
 	char* pChargeID = NULL;
 	DBID dbid = 0;
 
-	if(!PyArg_ParseTuple(args, "s|K|O|O", &pChargeID, &dbid, &pyDatas, &pycallback))
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::charge: args error!");
-		PyErr_PrintEx(0);
-		return NULL;
-	}
+	PyObject* pyDBID;
+	if (!args.parse(script::sig::charge, &pChargeID, &pyDBID, &pyDatas, &pycallback) ||
+		!script::parseUnsigned(pyDBID, dbid))
+		return nullptr;
 	
 	if (pChargeID == NULL)
 	{
 		PyErr_Format(PyExc_TypeError, "KBEngine::charge: ordersID not is string!");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
 	const size_t chargeIDLength = strlen(pChargeID);
 	if(chargeIDLength <= 0)
 	{
 		PyErr_Format(PyExc_TypeError, "KBEngine::charge: ordersID is NULL!");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 	if(chargeIDLength > InterfacesPayloadGuard::CHARGE_ID_MAX_LENGTH)
 	{
 		PyErr_Format(PyExc_ValueError, "KBEngine::charge: ordersID is too long!");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
 	if(dbid == 0)
 	{
 		PyErr_Format(PyExc_TypeError, "KBEngine::charge: dbid is 0!");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
 	if (!PyBytes_Check(pyDatas))
 	{
 		PyErr_Format(PyExc_TypeError, "KBEngine::charge: byteDatas != bytes!");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 	
 	if(!PyCallable_Check(pycallback))
 	{
 		PyErr_Format(PyExc_TypeError, "KBEngine::charge: invalid pycallback!");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
 	std::string datas;
@@ -4308,15 +3950,11 @@ PyObject* Baseapp::__py_charge(PyObject* self, PyObject* args)
 	Py_ssize_t length;
 
 	if(PyBytes_AsStringAndSize(pyDatas, &buffer, &length) < 0)
-	{
-		SCRIPT_ERROR_CHECK();
-		return NULL;
-	}
+		return nullptr;
 	if (length < 0 || static_cast<size_t>(length) > NETWORK_MESSAGE_MAX_SIZE)
 	{
 		PyErr_Format(PyExc_ValueError, "KBEngine::charge: byteDatas is too large!");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
 	datas.assign(buffer, length);
@@ -4325,24 +3963,21 @@ PyObject* Baseapp::__py_charge(PyObject* self, PyObject* args)
 	{
 		PyErr_Format(PyExc_TypeError, "KBEngine::charge(%s): shuttingdown, operation not allowed! dbid=%" PRIu64, 
 			pChargeID, dbid);
-
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
-	Baseapp::getSingleton().charge(pChargeID, dbid, datas, pycallback);
+	if (!Baseapp::getSingleton().charge(pChargeID, dbid, datas, pycallback))
+		return nullptr;
 	S_Return;
 }
 
 //-------------------------------------------------------------------------------------
-void Baseapp::charge(std::string chargeID, DBID dbid, const std::string& datas, PyObject* pycallback)
+bool Baseapp::charge(std::string chargeID, DBID dbid, const std::string& datas, PyObject* pycallback)
 {
-	Network::Channel* pChannel = Components::getSingleton().getDbmgrChannel();
-	if(pChannel == NULL || pChannel->isDestroyed() || pChannel->condemn() != 0)
-	{
-		ERROR_MSG("Baseapp::charge: not found available dbmgr.\n");
-		return;
-	}
+	auto* dbmgrinfos = requireDBMgr();
+	if (!dbmgrinfos)
+		return false;
+	auto* pChannel = dbmgrinfos->pChannel;
 
 	CALLBACK_ID callbackID = callbackMgr().save(pycallback,
 		CallbackSourceContext::component(DBMGR_TYPE, pChannel->componentID(),
@@ -4363,6 +3998,7 @@ void Baseapp::charge(std::string chargeID, DBID dbid, const std::string& datas, 
 	(*pBundle) << callbackID;
 
 	pChannel->send(pBundle);
+	return true;
 }
 
 //-------------------------------------------------------------------------------------
@@ -6019,21 +5655,13 @@ void Baseapp::importClientEntityDef(Network::Channel* pChannel)
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Baseapp::__py_reloadScript(PyObject* self, PyObject* args)
+PyObject* Baseapp::__py_reloadScript(PyObject* self, const script::Args& args)
 {
 	// 无参数默认只刷新行为层，完整定义重建必须显式传 True。
 	// No-argument reload updates behavior only; rebuilding definitions requires an explicit True.
-	bool fullReload = false;
-	int argCount = (int)PyTuple_Size(args);
-	if(argCount == 1)
-	{
-		if(!PyArg_ParseTuple(args, "b", &fullReload))
-		{
-			PyErr_Format(PyExc_TypeError, "KBEngine::reloadScript(fullReload): args error!");
-			PyErr_PrintEx(0);
-			return 0;
-		}
-	}
+	unsigned char fullReload = 0;
+	if (!args.parse(script::sig::reloadScript, &fullReload))
+		return nullptr;
 
 	Baseapp::getSingleton().reloadScript(fullReload);
 	S_Return;
@@ -6087,89 +5715,43 @@ PyObject* Baseapp::__py_address(PyObject* self, PyObject* args)
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Baseapp::__py_deleteEntityByDBID(PyObject* self, PyObject* args)
+PyObject* Baseapp::__py_deleteEntityByDBID(PyObject* self, const script::Args& args)
 {
-	uint16 currargsSize = (uint16)PyTuple_Size(args);
-	if (currargsSize < 3 || currargsSize > 4)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::deleteEntityByDBID: args != (entityType, dbID, pycallback, dbInterfaceName)!");
-		PyErr_PrintEx(0);
-		return NULL;
-	}
-	
-	char* entityType = NULL;
-	PyObject* pycallback = NULL;
-	PyObject* pyDBInterfaceName = NULL;
-	DBID dbid = 0;
-	std::string dbInterfaceName = "default";
-
-	if (currargsSize == 3)
-	{
-		if (!PyArg_ParseTuple(args, "s|K|O", &entityType, &dbid, &pycallback))
-		{
-			PyErr_Format(PyExc_TypeError, "KBEngine::deleteEntityByDBID: args error!");
-			PyErr_PrintEx(0);
-			return NULL;
-		}
-	}
-	else if (currargsSize == 4)
-	{
-		if (!PyArg_ParseTuple(args, "s|K|O|O", &entityType, &dbid, &pycallback, &pyDBInterfaceName))
-		{
-			PyErr_Format(PyExc_TypeError, "KBEngine::deleteEntityByDBID: args error!");
-			PyErr_PrintEx(0);
-			return NULL;
-		}
-
-		dbInterfaceName = PyUnicode_AsUTF8AndSize(pyDBInterfaceName, NULL);
-	}
+	const char* entityType;
+	PyObject* pycallback;
+	DBID dbid;
+	const char* name = "default";
+	PyObject* pyDBID;
+	if (!args.parse(script::sig::deleteEntityByDBID, &entityType, &pyDBID, &pycallback, &name) ||
+		!script::parseUnsigned(pyDBID, dbid))
+		return nullptr;
 
 	ScriptDefModule* sm = EntityDef::findScriptModule(entityType);
 	if(sm == NULL)
 	{
 		PyErr_Format(PyExc_TypeError, "KBEngine::deleteEntityByDBID: entityType(%s) not found!", entityType);
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
 	if(dbid == 0)
 	{
 		PyErr_Format(PyExc_TypeError, "KBEngine::deleteEntityByDBID: dbid is 0!");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 	
 	if(!PyCallable_Check(pycallback))
 	{
 		PyErr_Format(PyExc_TypeError, "KBEngine::deleteEntityByDBID: invalid pycallback!");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
-	Components::ComponentInfos* dbmgrinfos = Components::getSingleton().getDbmgr();
-	if(dbmgrinfos == NULL || dbmgrinfos->pChannel == NULL || dbmgrinfos->cid == 0)
-	{
-		ERROR_MSG("KBEngine::deleteEntityByDBID({}): not found dbmgr!\n");
-		return NULL;
-	}
-
-	DBInterfaceInfo* pDBInterfaceInfo = g_kbeSrvConfig.dbInterface(dbInterfaceName);
-	if (pDBInterfaceInfo->isPure)
-	{
-		ERROR_MSG(fmt::format("Baseapp::deleteEntityByDBID: dbInterface({}) is a pure database does not support Entity! "
-			"kbengine[_defs].xml->dbmgr->databaseInterfaces->*->pure\n",
-			dbInterfaceName));
-
-		return NULL;
-	}
-
-	int dbInterfaceIndex = pDBInterfaceInfo->index;
+	const int dbInterfaceIndex = entityDBInterfaceIndex(name);
 	if (dbInterfaceIndex < 0)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::deleteEntityByDBID: not found dbInterface(%s)!", dbInterfaceName.c_str());
-		PyErr_PrintEx(0);
-		return NULL;
-	}
+		return nullptr;
+
+	auto* dbmgrinfos = requireDBMgr();
+	if (!dbmgrinfos)
+		return nullptr;
 
 	CALLBACK_ID callbackID = Baseapp::getSingleton().callbackMgr().save(pycallback,
 		CallbackSourceContext::component(DBMGR_TYPE, dbmgrinfos->cid,
@@ -6271,94 +5853,43 @@ void Baseapp::deleteEntityByDBIDCB(Network::Channel* pChannel, KBEngine::MemoryS
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Baseapp::__py_lookUpEntityByDBID(PyObject* self, PyObject* args)
+PyObject* Baseapp::__py_lookUpEntityByDBID(PyObject* self, const script::Args& args)
 {
-	uint16 currargsSize = (uint16)PyTuple_Size(args);
-	if (currargsSize < 3 || currargsSize > 4)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::lookUpEntityByDBID: args != (entityType, dbID, pycallback, dbInterfaceName)!");
-		PyErr_PrintEx(0);
-		return NULL;
-	}
-	
-	char* entityType = NULL;
-	PyObject* pycallback = NULL;
-	DBID dbid = 0;
-	std::string dbInterfaceName = "default";
-
-	if (currargsSize == 3)
-	{
-		if (!PyArg_ParseTuple(args, "s|K|O", &entityType, &dbid, &pycallback))
-		{
-			PyErr_Format(PyExc_TypeError, "KBEngine::lookUpEntityByDBID: args error!");
-			PyErr_PrintEx(0);
-			return NULL;
-		}
-	}
-	else if (currargsSize == 4)
-	{
-		PyObject* pyDBInterfaceName = NULL;
-
-		if (!PyArg_ParseTuple(args, "s|K|O|O", &entityType, &dbid, &pycallback, &pyDBInterfaceName))
-		{
-			PyErr_Format(PyExc_TypeError, "KBEngine::lookUpEntityByDBID: args error!");
-			PyErr_PrintEx(0);
-			return NULL;
-		}
-
-		dbInterfaceName = PyUnicode_AsUTF8AndSize(pyDBInterfaceName, NULL);
-	}
-	else
-	{
-		KBE_ASSERT(false);
-	}
+	const char* entityType;
+	PyObject* pycallback;
+	DBID dbid;
+	const char* name = "default";
+	PyObject* pyDBID;
+	if (!args.parse(script::sig::lookUpEntityByDBID, &entityType, &pyDBID, &pycallback, &name) ||
+		!script::parseUnsigned(pyDBID, dbid))
+		return nullptr;
 
 	ScriptDefModule* sm = EntityDef::findScriptModule(entityType);
 	if(sm == NULL)
 	{
 		PyErr_Format(PyExc_TypeError, "KBEngine::lookUpEntityByDBID: entityType(%s) not found!", entityType);
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
 	if(dbid == 0)
 	{
 		PyErr_Format(PyExc_TypeError, "KBEngine::lookUpEntityByDBID: dbid is 0!");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 	
 	if(!PyCallable_Check(pycallback))
 	{
 		PyErr_Format(PyExc_TypeError, "KBEngine::lookUpEntityByDBID: invalid pycallback!");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 	
-	DBInterfaceInfo* pDBInterfaceInfo = g_kbeSrvConfig.dbInterface(dbInterfaceName);
-	if (pDBInterfaceInfo->isPure)
-	{
-		ERROR_MSG(fmt::format("Baseapp::lookUpEntityByDBID: dbInterface({}) is a pure database does not support Entity! "
-			"kbengine[_defs].xml->dbmgr->databaseInterfaces->*->pure\n",
-			dbInterfaceName));
-
-		return NULL;
-	}
-
-	int dbInterfaceIndex = pDBInterfaceInfo->index;
+	const int dbInterfaceIndex = entityDBInterfaceIndex(name);
 	if (dbInterfaceIndex < 0)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::lookUpEntityByDBID: not found dbInterface(%s)!", dbInterfaceName.c_str());
-		PyErr_PrintEx(0);
-		return NULL;
-	}
+		return nullptr;
 
-	Components::ComponentInfos* dbmgrinfos = Components::getSingleton().getDbmgr();
-	if(dbmgrinfos == NULL || dbmgrinfos->pChannel == NULL || dbmgrinfos->cid == 0)
-	{
-		ERROR_MSG("KBEngine::lookUpEntityByDBID({}): not found dbmgr!\n");
-		return NULL;
-	}
+	auto* dbmgrinfos = requireDBMgr();
+	if (!dbmgrinfos)
+		return nullptr;
 
 	CALLBACK_ID callbackID = Baseapp::getSingleton().callbackMgr().save(pycallback,
 		CallbackSourceContext::component(DBMGR_TYPE, dbmgrinfos->cid,
@@ -6755,23 +6286,12 @@ PyObject* Baseapp::__py_getFlags(PyObject* self, PyObject* args)
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Baseapp::__py_setFlags(PyObject* self, PyObject* args)
+PyObject* Baseapp::__py_setFlags(PyObject* self, const script::Args& args)
 {
-	if(PyTuple_Size(args) != 1)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::setFlags: argsSize != 1!");
-		PyErr_PrintEx(0);
-		return NULL;
-	}
-
 	uint32 flags;
 
-	if(!PyArg_ParseTuple(args, "I", &flags))
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::setFlags: args error!");
-		PyErr_PrintEx(0);
-		return NULL;
-	}
+	if (!args.parse(script::sig::setAppFlags, &flags))
+		return nullptr;
 
 	Baseapp::getSingleton().flags(flags);
 	S_Return;

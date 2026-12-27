@@ -80,9 +80,9 @@ private:
 public:
 	typedef std::vector<ENTITY_ID> WITNESS_IDS;
 
-	static PyObject* __py_pyRegisterEvent(PyObject* self, PyObject* args);
-	static PyObject* __py_pyDeregisterEvent(PyObject* self, PyObject* args);
-	static PyObject* __py_pyFireEvent(PyObject* self, PyObject* args);
+	static PyObject* __py_pyRegisterEvent(PyObject* self, const script::Args& args);
+	static PyObject* __py_pyDeregisterEvent(PyObject* self, const script::Args& args);
+	static PyObject* __py_pyFireEvent(PyObject* self, const script::Args& args);
 
 	Entity(ENTITY_ID id, const ScriptDefModule* pScriptModule,
 		PyTypeObject* pyType = getScriptType(), bool isInitialised = true);
@@ -96,7 +96,7 @@ public:
 	/**
 		销毁场景
 	*/
-	DECLARE_PY_MOTHOD_ARG0(pyDestroySpace);
+	PyObject* pyDestroySpace();
 	void destroySpace(void);
 
 	/** 
@@ -268,7 +268,7 @@ public:
 	/**
 		cell上的传送方法
 	*/
-	DECLARE_PY_MOTHOD_ARG3(pyTeleport, PyObject_ptr, PyObject_ptr, PyObject_ptr);
+	PyObject* pyTeleport(PyObject*, PyObject*, PyObject*);
 	void teleport(PyObject_ptr nearbyMBRef, Position3D& pos, Direction3D& dir);
 	void beginRecoveryActivation() { activatingRecovery_ = true; }
 	bool finishRecoveryActivation();
@@ -316,7 +316,7 @@ public:
 		脚本调试view
 	*/
 	void debugView();
-	DECLARE_PY_MOTHOD_ARG0(pyDebugView);
+	PyObject* pyDebugView();
 
 	/** 
 		当前entity设置自身的View半径范围 
@@ -329,10 +329,10 @@ public:
 		Initialization scripts may run before Witness attachment; consume the staged View configuration.
 	*/
 	bool takePendingViewRadius(float& radius, float& hyst);
-	DECLARE_PY_MOTHOD_ARG2(pySetViewRadius, float, float);
-	DECLARE_PY_MOTHOD_ARG0(pyGetViewRadius);
-	DECLARE_PY_MOTHOD_ARG0(pyGetViewHystArea);
-	static PyObject* __py_pySetViewFilter(PyObject* self, PyObject* args);
+	PyObject* pySetViewRadius(float, float);
+	PyObject* pyGetViewRadius();
+	PyObject* pyGetViewHystArea();
+	static PyObject* __py_pySetViewFilter(PyObject* self, const script::Args& args);
 	static PyObject* __py_pyGetViewFilter(PyObject* self, PyObject* args);
 	const AOIFilter& aoiFilter() const
 	{
@@ -347,12 +347,12 @@ public:
 	/**
 		返回观察该实体的所有观察者
 	*/
-	DECLARE_PY_MOTHOD_ARG0(pyGetWitnesses);
+	PyObject* pyGetWitnesses();
 
 	/** 
 		当前entity是否为real 
 	*/
-	DECLARE_PY_MOTHOD_ARG0(pyIsReal);
+	PyObject* pyIsReal();
 	
 	/** 
 		向baseapp发送备份数据
@@ -381,13 +381,13 @@ public:
 	bool navigatePathPoints(std::vector<Position3D>& outPaths, const Position3D& destination,
 		float maxSearchDistance, int8 layer, NavMeshPath* path = nullptr);
 
-	DECLARE_PY_MOTHOD_ARG0(pycanNavigate);
-	DECLARE_PY_MOTHOD_ARG3(pyNavigatePathPoints, PyObject_ptr, float, int8);
-	DECLARE_PY_MOTHOD_ARG8(pyNavigate, PyObject_ptr, float, float, float, float, int8, int8, PyObject_ptr);
-	DECLARE_PY_MOTHOD_ARG8(pyNavigateToDetour, PyObject_ptr, float, float, float, float, int8, int8, PyObject_ptr);
-	DECLARE_PY_MOTHOD_ARG2(pySetNavigationBlockCollider, PyObject_ptr, PyObject_ptr);
-	DECLARE_PY_MOTHOD_ARG2(pySetNavigationAvoidCollider, float, float);
-	DECLARE_PY_MOTHOD_ARG0(pyClearNavigationCollider);
+	PyObject* pycanNavigate();
+	PyObject* pyNavigatePathPoints(PyObject*, float, int8);
+	PyObject* pyNavigate(PyObject*, float, float, float, float, int8, int8, PyObject*);
+	PyObject* pyNavigateToDetour(PyObject*, float, float, float, float, int8, int8, PyObject*);
+	PyObject* pySetNavigationBlockCollider(PyObject*, PyObject*);
+	PyObject* pySetNavigationAvoidCollider(float, float);
+	PyObject* pyClearNavigationCollider();
 	DECLARE_PY_GET_MOTHOD(pyGetNavigationColliderMode);
 	const NavigationCollider& navigationCollider() const { return navigationCollider_; }
 	float navigationAvoidanceRadius() const { return navigationCollider_.mode == NavigationCollider::Avoid ? navigationCollider_.width : 0.f; }
@@ -409,7 +409,7 @@ public:
 		entity获得随机点 
 	*/
 	bool getRandomPoints(std::vector<Position3D>& outPoints, const Position3D& centerPos, float maxRadius, uint32 maxPoints, int8 layer);
-	DECLARE_PY_MOTHOD_ARG4(pyGetRandomPoints, PyObject_ptr, float, uint32, int8);
+	PyObject* pyGetRandomPoints(PyObject*, float, uint32, int8);
 
 	/** 
 		entity移动到某个点 
@@ -417,7 +417,7 @@ public:
 	uint32 moveToPoint(const Position3D& destination, float velocity, float distance,
 			PyObject* userData, bool faceMovement, bool moveVertically);
 	
-	DECLARE_PY_MOTHOD_ARG6(pyMoveToPoint, PyObject_ptr, float, float, PyObject_ptr, int32, int32);
+	PyObject* pyMoveToPoint(PyObject*, float, float, PyObject*, int32, int32);
 
 	/** 
 		entity移动到某个entity 
@@ -425,13 +425,13 @@ public:
 	uint32 moveToEntity(ENTITY_ID targetID, float velocity, float distance,
 			PyObject* userData, bool faceMovement, bool moveVertically, const Position3D& offsetPos);
 	
-	static PyObject* __py_pyMoveToEntity(PyObject* self, PyObject* args);
+	static PyObject* __py_pyMoveToEntity(PyObject* self, const script::Args& args);
 
 	/**
 	entity移动加速
 	*/
 	float accelerate(const char* type, float acceleration);
-	DECLARE_PY_MOTHOD_ARG2(pyAccelerate, const_charptr, float);
+	PyObject* pyAccelerate(const char*, float);
 
 	/** 
 		脚本获取和设置entity的最高xz移动速度 
@@ -450,12 +450,12 @@ public:
 	/** 
 		脚本请求获得一定范围内的某种类型的entities 
 	*/
-	static PyObject* __py_pyEntitiesInRange(PyObject* self, PyObject* args);
+	static PyObject* __py_pyEntitiesInRange(PyObject* self, const script::Args& args);
 
 	/** 
 		脚本请求获得View范围内的entities 
 	*/
-	static PyObject* __py_pyEntitiesInView(PyObject* self, PyObject* args);
+	static PyObject* __py_pyEntitiesInView(PyObject* self, const script::Args& args);
 	PyObject* entitiesInView(bool pending);
 
 	/**
@@ -542,12 +542,12 @@ public:
 		添加一个范围触发器  
 	*/
 	uint32 addProximity(float range_xz, float range_y, int32 userarg);
-	DECLARE_PY_MOTHOD_ARG3(pyAddProximity, float, float, int32);
+	PyObject* pyAddProximity(float, float, int32);
 
 	/** 
 		调用客户端实体的方法  
 	*/
-	DECLARE_PY_MOTHOD_ARG1(pyClientEntity, ENTITY_ID);
+	PyObject* pyClientEntity(ENTITY_ID);
 
 	/** 
 		恢复所有的范围触发器 
@@ -559,7 +559,7 @@ public:
 		删除一个控制器 
 	*/
 	void cancelController(uint32 id);
-	static PyObject* __py_pyCancelController(PyObject* self, PyObject* args);
+	static PyObject* __py_pyCancelController(PyObject* self, const script::Args& args);
 
 	/** 
 		一个entity进入了这个entity的某个范围触发器  
@@ -613,7 +613,7 @@ public:
 	uint32 addYawRotator(float yaw, float velocity,
 		PyObject* userData);
 
-	DECLARE_PY_MOTHOD_ARG3(pyAddYawRotator, float, float, PyObject_ptr);
+	PyObject* pyAddYawRotator(float, float, PyObject*);
 	
 	/**
 		entity转向完成
@@ -736,6 +736,7 @@ public:
 	static void bufferCallback(bool enable);
 
 private:
+	INLINE bool isSamePosition(const Position3D& pos, bool exact) const;
 	void finishCellHandoffEntry();
 	void onFirstWitnessed();
 	bool sendCellBackup(Network::Channel& channel);

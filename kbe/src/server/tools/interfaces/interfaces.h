@@ -108,21 +108,21 @@ public:
 	    充值响应
 	*/
 	void chargeResponse(std::string orderID, std::string extraDatas, KBEngine::SERVER_ERROR_CODE errorCode);
-	static PyObject* __py_chargeResponse(PyObject* self, PyObject* args);
+	static PyObject* __py_chargeResponse(PyObject* self, const script::Args& args);
 
 	/** Python回调接口
 	    请求登录账号的响应
 	*/
 	void accountLoginResponse(std::string commitName, std::string realAccountName, 
 		std::string extraDatas, KBEngine::SERVER_ERROR_CODE errorCode);
-	static PyObject* __py_accountLoginResponse(PyObject* self, PyObject* args);
+	static PyObject* __py_accountLoginResponse(PyObject* self, const script::Args& args);
 
 	/** Python回调接口
 	    请求创建账号的响应
 	*/
 	void createAccountResponse(std::string commitName, std::string realAccountName, 
 		std::string extraDatas, KBEngine::SERVER_ERROR_CODE errorCode);
-	static PyObject* __py_createAccountResponse(PyObject* self, PyObject* args);
+	static PyObject* __py_createAccountResponse(PyObject* self, const script::Args& args);
 
 	typedef KBEUnordered_map<std::string, KBEShared_ptr<Orders> > ORDERS;
 	Interfaces::ORDERS& orders(){ return orders_; }
@@ -138,7 +138,7 @@ public:
 	/**
 		向dbmgr请求执行一个数据库命令
 	*/
-	static PyObject* __py_executeRawDatabaseCommand(PyObject* self, PyObject* args);
+	static PyObject* __py_executeRawDatabaseCommand(PyObject* self, const script::Args& args);
 	void executeRawDatabaseCommand(const char* datas, uint32 size, PyObject* pycallback, ENTITY_ID eid, const std::string& dbInterfaceName);
 	void onExecuteRawDatabaseCommandCB(Network::Channel* pChannel, KBEngine::MemoryStream& s);
 

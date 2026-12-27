@@ -45,11 +45,11 @@ public:
 	static PyObject* __py_registerWriteFileDescriptor(PyObject* self, PyObject* args);
 	static PyObject* __py_deregisterReadFileDescriptor(PyObject* self, PyObject* args);
 	static PyObject* __py_deregisterWriteFileDescriptor(PyObject* self, PyObject* args);
-	static PyObject* __py_registerReadDataFileDescriptor(PyObject* self, PyObject* args);
-	static PyObject* __py_deregisterReadDataFileDescriptor(PyObject* self, PyObject* args);
-	static PyObject* __py_registerAcceptFileDescriptor(PyObject* self, PyObject* args);
-	static PyObject* __py_deregisterAcceptFileDescriptor(PyObject* self, PyObject* args);
-	static PyObject* __py_writeFileDescriptor(PyObject* self, PyObject* args);
+	static PyObject* __py_registerReadDataFileDescriptor(PyObject* self, const script::Args& args);
+	static PyObject* __py_deregisterReadDataFileDescriptor(PyObject* self, const script::Args& args);
+	static PyObject* __py_registerAcceptFileDescriptor(PyObject* self, const script::Args& args);
+	static PyObject* __py_deregisterAcceptFileDescriptor(PyObject* self, const script::Args& args);
+	static PyObject* __py_writeFileDescriptor(PyObject* self, const script::Args& args);
 protected:
 
 	virtual int handleInputNotification(KBESOCKET fd);

@@ -57,9 +57,9 @@ class Entity : public script::ScriptObject
 	BASE_SCRIPT_HREADER(Entity, ScriptObject)
 	ENTITY_HEADER(Entity)
 public:
-	static PyObject* __py_pyRegisterEvent(PyObject* self, PyObject* args);
-	static PyObject* __py_pyDeregisterEvent(PyObject* self, PyObject* args);
-	static PyObject* __py_pyFireEvent(PyObject* self, PyObject* args);
+	static PyObject* __py_pyRegisterEvent(PyObject* self, const script::Args& args);
+	static PyObject* __py_pyDeregisterEvent(PyObject* self, const script::Args& args);
+	static PyObject* __py_pyFireEvent(PyObject* self, const script::Args& args);
 
 	Entity(ENTITY_ID id, const ScriptDefModule* pScriptModule,
 		PyTypeObject* pyType = getScriptType(), bool isInitialised = true);
@@ -89,7 +89,7 @@ public:
 	*/
 	bool destroyCellEntity(void);
 
-	DECLARE_PY_MOTHOD_ARG0(pyDestroyCellEntity);
+	PyObject* pyDestroyCellEntity();
 	
 	/** 
 		脚本获取entitycall 
@@ -213,7 +213,7 @@ public:
 	/** 
 		为一个baseEntity在指定的cell上创建一个cellEntity 
 	*/
-	DECLARE_PY_MOTHOD_ARG1(createCellEntity, PyObject_ptr);
+	PyObject* createCellEntity(PyObject*);
 	
 	/** 
 		为一个baseEntity在指定的cell上还原一个cellEntity 
@@ -224,7 +224,7 @@ public:
 	/** 
 		创建一个cellEntity在一个新的space上 
 	*/
-	DECLARE_PY_MOTHOD_ARG1(createCellEntityInNewSpace, PyObject_ptr);
+	PyObject* createCellEntityInNewSpace(PyObject*);
 
 	/** 网络接口
 		客户端直接发送消息给cell实体

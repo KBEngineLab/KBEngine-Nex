@@ -182,37 +182,24 @@ PyObject* PyFileDescriptor::__py_deregisterReadFileDescriptor(PyObject* self, Py
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* PyFileDescriptor::__py_registerReadDataFileDescriptor(PyObject* self, PyObject* args)
+PyObject* PyFileDescriptor::__py_registerReadDataFileDescriptor(PyObject* self, const script::Args& args)
 {
-	if(PyTuple_Size(args) != 2)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::registerReadDataFileDescriptor: args != (fileDescriptor, callback)!");
-		PyErr_PrintEx(0);
-		return NULL;
-	}
-
 	PyObject* pyFD = NULL;
 	PyObject* pycallback = NULL;
-	if(!PyArg_ParseTuple(args, "OO", &pyFD, &pycallback))
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::registerReadDataFileDescriptor: args error!");
-		PyErr_PrintEx(0);
-		return NULL;
-	}
+	if (!args.parse(script::sig::registerReadDataFileDescriptor, &pyFD, &pycallback))
+		return nullptr;
 
 	KBESOCKET fd = 0;
 	if(!parseFileDescriptor(pyFD, fd))
 	{
 		PyErr_Clear();
 		PyErr_Format(PyExc_TypeError, "KBEngine::registerReadDataFileDescriptor: invalid file descriptor!");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 	if(!PyCallable_Check(pycallback))
 	{
 		PyErr_Format(PyExc_TypeError, "KBEngine::registerReadDataFileDescriptor: invalid pycallback!");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
 	Network::EventPoller* pPoller = Components::getSingleton().pNetworkInterface()->dispatcher().pPoller();
@@ -221,8 +208,7 @@ PyObject* PyFileDescriptor::__py_registerReadDataFileDescriptor(PyObject* self, 
 		// 数据回调必须消费 completion handoff 队列，就绪后端无法提供相同语义。
 		// Data callbacks must consume the completion handoff queue; readiness backends cannot provide equivalent semantics.
 		PyErr_Format(PyExc_RuntimeError, "KBEngine::registerReadDataFileDescriptor: current poller does not support completion IO!");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
 	if(pPoller->findForRead(fd) != NULL)
@@ -230,8 +216,7 @@ PyObject* PyFileDescriptor::__py_registerReadDataFileDescriptor(PyObject* self, 
 		// 每个 fd 只能有一个读侧消费者，否则 accept 与 recv 队列的归属会产生歧义。
 		// Each fd may have only one read-side consumer, otherwise ownership of accept and recv queues becomes ambiguous.
 		PyErr_Format(PyExc_RuntimeError, "KBEngine::registerReadDataFileDescriptor: fd already registered for read!");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
 	auto* descriptor = new PyFileDescriptor(fd, pycallback, false, 0);
@@ -245,30 +230,18 @@ PyObject* PyFileDescriptor::__py_registerReadDataFileDescriptor(PyObject* self, 
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* PyFileDescriptor::__py_deregisterReadDataFileDescriptor(PyObject* self, PyObject* args)
+PyObject* PyFileDescriptor::__py_deregisterReadDataFileDescriptor(PyObject* self, const script::Args& args)
 {
-	if(PyTuple_Size(args) != 1)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::deregisterReadDataFileDescriptor: args != (fileDescriptor)!");
-		PyErr_PrintEx(0);
-		return NULL;
-	}
-
 	PyObject* pyFD = NULL;
-	if(!PyArg_ParseTuple(args, "O", &pyFD))
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::deregisterReadDataFileDescriptor: args error!");
-		PyErr_PrintEx(0);
-		return NULL;
-	}
+	if (!args.parse(script::sig::deregisterReadDataFileDescriptor, &pyFD))
+		return nullptr;
 
 	KBESOCKET fd = 0;
 	if(!parseFileDescriptor(pyFD, fd))
 	{
 		PyErr_Clear();
 		PyErr_Format(PyExc_TypeError, "KBEngine::deregisterReadDataFileDescriptor: invalid file descriptor!");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 	std::map<KBESOCKET, PyFileDescriptor*>::iterator iter = readDataDescriptors_.find(fd);
 	if(iter != readDataDescriptors_.end())
@@ -278,45 +251,31 @@ PyObject* PyFileDescriptor::__py_deregisterReadDataFileDescriptor(PyObject* self
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* PyFileDescriptor::__py_registerAcceptFileDescriptor(PyObject* self, PyObject* args)
+PyObject* PyFileDescriptor::__py_registerAcceptFileDescriptor(PyObject* self, const script::Args& args)
 {
-	if(PyTuple_Size(args) != 2)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::registerAcceptFileDescriptor: args != (fileDescriptor, callback)!");
-		PyErr_PrintEx(0);
-		return NULL;
-	}
-
 	PyObject* pyFD = NULL;
 	PyObject* pycallback = NULL;
-	if(!PyArg_ParseTuple(args, "OO", &pyFD, &pycallback))
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::registerAcceptFileDescriptor: args error!");
-		PyErr_PrintEx(0);
-		return NULL;
-	}
+	if (!args.parse(script::sig::registerAcceptFileDescriptor, &pyFD, &pycallback))
+		return nullptr;
 
 	KBESOCKET fd = 0;
 	if(!parseFileDescriptor(pyFD, fd))
 	{
 		PyErr_Clear();
 		PyErr_Format(PyExc_TypeError, "KBEngine::registerAcceptFileDescriptor: invalid file descriptor!");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 	if(!PyCallable_Check(pycallback))
 	{
 		PyErr_Format(PyExc_TypeError, "KBEngine::registerAcceptFileDescriptor: invalid pycallback!");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
 	Network::EventPoller* pPoller = Components::getSingleton().pNetworkInterface()->dispatcher().pPoller();
 	if(pPoller == NULL || !pPoller->supportsCompletion())
 	{
 		PyErr_Format(PyExc_RuntimeError, "KBEngine::registerAcceptFileDescriptor: current poller does not support completion IO!");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
 	if(pPoller->findForRead(fd) != NULL)
@@ -324,8 +283,7 @@ PyObject* PyFileDescriptor::__py_registerAcceptFileDescriptor(PyObject* self, Py
 		// listener 与连接数据都复用 dispatcher 的读槽，重复注册必须在创建包装对象前拒绝。
 		// Listeners and connection data share the dispatcher's read slot, so duplicates must be rejected before allocation.
 		PyErr_Format(PyExc_RuntimeError, "KBEngine::registerAcceptFileDescriptor: fd already registered for read!");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
 	auto* descriptor = new PyFileDescriptor(fd, pycallback, true, 0);
@@ -339,30 +297,18 @@ PyObject* PyFileDescriptor::__py_registerAcceptFileDescriptor(PyObject* self, Py
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* PyFileDescriptor::__py_deregisterAcceptFileDescriptor(PyObject* self, PyObject* args)
+PyObject* PyFileDescriptor::__py_deregisterAcceptFileDescriptor(PyObject* self, const script::Args& args)
 {
-	if(PyTuple_Size(args) != 1)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::deregisterAcceptFileDescriptor: args != (fileDescriptor)!");
-		PyErr_PrintEx(0);
-		return NULL;
-	}
-
 	PyObject* pyFD = NULL;
-	if(!PyArg_ParseTuple(args, "O", &pyFD))
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::deregisterAcceptFileDescriptor: args error!");
-		PyErr_PrintEx(0);
-		return NULL;
-	}
+	if (!args.parse(script::sig::deregisterAcceptFileDescriptor, &pyFD))
+		return nullptr;
 
 	KBESOCKET fd = 0;
 	if(!parseFileDescriptor(pyFD, fd))
 	{
 		PyErr_Clear();
 		PyErr_Format(PyExc_TypeError, "KBEngine::deregisterAcceptFileDescriptor: invalid file descriptor!");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 	std::map<KBESOCKET, PyFileDescriptor*>::iterator iter = acceptDescriptors_.find(fd);
 	if(iter != acceptDescriptors_.end())
@@ -394,53 +340,38 @@ PyObject* PyFileDescriptor::__py_deregisterWriteFileDescriptor(PyObject* self, P
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* PyFileDescriptor::__py_writeFileDescriptor(PyObject* self, PyObject* args)
+PyObject* PyFileDescriptor::__py_writeFileDescriptor(PyObject* self, const script::Args& args)
 {
-	if(PyTuple_Size(args) != 3)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::writeFileDescriptor: args != (fileDescriptor, data, callback)!");
-		PyErr_PrintEx(0);
-		return NULL;
-	}
-
 	PyObject* pyFD = NULL;
 	PyObject* pydata = NULL;
 	PyObject* pycallback = NULL;
-	if(!PyArg_ParseTuple(args, "OOO", &pyFD, &pydata, &pycallback))
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::writeFileDescriptor: args error!");
-		PyErr_PrintEx(0);
-		return NULL;
-	}
+	if (!args.parse(script::sig::writeFileDescriptor, &pyFD, &pydata, &pycallback))
+		return nullptr;
 
 	KBESOCKET fd = 0;
 	if(!parseFileDescriptor(pyFD, fd))
 	{
 		PyErr_Clear();
 		PyErr_Format(PyExc_TypeError, "KBEngine::writeFileDescriptor: invalid file descriptor!");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 	if(!PyBytes_Check(pydata))
 	{
 		PyErr_Format(PyExc_TypeError, "KBEngine::writeFileDescriptor: data must be bytes!");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
 	if(!PyCallable_Check(pycallback))
 	{
 		PyErr_Format(PyExc_TypeError, "KBEngine::writeFileDescriptor: invalid pycallback!");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
 	Network::EventPoller* pPoller = Components::getSingleton().pNetworkInterface()->dispatcher().pPoller();
 	if(pPoller == NULL || !pPoller->supportsCompletion())
 	{
 		PyErr_Format(PyExc_RuntimeError, "KBEngine::writeFileDescriptor: current poller does not support completion IO!");
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
 	PyFileDescriptor* pPyFileDescriptor = NULL;
@@ -454,8 +385,7 @@ PyObject* PyFileDescriptor::__py_writeFileDescriptor(PyObject* self, PyObject* a
 		if(pPoller->findForWrite(fd) != NULL)
 		{
 			PyErr_Format(PyExc_RuntimeError, "KBEngine::writeFileDescriptor: fd already registered for write!");
-			PyErr_PrintEx(0);
-			return NULL;
+			return nullptr;
 		}
 
 		// 写包装对象按 fd 延迟创建，并在全部排队请求完成后自动释放。

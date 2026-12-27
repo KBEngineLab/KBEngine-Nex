@@ -52,14 +52,14 @@ PySequenceMethods Map::mappingSequenceMethods =
 };
 
 SCRIPT_METHOD_DECLARE_BEGIN(Map)
-SCRIPT_METHOD_DECLARE("has_key",			has_key,			METH_VARARGS,		0)
-SCRIPT_METHOD_DECLARE("keys",				keys,				METH_VARARGS,		0)
-SCRIPT_METHOD_DECLARE("values",				values,				METH_VARARGS,		0)
-SCRIPT_METHOD_DECLARE("items",				items,				METH_VARARGS,		0)
-SCRIPT_METHOD_DECLARE("update",				update,				METH_VARARGS,		0)	
-SCRIPT_METHOD_DECLARE("get",				get,				METH_VARARGS,		0)	
-SCRIPT_METHOD_DECLARE("clear",				clear,				METH_VARARGS,		0)
-SCRIPT_METHOD_DECLARE("pop",				pop,				METH_VARARGS,		0)
+SCRIPT_FAST_METHOD("has_key", __py_has_key)
+SCRIPT_METHOD_DECLARE("keys", keys, METH_NOARGS, 0)
+SCRIPT_METHOD_DECLARE("values", values, METH_NOARGS, 0)
+SCRIPT_METHOD_DECLARE("items", items, METH_NOARGS, 0)
+SCRIPT_FAST_METHOD("update", __py_update)
+SCRIPT_FAST_METHOD("get", __py_get)
+SCRIPT_METHOD_DECLARE("clear", clear, METH_NOARGS, 0)
+SCRIPT_FAST_METHOD("pop", __py_pop)
 SCRIPT_METHOD_DECLARE_END()
 
 SCRIPT_MEMBER_DECLARE_BEGIN(Map)
@@ -147,64 +147,26 @@ int Map::seq_contains(PyObject* self, PyObject* value)
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Map::__py_has_key(PyObject* self, PyObject* args)
+PyObject* Map::__py_has_key(PyObject* self, const script::Args& args)
 {
-	PyObject * pyVal = PySequence_GetItem(args, 0);
-	if (!pyVal)
-	{
-		PyErr_SetObject(PyExc_KeyError, args);
-		return NULL;
-	}
-
-	int ret = PyDict_Contains(static_cast<Map*>(self)->pyDict_, pyVal);
-
-	Py_DECREF(pyVal);
-
-	if (ret > 0)
-	{
-		Py_RETURN_TRUE;
-	}
-	else if (ret == -1)
-	{
-		PyErr_SetObject(PyExc_KeyError, args);
-		return NULL;
-	}
-
-	Py_RETURN_FALSE;
+	PyObject* key;
+	if (!args.parse(sig::mapHasKey, &key))
+		return nullptr;
+	const int result = PyDict_Contains(static_cast<Map*>(self)->pyDict_, key);
+	return result < 0 ? nullptr : PyBool_FromLong(result);
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Map::__py_get(PyObject* self, PyObject* args)
+PyObject* Map::__py_get(PyObject* self, const script::Args& args)
 {
-	PyObject * pyVal = PySequence_GetItem(args, 0);
-
-	if (!pyVal)
-	{
-		PyErr_SetObject(PyExc_KeyError, args);
-		return NULL;
-	}
-
-	PyObject* pyObj = PyDict_GetItem(static_cast<Map*>(self)->pyDict_, pyVal);
-
-	Py_DECREF(pyVal);
-
-	if (!pyObj)
-	{
-		if (PySequence_Size(args) > 1)
-		{
-			return PySequence_GetItem(args, 1);
-		}
-		else
-		{
-			S_Return;
-		}
-	}
-	else
-	{
-		Py_INCREF(pyObj);
-	}
-
-	return pyObj;
+	PyObject* key;
+	PyObject* fallback = Py_None;
+	if (!args.parse(sig::mapGet, &key, &fallback))
+		return nullptr;
+	PyObject* value = PyDict_GetItemWithError(static_cast<Map*>(self)->pyDict_, key);
+	if (!value && PyErr_Occurred())
+		return nullptr;
+	return Py_NewRef(value ? value : fallback);
 }
 
 //-------------------------------------------------------------------------------------
@@ -226,27 +188,17 @@ PyObject* Map::__py_items(PyObject* self, PyObject* args)
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Map::__py_update(PyObject* self, PyObject* args)
+PyObject* Map::__py_update(PyObject* self, const script::Args& args)
 {
-	PyObject * pyVal = PySequence_GetItem(args, 0);
-	if (!pyVal)
-	{
-		PyErr_SetObject(PyExc_KeyError, args);
-		return NULL;
-	}
-
-	PyDict_Update(static_cast<Map*>(self)->pyDict_, pyVal);
-
-	Py_DECREF(pyVal);
-	S_Return; 
+	PyObject* mapping;
+	if (!args.parse(sig::update, &mapping) || PyDict_Update(static_cast<Map*>(self)->pyDict_, mapping) < 0)
+		return nullptr;
+	Py_RETURN_NONE;
 }
 
 //-------------------------------------------------------------------------------------
 PyObject* Map::__py_clear(PyObject* self, PyObject* args)
 {
-	if (!PyArg_ParseTuple(args, ":clear"))
-		return NULL;
-
 	Map* map = static_cast<Map*>(self);
 	PyObject* keys = PyDict_Keys(map->pyDict_);
 	if (!keys)
@@ -280,11 +232,11 @@ PyObject* Map::__py_clear(PyObject* self, PyObject* args)
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Map::__py_pop(PyObject* self, PyObject* args)
+PyObject* Map::__py_pop(PyObject* self, const script::Args& args)
 {
 	PyObject* key = NULL;
 	PyObject* defaultValue = NULL;
-	if (!PyArg_UnpackTuple(args, "pop", 1, 2, &key, &defaultValue))
+	if (!args.parse(sig::mapPop, &key, &defaultValue))
 		return NULL;
 
 	Map* map = static_cast<Map*>(self);

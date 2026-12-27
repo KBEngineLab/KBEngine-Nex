@@ -82,7 +82,16 @@ public:
 	/** 
 		检查一个call是否合法 
 	*/
-	bool checkArgs(PyObject* args);		
+	// 同一进程内的直调也必须遵守 DEF 的位置参数契约，不能因路由变化改变调用结果。
+	static bool checkRpcKeywords(PyObject* keywords)
+	{
+		if (!keywords || PyDict_GET_SIZE(keywords) == 0)
+			return true;
+		PyErr_SetString(PyExc_TypeError, "Entity RPC accepts positional arguments only");
+		return false;
+	}
+
+	bool checkArgs(PyObject* args);
 	
 	/** 
 		将每个参数打包添加到流， 

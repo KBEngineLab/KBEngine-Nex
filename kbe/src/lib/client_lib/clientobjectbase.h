@@ -179,13 +179,13 @@ public:
 
 	static PyObject* __py_getPlayer(PyObject *self, void *args);
 	
-	static PyObject* __py_callback(PyObject* self, PyObject* args);
-	static PyObject* __py_cancelCallback(PyObject* self, PyObject* args);
+	static PyObject* __py_callback(PyObject* self, const script::Args& args);
+	static PyObject* __py_cancelCallback(PyObject* self, const script::Args& args);
 
-	static PyObject* __py_getWatcher(PyObject* self, PyObject* args);
-	static PyObject* __py_getWatcherDir(PyObject* self, PyObject* args);
+	static PyObject* __py_getWatcher(PyObject* self, const script::Args& args);
+	static PyObject* __py_getWatcherDir(PyObject* self, const script::Args& args);
 
-	static PyObject* __py_disconnect(PyObject* self, PyObject* args);
+	static PyObject* __py_disconnect(PyObject* self, const script::Args& args);
 
 	/**
 		如果entitiessize小于256
@@ -484,7 +484,7 @@ public:
 	virtual void delSpaceData(Network::Channel* pChannel, SPACE_ID spaceID, const std::string& key);
 	bool hasSpaceData(const std::string& key);
 	const std::string& getSpaceData(const std::string& key);
-	static PyObject* __py_GetSpaceData(PyObject* self, PyObject* args);
+	static PyObject* __py_GetSpaceData(PyObject* self, const script::Args& args);
 	void clearSpace(bool isAll);
 
 	Timers & timers() { return timers_; }

@@ -1763,7 +1763,7 @@ std::vector<EntityComponent*> EntityComponent::getComponents(const std::string& 
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* EntityComponent::pyGetComponent(PyObject* entity, ScriptDefModule* module, PyObject* args)
+PyObject* EntityComponent::pyGetComponent(PyObject* entity, ScriptDefModule* module, const script::Args& args)
 {
 	const char* name = nullptr;
 	int all;
@@ -1947,8 +1947,7 @@ PyObject* EntityComponent::pyClientEntity(ENTITY_ID entityID)
 	{
 		PyErr_Format(PyExc_AssertionError, "%s: %d is destroyed!\n",
 			scriptName(), ownerID_);
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	if (!pPropertyDescription_)
@@ -1979,8 +1978,7 @@ PyObject* EntityComponent::pyAddTimer(float interval, float repeat, int32 userAr
 	{
 		PyErr_Format(PyExc_AssertionError, "%s: %d is destroyed!\n",
 			scriptName(), ownerID_);
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	return PyObject_CallMethod(pEntity, const_cast<char*>("addTimer"),
@@ -1996,58 +1994,11 @@ PyObject* EntityComponent::pyDelTimer(PyObject_ptr args)
 	{
 		PyErr_Format(PyExc_AssertionError, "%s: %d is destroyed!\n",
 			scriptName(), ownerID_);
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
-	ScriptID timerID = 0;
-
-	if (args == NULL)
-	{
-		PyErr_Format(PyExc_TypeError,
-			"%s::delTimer: args(id|int or \"All\"|str) error!",
-			scriptName());
-
-		PyErr_PrintEx(0);
-		return PyLong_FromLong(-1);
-	}
-
-	if (PyUnicode_Check(args))
-	{
-		if (strcmp(PyUnicode_AsUTF8AndSize(args, NULL), "All") == 0)
-		{
-			return PyObject_CallMethod(pEntity, const_cast<char*>("delTimer"),
-				const_cast<char*>("s"), "All");
-		}
-		else
-		{
-			PyErr_Format(PyExc_TypeError,
-				"%s::delTimer: args not is \"All\"!",
-				scriptName());
-
-			PyErr_PrintEx(0);
-			return PyLong_FromLong(-1);
-		}
-
-		return PyLong_FromLong(0);
-	}
-	else
-	{
-		if (!PyLong_Check(args))
-		{
-			PyErr_Format(PyExc_TypeError,
-				"%s::delTimer: args(id|int) error!",
-				scriptName());
-
-			PyErr_PrintEx(0);
-			return PyLong_FromLong(-1);
-		}
-
-		timerID = PyLong_AsLong(args);
-	}
-
-	return PyObject_CallMethod(pEntity, const_cast<char*>("delTimer"),
-		const_cast<char*>("I"), timerID);
+	// ID 与 "All" 由所属实体统一校验，避免中间转换改变有符号 ID。
+	return PyObject_CallMethod(pEntity, "delTimer", "(O)", args);
 }
 
 //-------------------------------------------------------------------------------------

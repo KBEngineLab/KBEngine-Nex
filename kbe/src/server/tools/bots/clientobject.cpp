@@ -110,11 +110,11 @@ bool ClientObject::parseKcpHelloAck(const char* data, size_t length, uint32& cha
 }
 
 SCRIPT_METHOD_DECLARE_BEGIN(ClientObject)
-SCRIPT_METHOD_DECLARE("stageMeasuredPosition", pyStageMeasuredPosition, METH_VARARGS, 0)
-SCRIPT_METHOD_DECLARE("reloginForTest", pyReloginForTest, METH_VARARGS, 0)
-SCRIPT_METHOD_DECLARE("sendMeasuredPosition", pySendMeasuredPosition, METH_VARARGS, 0)
-SCRIPT_METHOD_DECLARE("watchMeasuredPosition", pyWatchMeasuredPosition, METH_VARARGS, 0)
-SCRIPT_METHOD_DECLARE("readMeasuredPositions", pyReadMeasuredPositions, METH_VARARGS, 0)
+SCRIPT_TYPED_METHOD("stageMeasuredPosition", pyStageMeasuredPosition, stageMeasuredPosition)
+SCRIPT_NOARGS_METHOD("reloginForTest", pyReloginForTest)
+SCRIPT_TYPED_METHOD("sendMeasuredPosition", pySendMeasuredPosition, sendMeasuredPosition)
+SCRIPT_TYPED_METHOD("watchMeasuredPosition", pyWatchMeasuredPosition, watchMeasuredPosition)
+SCRIPT_NOARGS_METHOD("readMeasuredPositions", pyReadMeasuredPositions)
 SCRIPT_METHOD_DECLARE_END()
 
 SCRIPT_MEMBER_DECLARE_BEGIN(ClientObject)

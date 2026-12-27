@@ -1,6 +1,8 @@
 #include "entitydef/method.h"
+#include "entitydef/component_lookup.h"
 #include "pyscript/py_macros.h"
 #include "server/serverconfig.h"
+#include "server/script_timers.h"
 #include "python_test_runtime.h"
 #include "../server_interfaces.h"
 #include "client_lib/client_interface.h"
@@ -15,6 +17,83 @@
 namespace
 {
 using namespace KBEngine;
+
+struct TimerProbe : TimerHandler
+{
+	ScriptTimers timers;
+	ScriptID id = 0;
+	int userArg = 0;
+	int calls = 0;
+
+	~TimerProbe() override { timers.cancelAll(); }
+
+	void handleTimeout(TimerHandle handle, void* data) override
+	{
+		id = timers.getIDForHandle(handle);
+		userArg = static_cast<int>(reinterpret_cast<intptr_t>(data));
+		++calls;
+	}
+
+	void onRelease(TimerHandle handle, void*) override { timers.releaseTimer(handle); }
+};
+
+bool checkClientTimers()
+{
+	// 不初始化 ServerApp。两个客户端共享游戏时间，但队列与实体的 ID 空间必须独立。
+	Timers firstQueue, secondQueue;
+	TimerProbe first, second, sibling;
+	const auto now = g_kbetime;
+	const auto one = first.timers.addTimer(firstQueue, 10, .5f, 0.f, -7, &first);
+	const auto two = second.timers.addTimer(secondQueue, 10, .5f, .1f, 42, &second);
+	const auto other = sibling.timers.addTimer(firstQueue, 10, .5f, .1f, 99, &sibling);
+	if (!one || one != two || one != other || firstQueue.process(now + 4) != 0)
+		return false;
+	sibling.timers.cancelAll();
+	if (firstQueue.process(now + 5) != 1 || first.id != one || first.userArg != -7 ||
+		!first.timers.isEmpty() || second.calls || sibling.calls)
+		return false;
+	if (secondQueue.process(now + 5) != 1 || secondQueue.process(now + 6) != 1 ||
+		second.id != two || second.userArg != 42 || !second.timers.delTimer(two))
+		return false;
+	return second.timers.isEmpty() && secondQueue.process(now + 7) == 0 &&
+		firstQueue.process(now + 7) == 0 && !sibling.calls;
+}
+
+bool checkTimerCancellation()
+{
+	struct CancelSiblings : TimerProbe
+	{
+		int releases = 0;
+		size_t pending = 0;
+		Timers queue;
+
+		void onRelease(TimerHandle handle, void* data) override
+		{
+			TimerProbe::onRelease(handle, data);
+			if (++releases == 1)
+			{
+				// 第二个嵌套取消会触发队列清理，外层节点必须活到 onRelease 返回。
+				timers.delTimer(2);
+				timers.delTimer(3);
+				pending = queue.size();
+			}
+		}
+	} probe;
+
+	for (int id = 1; id <= 3; ++id)
+		if (probe.timers.addTimer(probe.queue, 10, 1.f, 0.f, 0, &probe) != id)
+			return false;
+	probe.timers.cancelAll();
+	if (probe.releases != 3 || probe.pending != 1 || !probe.queue.empty() || !probe.timers.isEmpty())
+		return false;
+
+	// 模拟迁移恢复的非连续 ID，确保后续分配仍复用最小空位。
+	probe.timers.directAddTimer(2, probe.queue.add(g_kbetime + 1, 0, &probe, nullptr));
+	const auto first = probe.timers.addTimer(probe.queue, 10, 1.f, 0.f, 0, &probe);
+	const auto next = probe.timers.addTimer(probe.queue, 10, 1.f, 0.f, 0, &probe);
+	probe.timers.cancelAll();
+	return first == 1 && next == 3 && probe.releases == 6 && probe.queue.empty();
+}
 
 // 性能数据只在显式选择基准时输出，常规 CTest 不受机器负载和时钟精度影响。
 template<class Invoke>
@@ -91,8 +170,27 @@ def rpcAsync():
 def rpcFail():
     raise RuntimeError('rpc')
 args = (42,)
+empty_kwargs = {}
+rpc_kwargs = {'value': 42}
+component_keys = ('all', 'componentName')
+component_name = 'Inventory'
 )") != 0)
 		return false;
+
+	// EntityCall 上的组件查询在本地解析参数，DEF 方法只按声明顺序序列化。
+	PyObject* values[] = {Py_True, PyDict_GetItemString(globals, "component_name")};
+	const char* name = nullptr;
+	int all = 0;
+	if (!ComponentLookup::parse({values, 0, PyDict_GetItemString(globals, "component_keys")}, name, all) ||
+		!all || std::strcmp(name, "Inventory") != 0 ||
+		!ComponentLookup::parse({values + 1, 1, nullptr}, name, all) || all)
+		return false;
+	if (!MethodDescription::checkRpcKeywords(nullptr) ||
+		!MethodDescription::checkRpcKeywords(PyDict_GetItemString(globals, "empty_kwargs")) ||
+		MethodDescription::checkRpcKeywords(PyDict_GetItemString(globals, "rpc_kwargs")) ||
+		!PyErr_ExceptionMatches(PyExc_TypeError))
+		return false;
+	PyErr_Clear();
 
 	MethodDescription method(1, BASEAPP_TYPE, "rpc");
 	PyObject* func = PyDict_GetItemString(globals, "rpc");
@@ -192,7 +290,8 @@ int main(int argc, char** argv)
 	config.asyncioRepeatOffset_ = 0.01f;
 	initializeTestPython(argv);
 	PyObject* globals = PyModule_GetDict(PyImport_AddModule("__main__"));
-	const bool ok = globals && (timing ? benchmark(globals) : checkCallbacks(globals));
+	const bool ok = globals && (timing ? benchmark(globals) :
+		checkClientTimers() && checkTimerCancellation() && checkCallbacks(globals));
 	if (PyErr_Occurred())
 	{
 		PyErr_PrintEx(0);

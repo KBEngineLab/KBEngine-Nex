@@ -604,10 +604,10 @@ bool Bots::installPyModules()
 	pPyBots_ = new PyBots();
 	registerPyObjectToScript("bots", pPyBots_);
 	
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(), addBots, __py_addBots,	METH_VARARGS, 0);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), addBots, __py_addBots);
 
 	// 注册设置脚本输出类型
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),	scriptLogType,	__py_setScriptLogType,	METH_VARARGS,	0)
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), scriptLogType, __py_setScriptLogType)
 	if(PyModule_AddIntConstant(this->getScript().getModule(), "LOG_TYPE_NORMAL", log4cxx::ScriptLevel::SCRIPT_INT))
 	{
 		ERROR_MSG( "Bots::installPyModules: Unable to set KBEngine.LOG_TYPE_NORMAL.\n");
@@ -1111,71 +1111,38 @@ void Bots::addBots(Network::Channel * pChannel, MemoryStream& s)
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Bots::__py_addBots(PyObject* self, PyObject* args)
+PyObject* Bots::__py_addBots(PyObject* self, const script::Args& args)
 {
 	uint32	reqCreateAndLoginTotalCount;
 	uint32 reqCreateAndLoginTickCount = 0;
 	float reqCreateAndLoginTickTime = 0;
 
-	if(PyTuple_Size(args) == 1)
+	if (args.size() == 1)
 	{
-		if(!PyArg_ParseTuple(args, "I", &reqCreateAndLoginTotalCount))
-		{
-			PyErr_Format(PyExc_TypeError, "KBEngine::addBots: args error!");
-			PyErr_PrintEx(0);
-			return NULL;
-		}
-
-		Bots::getSingleton().reqCreateAndLoginTotalCount(
-			Bots::getSingleton().reqCreateAndLoginTotalCount() + reqCreateAndLoginTotalCount);
+		if (!args.parse(script::sig::addBots, &reqCreateAndLoginTotalCount))
+			return nullptr;
 	}
-	else if(PyTuple_Size(args) == 3)
-	{
-		if(!PyArg_ParseTuple(args, "I|I|f", &reqCreateAndLoginTotalCount, 
-			&reqCreateAndLoginTickCount, &reqCreateAndLoginTickTime))
-		{
-			PyErr_Format(PyExc_TypeError, "KBEngine::addBots: args error!");
-			PyErr_PrintEx(0);
-			return NULL;
-		}
+	else if (!args.parse(script::sig::addBotsTick, &reqCreateAndLoginTotalCount,
+		&reqCreateAndLoginTickCount, &reqCreateAndLoginTickTime))
+		return nullptr;
 
-		Bots::getSingleton().reqCreateAndLoginTotalCount(
-			Bots::getSingleton().reqCreateAndLoginTotalCount() + reqCreateAndLoginTotalCount);
-
-		if(reqCreateAndLoginTickCount > 0)
-			Bots::getSingleton().reqCreateAndLoginTickCount(reqCreateAndLoginTickCount);
-		
-		if(reqCreateAndLoginTickTime > 0)
-			Bots::getSingleton().reqCreateAndLoginTickTime(reqCreateAndLoginTickTime);
-	}
-	else
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::addBots: args error!");
-		PyErr_PrintEx(0);
-		return NULL;
-	}
+	Bots::getSingleton().reqCreateAndLoginTotalCount(
+		Bots::getSingleton().reqCreateAndLoginTotalCount() + reqCreateAndLoginTotalCount);
+	if (reqCreateAndLoginTickCount > 0)
+		Bots::getSingleton().reqCreateAndLoginTickCount(reqCreateAndLoginTickCount);
+	if (reqCreateAndLoginTickTime > 0)
+		Bots::getSingleton().reqCreateAndLoginTickTime(reqCreateAndLoginTickTime);
 
 	S_Return;
 }
 
 //-------------------------------------------------------------------------------------	
-PyObject* Bots::__py_setScriptLogType(PyObject* self, PyObject* args)
+PyObject* Bots::__py_setScriptLogType(PyObject* self, const script::Args& args)
 {
-	int argCount = (int)PyTuple_Size(args);
-	if(argCount != 1)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::scriptLogType(): args error!");
-		PyErr_PrintEx(0);
-		return 0;
-	}
-
 	int type = -1;
 
-	if(!PyArg_ParseTuple(args, "i", &type))
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::scriptLogType(): args error!");
-		PyErr_PrintEx(0);
-	}
+	if (!args.parse(script::sig::scriptLogType, &type))
+		return nullptr;
 
 	DebugHelper::getSingleton().setScriptMsgType(type);
 	S_Return;

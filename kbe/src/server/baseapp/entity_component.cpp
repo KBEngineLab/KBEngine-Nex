@@ -27,8 +27,8 @@ Baseapp 在本模块注册组件的脚本类型，使 base 与 client 调用入�
 Baseapp registers the component script type here so base and client call endpoints are exposed only to server-side component objects.
 */
 SCRIPT_METHOD_DECLARE_BEGIN(EntityComponent)
-SCRIPT_METHOD_DECLARE("addTimer", pyAddTimer, METH_VARARGS, 0)
-SCRIPT_METHOD_DECLARE("delTimer", pyDelTimer, METH_VARARGS, 0)
+SCRIPT_TYPED_METHOD("addTimer", pyAddTimer, addTimer)
+SCRIPT_TYPED_METHOD("delTimer", pyDelTimer, delTimer)
 SCRIPT_METHOD_DECLARE_END()
 
 SCRIPT_GETSET_DECLARE_BEGIN(EntityComponent)

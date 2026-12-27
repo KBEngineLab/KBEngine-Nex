@@ -45,11 +45,11 @@ PyMappingMethods PyBots::mappingMethods =
 };
 
 SCRIPT_METHOD_DECLARE_BEGIN(PyBots)
-SCRIPT_METHOD_DECLARE("has_key",			pyHas_key,		METH_VARARGS,		0)
-SCRIPT_METHOD_DECLARE("keys",				pyKeys,			METH_VARARGS,		0)
-SCRIPT_METHOD_DECLARE("values",				pyValues,		METH_VARARGS,		0)
-SCRIPT_METHOD_DECLARE("items",				pyItems,		METH_VARARGS,		0)
-SCRIPT_METHOD_DECLARE("get",				pyGet,			METH_VARARGS,		0)
+SCRIPT_TYPED_METHOD("has_key", pyHas_key, has_key)
+SCRIPT_NOARGS_METHOD("keys", pyKeys)
+SCRIPT_NOARGS_METHOD("values", pyValues)
+SCRIPT_NOARGS_METHOD("items", pyItems)
+SCRIPT_FAST_METHOD("get", __py_pyGet)
 SCRIPT_METHOD_DECLARE_END()
 
 SCRIPT_MEMBER_DECLARE_BEGIN(PyBots)
@@ -168,15 +168,13 @@ PyObject* PyBots::pyItems()
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* PyBots::__py_pyGet(PyObject* self, PyObject * args, PyObject* kwds)
+PyObject* PyBots::__py_pyGet(PyObject* self, const script::Args& args)
 {
 	Bots* bots = &Bots::getSingleton();
 	PyObject * pDefault = Py_None;
 	int32 id = 0;
-	if (!PyArg_ParseTuple( args, "i|O", &id, &pDefault))
-	{
-		return NULL;
-	}
+	if (!args.parse(script::sig::get, &id, &pDefault))
+		return nullptr;
 
 	PyObject* pClient = static_cast<PyObject*>(bots->findClientByAppID(id));
 

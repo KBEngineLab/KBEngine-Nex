@@ -165,17 +165,17 @@ public:
 	/** 
 		创建一个entity 
 	*/
-	static PyObject* __py_createEntity(PyObject* self, PyObject* args);
-	static PyObject* __py_createEntityAnywhere(PyObject* self, PyObject* args);
-	static PyObject* __py_createEntityRemotely(PyObject* self, PyObject* args);
-	static PyObject* __py_createEntityFromDBID(PyObject* self, PyObject* args);
-	static PyObject* __py_createEntityAnywhereFromDBID(PyObject* self, PyObject* args);
-	static PyObject* __py_createEntityRemotelyFromDBID(PyObject* self, PyObject* args);
+	static PyObject* __py_createEntity(PyObject* self, const script::Args& args);
+	static PyObject* __py_createEntityAnywhere(PyObject* self, const script::Args& args);
+	static PyObject* __py_createEntityRemotely(PyObject* self, const script::Args& args);
+	static PyObject* __py_createEntityFromDBID(PyObject* self, const script::Args& args);
+	static PyObject* __py_createEntityAnywhereFromDBID(PyObject* self, const script::Args& args);
+	static PyObject* __py_createEntityRemotelyFromDBID(PyObject* self, const script::Args& args);
 	
 	/**
 		创建一个新的space 
 	*/
-	void createCellEntityInNewSpace(Entity* pEntity, PyObject* pyCellappIndex);
+	bool createCellEntityInNewSpace(Entity* pEntity, uint32 cellappIndex);
 
 	/**
 		恢复一个space 
@@ -223,7 +223,7 @@ public:
 	/** 
 		从db获取信息创建一个entity
 	*/
-	void createEntityFromDBID(const char* entityType, DBID dbid, PyObject* pyCallback, const std::string& dbInterfaceName);
+	bool createEntityFromDBID(const char* entityType, DBID dbid, PyObject* pyCallback, const std::string& dbInterfaceName);
 
 	/** 网络接口
 		createEntityFromDBID的回调。
@@ -233,7 +233,7 @@ public:
 	/** 
 		从db获取信息创建一个entity
 	*/
-	void createEntityAnywhereFromDBID(const char* entityType, DBID dbid, PyObject* pyCallback, const std::string& dbInterfaceName);
+	bool createEntityAnywhereFromDBID(const char* entityType, DBID dbid, PyObject* pyCallback, const std::string& dbInterfaceName);
 
 	/** 网络接口
 		createEntityAnywhereFromDBID的回调。
@@ -257,7 +257,7 @@ public:
 	/**
 	从db获取信息创建一个entity
 	*/
-	void createEntityRemotelyFromDBID(const char* entityType, DBID dbid, COMPONENT_ID createToComponentID, 
+	bool createEntityRemotelyFromDBID(const char* entityType, DBID dbid, COMPONENT_ID createToComponentID,
 		PyObject* pyCallback, const std::string& dbInterfaceName);
 
 	/** 网络接口
@@ -304,7 +304,7 @@ public:
 	/** 
 		向dbmgr请求执行一个数据库命令
 	*/
-	static PyObject* __py_executeRawDatabaseCommand(PyObject* self, PyObject* args);
+	static PyObject* __py_executeRawDatabaseCommand(PyObject* self, const script::Args& args);
 	void executeRawDatabaseCommand(const char* datas, uint32 size, PyObject* pycallback, ENTITY_ID eid, const std::string& dbInterfaceName);
 	void onExecuteRawDatabaseCommandCB(Network::Channel* pChannel, KBEngine::MemoryStream& s);
 
@@ -443,8 +443,8 @@ public:
 	/** 
 		请求充值
 	*/
-	static PyObject* __py_charge(PyObject* self, PyObject* args);
-	void charge(std::string chargeID, DBID dbid, const std::string& datas, PyObject* pycallback);
+	static PyObject* __py_charge(PyObject* self, const script::Args& args);
+	bool charge(std::string chargeID, DBID dbid, const std::string& datas, PyObject* pycallback);
 	void onChargeCB(Network::Channel* pChannel, KBEngine::MemoryStream& s);
 
 	/**
@@ -503,7 +503,7 @@ public:
 	/**
 		重新导入所有的脚本
 	*/
-	static PyObject* __py_reloadScript(PyObject* self, PyObject* args);
+	static PyObject* __py_reloadScript(PyObject* self, const script::Args& args);
 	virtual void reloadScript(bool fullReload);
 	virtual void onReloadScript(bool fullReload);
 
@@ -522,7 +522,7 @@ public:
 
 		从数据库删除实体， 如果实体不在线则可以直接删除回调返回true， 如果在线则回调返回的是entity的entitycall， 其他任何原因都返回false.
 	*/
-	static PyObject* __py_deleteEntityByDBID(PyObject* self, PyObject* args);
+	static PyObject* __py_deleteEntityByDBID(PyObject* self, const script::Args& args);
 
 	/** 网络接口
 		通过dbid从数据库中删除一个实体的回调
@@ -534,7 +534,7 @@ public:
 
 		如果实体在线回调返回baseentitycall，如果实体不在线则回调返回true，其他任何原因都返回false.
 	*/
-	static PyObject* __py_lookUpEntityByDBID(PyObject* self, PyObject* args);
+	static PyObject* __py_lookUpEntityByDBID(PyObject* self, const script::Args& args);
 
 	/** 网络接口
 		如果实体在线回调返回baseentitycall，如果实体不在线则回调返回true，其他任何原因都返回false.
@@ -569,7 +569,7 @@ public:
 	uint32 flags() const { return flags_; }
 	void flags(uint32 v) { flags_ = v; }
 	void reqSetFlags(Network::Channel* pChannel, MemoryStream& s);
-	static PyObject* __py_setFlags(PyObject* self, PyObject* args);
+	static PyObject* __py_setFlags(PyObject* self, const script::Args& args);
 	static PyObject* __py_getFlags(PyObject* self, PyObject* args);
 	
 protected:

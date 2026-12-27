@@ -256,10 +256,10 @@ void Interfaces::onInstallPyModules()
 		}
 	}
 
-	APPEND_SCRIPT_MODULE_METHOD(module,		chargeResponse,					__py_chargeResponse,									METH_VARARGS,	0);
-	APPEND_SCRIPT_MODULE_METHOD(module,		accountLoginResponse,			__py_accountLoginResponse,								METH_VARARGS,	0);
-	APPEND_SCRIPT_MODULE_METHOD(module,		createAccountResponse,			__py_createAccountResponse,								METH_VARARGS,	0);
-	APPEND_SCRIPT_MODULE_METHOD(module,		executeRawDatabaseCommand,		__py_executeRawDatabaseCommand,							METH_VARARGS,	0);
+	APPEND_SCRIPT_FAST_METHOD(module, chargeResponse, __py_chargeResponse);
+	APPEND_SCRIPT_FAST_METHOD(module, accountLoginResponse, __py_accountLoginResponse);
+	APPEND_SCRIPT_FAST_METHOD(module, createAccountResponse, __py_createAccountResponse);
+	APPEND_SCRIPT_FAST_METHOD(module, executeRawDatabaseCommand, __py_executeRawDatabaseCommand);
 }
 
 //-------------------------------------------------------------------------------------		
@@ -310,46 +310,26 @@ void Interfaces::onRegisterNewApp(Network::Channel* pChannel, int32 uid, std::st
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Interfaces::__py_executeRawDatabaseCommand(PyObject* self, PyObject* args)
+PyObject* Interfaces::__py_executeRawDatabaseCommand(PyObject* self, const script::Args& args)
 {
-	int argCount = (int)PyTuple_Size(args);
-	PyObject* pycallback = NULL;
-	PyObject* pyDBInterfaceName = NULL;
-	int ret = 0;
+	PyObject* pycallback = nullptr;
 	ENTITY_ID eid = -1;
-
-	char* data = NULL;
+	const char* data = nullptr;
 	Py_ssize_t size;
-
-	if (argCount == 4)
-		ret = PyArg_ParseTuple(args, "s#|O|i|O", &data, &size, &pycallback, &eid, &pyDBInterfaceName);
-	else if (argCount == 3)
-		ret = PyArg_ParseTuple(args, "s#|O|i", &data, &size, &pycallback, &eid);
-	else if (argCount == 2)
-		ret = PyArg_ParseTuple(args, "s#|O", &data, &size, &pycallback);
-	else if (argCount == 1)
-		ret = PyArg_ParseTuple(args, "s#", &data, &size);
-
-	if (!ret)
+	const char* dbInterfaceName = "default";
+	if (!args.parse(script::sig::executeRawDatabaseCommand, &data, &size, &pycallback, &eid, &dbInterfaceName))
+		return nullptr;
+	if (pycallback == Py_None)
+		pycallback = nullptr;
+	if (pycallback && !PyCallable_Check(pycallback))
 	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::executeRawDatabaseCommand: args error!");
-		PyErr_PrintEx(0);
-		S_Return;
+		PyErr_SetString(PyExc_TypeError, "executeRawDatabaseCommand callback must be callable or None");
+		return nullptr;
 	}
-
-	std::string dbInterfaceName = "default";
-	if (pyDBInterfaceName)
+	if (!g_kbeSrvConfig.dbInterface(dbInterfaceName))
 	{
-		dbInterfaceName = PyUnicode_AsUTF8AndSize(pyDBInterfaceName, NULL);
-
-		if (!g_kbeSrvConfig.dbInterface(dbInterfaceName))
-		{
-			PyErr_Format(PyExc_TypeError, "KBEngine::executeRawDatabaseCommand: args4, incorrect dbInterfaceName(%s)!",
-				dbInterfaceName.c_str());
-
-			PyErr_PrintEx(0);
-			S_Return;
-		}
+		PyErr_Format(PyExc_TypeError, "executeRawDatabaseCommand: unknown dbInterfaceName '%s'", dbInterfaceName);
+		return nullptr;
 	}
 
 	Interfaces::getSingleton().executeRawDatabaseCommand(data, (uint32)size, pycallback, eid, dbInterfaceName);
@@ -652,7 +632,7 @@ void Interfaces::createAccountResponse(std::string commitName, std::string realA
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Interfaces::__py_createAccountResponse(PyObject* self, PyObject* args)
+PyObject* Interfaces::__py_createAccountResponse(PyObject* self, const script::Args& args)
 {
 	const char *commitName;
 	const char *realAccountName;
@@ -660,7 +640,7 @@ PyObject* Interfaces::__py_createAccountResponse(PyObject* self, PyObject* args)
     Py_ssize_t extraDatas_size = 0;
 	KBEngine::SERVER_ERROR_CODE errCode;
 
-	if (!PyArg_ParseTuple(args, "ssy#H", &commitName, &realAccountName, &extraDatas, &extraDatas_size, &errCode))
+	if (!args.parse(script::sig::createAccountResponse, &commitName, &realAccountName, &extraDatas, &extraDatas_size, &errCode))
 		return NULL;
 
 	Interfaces::getSingleton().createAccountResponse(std::string(commitName),
@@ -770,7 +750,7 @@ void Interfaces::accountLoginResponse(std::string commitName, std::string realAc
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Interfaces::__py_accountLoginResponse(PyObject* self, PyObject* args)
+PyObject* Interfaces::__py_accountLoginResponse(PyObject* self, const script::Args& args)
 {
 	const char *commitName;
 	const char *realAccountName;
@@ -778,7 +758,7 @@ PyObject* Interfaces::__py_accountLoginResponse(PyObject* self, PyObject* args)
     Py_ssize_t extraDatas_size = 0;
 	KBEngine::SERVER_ERROR_CODE errCode;
 
-	if (!PyArg_ParseTuple(args, "ssy#H", &commitName, &realAccountName, &extraDatas, &extraDatas_size, &errCode))
+	if (!args.parse(script::sig::accountLoginResponse, &commitName, &realAccountName, &extraDatas, &extraDatas_size, &errCode))
 		return NULL;
 
 	Interfaces::getSingleton().accountLoginResponse(std::string(commitName),
@@ -936,14 +916,14 @@ void Interfaces::chargeResponse(std::string orderID, std::string extraDatas, KBE
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Interfaces::__py_chargeResponse(PyObject* self, PyObject* args)
+PyObject* Interfaces::__py_chargeResponse(PyObject* self, const script::Args& args)
 {
 	const char *orderID;
     char *extraDatas = NULL;
     Py_ssize_t extraDatas_size = 0;
 	KBEngine::SERVER_ERROR_CODE errCode;
 
-	if (!PyArg_ParseTuple(args, "sy#H", &orderID, &extraDatas, &extraDatas_size, &errCode))
+	if (!args.parse(script::sig::chargeResponse, &orderID, &extraDatas, &extraDatas_size, &errCode))
 		return NULL;
 
 	if (errCode < SERVER_ERR_MAX)

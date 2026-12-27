@@ -105,8 +105,8 @@ public:
 
 	DECLARE_PY_GET_MOTHOD(pyGetClassName);
 
-	DECLARE_PY_MOTHOD_ARG3(pyAddTimer, float, float, int32);
-	DECLARE_PY_MOTHOD_ARG1(pyDelTimer, PyObject_ptr);
+	PyObject* pyAddTimer(float, float, int32);
+	PyObject* pyDelTimer(PyObject*);
 
 	/**
 		获得描述
@@ -229,7 +229,7 @@ public:
 
 	static void convertDictDataToEntityComponent(ENTITY_ID entityID, PyObject* pEntity, ScriptDefModule* pEntityScriptDescrs, PyObject* cellData, bool persistentData);
 	static std::vector<EntityComponent*> getComponents(const std::string& name, PyObject* pEntity, ScriptDefModule* pEntityScriptDescrs);
-	static PyObject* pyGetComponent(PyObject* entity, ScriptDefModule* module, PyObject* args);
+	static PyObject* pyGetComponent(PyObject* entity, ScriptDefModule* module, const script::Args& args);
 
 	/**
 		脚本请求获取client地址
@@ -264,7 +264,7 @@ public:
 	/**
 		调用客户端实体的方法
 	*/
-	DECLARE_PY_MOTHOD_ARG1(pyClientEntity, ENTITY_ID);
+	PyObject* pyClientEntity(ENTITY_ID);
 
 protected:
 	void addToServerStream(MemoryStream* mstream, PyObject* pyValue);

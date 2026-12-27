@@ -27,8 +27,8 @@ namespace KBEngine{
 The client library owns the methods and attributes exposed by component objects so server application types do not leak into the client runtime.
 */
 SCRIPT_METHOD_DECLARE_BEGIN(EntityComponent)
-SCRIPT_METHOD_DECLARE("addTimer", pyAddTimer, METH_VARARGS, 0)
-SCRIPT_METHOD_DECLARE("delTimer", pyDelTimer, METH_VARARGS, 0)
+SCRIPT_TYPED_METHOD("addTimer", pyAddTimer, addTimer)
+SCRIPT_TYPED_METHOD("delTimer", pyDelTimer, delTimer)
 SCRIPT_METHOD_DECLARE_END()
 
 SCRIPT_GETSET_DECLARE_BEGIN(EntityComponent)

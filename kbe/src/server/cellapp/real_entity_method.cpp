@@ -60,6 +60,9 @@ RealEntityMethod::~RealEntityMethod()
 PyObject* RealEntityMethod::tp_call(PyObject* self, PyObject* args, 
 	PyObject* kwds)	
 {
+	if (!MethodDescription::checkRpcKeywords(kwds))
+		return nullptr;
+
 	RealEntityMethod* rmethod = static_cast<RealEntityMethod*>(self);
 	return rmethod->callmethod(args, kwds);
 }

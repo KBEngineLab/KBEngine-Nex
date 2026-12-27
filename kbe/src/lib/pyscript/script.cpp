@@ -437,7 +437,7 @@ bool Script::install(const wchar_t* pythonHomeDir, std::wstring pyPaths,
 	}
 	
 	// 注册产生uuid方法到py
-	APPEND_SCRIPT_MODULE_METHOD(module_,		genUUID64,			__py_genUUID64,					METH_VARARGS,			0);
+	APPEND_SCRIPT_MODULE_METHOD(module_, genUUID64, __py_genUUID64, METH_NOARGS, 0);
 
 	// 安装py重定向模块
 	ScriptStdOut::installScript(NULL);

@@ -56,13 +56,12 @@ public:
 	/** 
 		暴露一些字典方法给python 
 	*/
-	DECLARE_PY_MOTHOD_ARG1(pyHas_key, ENTITY_ID);
-	DECLARE_PY_MOTHOD_ARG0(pyKeys);
-	DECLARE_PY_MOTHOD_ARG0(pyValues);
-	DECLARE_PY_MOTHOD_ARG0(pyItems);
+	PyObject* pyHas_key(ENTITY_ID);
+	PyObject* pyKeys();
+	PyObject* pyValues();
+	PyObject* pyItems();
 	
-	static PyObject* __py_pyGet(PyObject * self, 
-		PyObject * args, PyObject* kwds);
+	static PyObject* __py_pyGet(PyObject * self, const script::Args& args);
 
 	/** 
 		map操作函数相关 

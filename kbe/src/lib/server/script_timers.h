@@ -40,6 +40,8 @@ public:
 
 	ScriptID addTimer(float initialOffset, float repeatOffset, int userArg,
 			TimerHandler * pHandler);
+	ScriptID addTimer(Timers& queue, int hertz, float initialOffset, float repeatOffset,
+			int userArg, TimerHandler* handler);
 	bool delTimer(ScriptID timerID);
 
 	void releaseTimer(TimerHandle handle);
@@ -60,7 +62,6 @@ private:
 	
 	ScriptID getNewID();
 	Map::const_iterator findTimer(TimerHandle handle) const;
-	Map::iterator findTimer(TimerHandle handle);
 
 	Map map_;
 };

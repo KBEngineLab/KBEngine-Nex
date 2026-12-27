@@ -39,7 +39,7 @@ public:
 	static bool initialize(Script* pScript);
 	static void finalise(void);
 	
-	static PyObject* __py_urlopen(PyObject* self, PyObject* args);
+	static PyObject* __py_urlopen(PyObject* self, const script::Args& args);
 
 	static void onHttpCallback(bool success, const Network::Http::Request& pRequest, const std::string& data);
 

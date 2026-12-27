@@ -537,37 +537,37 @@ bool Cellapp::installPyModules()
 	}
 
 	// 注册创建entity的方法到py
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),		time,							__py_gametime,											METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),		createEntity,					__py_createEntity,										METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(), 		executeRawDatabaseCommand,		__py_executeRawDatabaseCommand,							METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),		reloadScript,					__py_reloadScript,										METH_VARARGS,			0);
+	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(), time, __py_gametime, METH_NOARGS, 0);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), createEntity, __py_createEntity);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), executeRawDatabaseCommand, __py_executeRawDatabaseCommand);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), reloadScript, __py_reloadScript);
 	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),		registerReadFileDescriptor,		PyFileDescriptor::__py_registerReadFileDescriptor,		METH_VARARGS,			0);
 	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),		registerWriteFileDescriptor,	PyFileDescriptor::__py_registerWriteFileDescriptor,		METH_VARARGS,			0);
 	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),		deregisterReadFileDescriptor,	PyFileDescriptor::__py_deregisterReadFileDescriptor,	METH_VARARGS,			0);
 	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),		deregisterWriteFileDescriptor,	PyFileDescriptor::__py_deregisterWriteFileDescriptor,	METH_VARARGS,			0);
 	// CellApp 同时导出完成式接口，使服务器脚本模块与 Nex 2.8 的公共 API 保持一致。
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),		registerReadDataFileDescriptor,	PyFileDescriptor::__py_registerReadDataFileDescriptor,	METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),		deregisterReadDataFileDescriptor,	PyFileDescriptor::__py_deregisterReadDataFileDescriptor,	METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),		registerAcceptFileDescriptor,	PyFileDescriptor::__py_registerAcceptFileDescriptor,	METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),		deregisterAcceptFileDescriptor,	PyFileDescriptor::__py_deregisterAcceptFileDescriptor,	METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),		writeFileDescriptor,			PyFileDescriptor::__py_writeFileDescriptor,			METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),		addSpaceGeometryMapping,		Space::__py_AddSpaceGeometryMapping,					METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),		getSpaceGeometryMapping,		Space::__py_GetSpaceGeometryMapping,					METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),		setSpaceData,					Space::__py_SetSpaceData,								METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),		getSpaceData,					Space::__py_GetSpaceData,								METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),		delSpaceData,					Space::__py_DelSpaceData,								METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),		spaces,						Spaces::__py_Spaces,									METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(), setSpaceLayout, __py_setSpaceLayout, METH_VARARGS, 0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(), moveSpaceBoundary, __py_moveSpaceBoundary, METH_VARARGS, 0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(), getSpaceLayout, __py_getSpaceLayout, METH_VARARGS, 0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(), cellForPosition, __py_cellForPosition, METH_VARARGS, 0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(), requestCellHandoff, __py_requestCellHandoff, METH_VARARGS, 0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),		entitiesForSpace,				Spaces::__py_EntitiesForSpace,							METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),		isShuttingDown,					__py_isShuttingDown,									METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),		address,						__py_address,											METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(),		raycast,						__py_raycast,											METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(), 		setAppFlags,					__py_setFlags,											METH_VARARGS,			0);
-	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(), 		getAppFlags,					__py_getFlags,											METH_VARARGS,			0);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), registerReadDataFileDescriptor, PyFileDescriptor::__py_registerReadDataFileDescriptor);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), deregisterReadDataFileDescriptor, PyFileDescriptor::__py_deregisterReadDataFileDescriptor);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), registerAcceptFileDescriptor, PyFileDescriptor::__py_registerAcceptFileDescriptor);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), deregisterAcceptFileDescriptor, PyFileDescriptor::__py_deregisterAcceptFileDescriptor);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), writeFileDescriptor, PyFileDescriptor::__py_writeFileDescriptor);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), addSpaceGeometryMapping, Space::__py_AddSpaceGeometryMapping);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), getSpaceGeometryMapping, Space::__py_GetSpaceGeometryMapping);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), setSpaceData, Space::__py_SetSpaceData);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), getSpaceData, Space::__py_GetSpaceData);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), delSpaceData, Space::__py_DelSpaceData);
+	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(), spaces, Spaces::__py_Spaces, METH_NOARGS, 0);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), setSpaceLayout, __py_setSpaceLayout);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), moveSpaceBoundary, __py_moveSpaceBoundary);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), getSpaceLayout, __py_getSpaceLayout);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), cellForPosition, __py_cellForPosition);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), requestCellHandoff, __py_requestCellHandoff);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), entitiesForSpace, Spaces::__py_EntitiesForSpace);
+	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(), isShuttingDown, __py_isShuttingDown, METH_NOARGS, 0);
+	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(), address, __py_address, METH_NOARGS, 0);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), raycast, __py_raycast);
+	APPEND_SCRIPT_FAST_METHOD(getScript().getModule(), setAppFlags, __py_setFlags);
+	APPEND_SCRIPT_MODULE_METHOD(getScript().getModule(), getAppFlags, __py_getFlags, METH_NOARGS, 0);
 	
 	return EntityApp<Entity>::installPyModules();
 }
@@ -1253,7 +1253,7 @@ void Cellapp::onUpdateLoad()
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Cellapp::__py_createEntity(PyObject* self, PyObject* args)
+PyObject* Cellapp::__py_createEntity(PyObject* self, const script::Args& args)
 {
 	PyObject* params = NULL;
 	char* entityType = NULL;
@@ -1262,8 +1262,15 @@ PyObject* Cellapp::__py_createEntity(PyObject* self, PyObject* args)
 	PyObject* direction = NULL;
 	
 	// spaceID、position和direction是创建Cell实体的必要上下文；params保持可选。
-	if(!PyArg_ParseTuple(args, "sIOO|O:createEntity", &entityType, &spaceID, &position, &direction, &params))
+	if(!args.parse(script::sig::createCell, &entityType, &spaceID, &position, &direction, &params))
 		return NULL;
+	// 转换序列可能调用用户脚本。先解析，再查找空间和分配实体，避免失败后残留实体。
+	Position3D pos;
+	Direction3D dir;
+	if (!validateCreateParams(params) ||
+		!script::ScriptVector3::convertPyObjectToVector3(pos, position) ||
+		!script::ScriptVector3::convertPyObjectToVector3(dir.dir, direction))
+		return nullptr;
 	
 	if(entityType[0] == '\0')
 	{
@@ -1301,8 +1308,10 @@ PyObject* Cellapp::__py_createEntity(PyObject* self, PyObject* args)
 		Py_INCREF(pEntity);
 		pEntity->spaceID(space->id());
 		pEntity->createNamespace(params);
-		pEntity->pySetPosition(position);
-		pEntity->pySetDirection(direction);	
+		pEntity->position() = pos;
+		pEntity->direction() = dir;
+		pEntity->onPyPositionChanged();
+		pEntity->onPyDirectionChanged();
 		pEntity->initializeScript();
 
 		// 添加到space
@@ -1328,46 +1337,26 @@ PyObject* Cellapp::__py_createEntity(PyObject* self, PyObject* args)
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Cellapp::__py_executeRawDatabaseCommand(PyObject* self, PyObject* args)
+PyObject* Cellapp::__py_executeRawDatabaseCommand(PyObject* self, const script::Args& args)
 {
-	int argCount = (int)PyTuple_Size(args);
-	PyObject* pycallback = NULL;
-	PyObject* pyDBInterfaceName = NULL;
-	int ret = 0;
+	PyObject* pycallback = nullptr;
 	ENTITY_ID eid = -1;
-
-	char* data = NULL;
+	const char* data = nullptr;
 	Py_ssize_t size;
-	
-	if (argCount == 4)
-		ret = PyArg_ParseTuple(args, "s#|O|i|O", &data, &size, &pycallback, &eid, &pyDBInterfaceName);
-	else if (argCount == 3)
-		ret = PyArg_ParseTuple(args, "s#|O|i", &data, &size, &pycallback, &eid);
-	else if(argCount == 2)
-		ret = PyArg_ParseTuple(args, "s#|O", &data, &size, &pycallback);
-	else if(argCount == 1)
-		ret = PyArg_ParseTuple(args, "s#", &data, &size);
-
-	if(!ret)
+	const char* dbInterfaceName = "default";
+	if (!args.parse(script::sig::executeRawDatabaseCommand, &data, &size, &pycallback, &eid, &dbInterfaceName))
+		return nullptr;
+	if (pycallback == Py_None)
+		pycallback = nullptr;
+	if (pycallback && !PyCallable_Check(pycallback))
 	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::executeRawDatabaseCommand: args error!");
-		PyErr_PrintEx(0);
-		S_Return;
+		PyErr_SetString(PyExc_TypeError, "executeRawDatabaseCommand callback must be callable or None");
+		return nullptr;
 	}
-	
-	std::string dbInterfaceName = "default";
-	if (pyDBInterfaceName)
+	if (!g_kbeSrvConfig.dbInterface(dbInterfaceName))
 	{
-		dbInterfaceName = PyUnicode_AsUTF8AndSize(pyDBInterfaceName, NULL);
-		
-		if (!g_kbeSrvConfig.dbInterface(dbInterfaceName))
-		{
-			PyErr_Format(PyExc_TypeError, "KBEngine::executeRawDatabaseCommand: args4, incorrect dbInterfaceName(%s)!", 
-				dbInterfaceName.c_str());
-			
-			PyErr_PrintEx(0);
-			S_Return;
-		}
+		PyErr_Format(PyExc_TypeError, "executeRawDatabaseCommand: unknown dbInterfaceName '%s'", dbInterfaceName);
+		return nullptr;
 	}
 
 	Cellapp::getSingleton().executeRawDatabaseCommand(data, (uint32)size, pycallback, eid, dbInterfaceName);
@@ -3418,20 +3407,12 @@ void Cellapp::lookApp(Network::Channel* pChannel)
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Cellapp::__py_reloadScript(PyObject* self, PyObject* args)
+PyObject* Cellapp::__py_reloadScript(PyObject* self, const script::Args& args)
 {
 	// 无参数默认只刷新行为层，完整定义重建必须显式传 True。
-	bool fullReload = false;
-	int argCount = (int)PyTuple_Size(args);
-	if(argCount == 1)
-	{
-		if(!PyArg_ParseTuple(args, "b", &fullReload))
-		{
-			PyErr_Format(PyExc_TypeError, "KBEngine::reloadScript(fullReload): args error!");
-			PyErr_PrintEx(0);
-			return 0;
-		}
-	}
+	unsigned char fullReload = 0;
+	if (!args.parse(script::sig::reloadScript, &fullReload))
+		return nullptr;
 
 	Cellapp::getSingleton().reloadScript(fullReload);
 	S_Return;
@@ -3478,10 +3459,10 @@ PyObject* Cellapp::__py_address(PyObject* self, PyObject* args)
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Cellapp::__py_requestCellHandoff(PyObject* self, PyObject* args)
+PyObject* Cellapp::__py_requestCellHandoff(PyObject* self, const script::Args& args)
 {
 	ENTITY_ID id = 0;
-	if (!PyArg_ParseTuple(args, "i:requestCellHandoff", &id))
+	if (!args.parse(script::sig::requestCellHandoff, &id))
 		return NULL;
 	auto& app = getSingleton();
 	if (!app.spacePartitioningEnabled() || !app.spacePartitioningConfirmed() || app.isShuttingdown())
@@ -5674,76 +5655,28 @@ int Cellapp::raycast(SPACE_ID spaceID, int layer, const Position3D& start, const
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Cellapp::__py_raycast(PyObject* self, PyObject* args)
+PyObject* Cellapp::__py_raycast(PyObject* self, const script::Args& args)
 {
-	uint16 currargsSize = (uint16)PyTuple_Size(args);
-
 	int layer = 0;
 	SPACE_ID spaceID = 0;
 
 	PyObject* pyStartPos = NULL;
 	PyObject* pyEndPos = NULL;
 
-	if(currargsSize == 3)
+	if (args.size() == 3)
 	{
-		if(!PyArg_ParseTuple(args, "IOO", &spaceID, &pyStartPos, &pyEndPos))
-		{
-			PyErr_Format(PyExc_TypeError, "Cellapp::raycast: args error!");
-			PyErr_PrintEx(0);
-			return 0;
-		}
+		if (!args.parse(script::sig::raycast, &spaceID, &pyStartPos, &pyEndPos))
+			return nullptr;
 	}
-	else if(currargsSize == 4)
-	{
-		if(!PyArg_ParseTuple(args, "IiOO", &spaceID, &layer, &pyStartPos, &pyEndPos))
-		{
-			PyErr_Format(PyExc_TypeError, "Cellapp::raycast: args error!");
-			PyErr_PrintEx(0);
-			return 0;
-		}
-	}
-	else
-	{
-		PyErr_Format(PyExc_TypeError, "Cellapp::raycast: args error!");
-		PyErr_PrintEx(0);
-		return 0;
-	}
-
-	if(!PySequence_Check(pyStartPos))
-	{
-		PyErr_Format(PyExc_TypeError, "Cellapp::raycast: args1(startPos) not is PySequence!");
-		PyErr_PrintEx(0);
-		return 0;
-	}
-
-	if(!PySequence_Check(pyEndPos))
-	{
-		PyErr_Format(PyExc_TypeError, "Cellapp::raycast: args2(endPos) not is PySequence!");
-		PyErr_PrintEx(0);
-		return 0;
-	}
-
-	if(PySequence_Size(pyStartPos) != 3)
-	{
-		PyErr_Format(PyExc_TypeError, "Cellapp::raycast: args1(startPos) invalid!");
-		PyErr_PrintEx(0);
-		return 0;
-	}
-
-	if(PySequence_Size(pyEndPos) != 3)
-	{
-		PyErr_Format(PyExc_TypeError, "Cellapp::raycast: args2(endPos) invalid!");
-		PyErr_PrintEx(0);
-		return 0;
-	}
+	else if (!args.parse(script::sig::raycastLayer, &spaceID, &layer, &pyStartPos, &pyEndPos))
+		return nullptr;
 
 	Position3D startPos;
 	Position3D endPos;
 	std::vector<Position3D> hitPosVec;
-	//float hitPos[3];
-
-	script::ScriptVector3::convertPyObjectToVector3(startPos, pyStartPos);
-	script::ScriptVector3::convertPyObjectToVector3(endPos, pyEndPos);
+	if (!script::ScriptVector3::convertPyObjectToVector3(startPos, pyStartPos) ||
+		!script::ScriptVector3::convertPyObjectToVector3(endPos, pyEndPos))
+		return nullptr;
 	if(Cellapp::getSingleton().raycast(spaceID, layer, startPos, endPos, hitPosVec) <= 0)
 	{
 		S_Return;
@@ -5771,23 +5704,12 @@ PyObject* Cellapp::__py_getFlags(PyObject* self, PyObject* args)
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Cellapp::__py_setFlags(PyObject* self, PyObject* args)
+PyObject* Cellapp::__py_setFlags(PyObject* self, const script::Args& args)
 {
-	if(PyTuple_Size(args) != 1)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::setFlags: argsSize != 1!");
-		PyErr_PrintEx(0);
-		return NULL;
-	}
-
 	uint32 flags;
 
-	if(!PyArg_ParseTuple(args, "I", &flags))
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::setFlags: args error!");
-		PyErr_PrintEx(0);
-		return NULL;
-	}
+	if (!args.parse(script::sig::setAppFlags, &flags))
+		return nullptr;
 
 	Cellapp::getSingleton().flags(flags);
 	S_Return;

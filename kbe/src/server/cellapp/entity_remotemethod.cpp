@@ -54,7 +54,10 @@ EntityRemoteMethod::~EntityRemoteMethod()
 //-------------------------------------------------------------------------------------
 PyObject* EntityRemoteMethod::tp_call(PyObject* self, PyObject* args, 
 	PyObject* kwds)	
-{	
+{
+	if (!MethodDescription::checkRpcKeywords(kwds))
+		return nullptr;
+
 	EntityRemoteMethod* rmethod = static_cast<EntityRemoteMethod*>(self);
 	MethodDescription* methodDescription = rmethod->getDescription();
 	EntityCallAbstract* entitycall = rmethod->getEntityCall();

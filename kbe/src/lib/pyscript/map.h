@@ -41,14 +41,14 @@ public:
 	/** 
 		暴露一些字典方法给python 
 	*/
-	static PyObject* __py_has_key(PyObject* self, PyObject* args);
+	static PyObject* __py_has_key(PyObject* self, const script::Args& args);
 	static PyObject* __py_keys(PyObject* self, PyObject* args);
 	static PyObject* __py_values(PyObject* self, PyObject* args);
 	static PyObject* __py_items(PyObject* self, PyObject* args);
-	static PyObject* __py_update(PyObject* self, PyObject* args);
-	static PyObject* __py_get(PyObject* self, PyObject* args);
+	static PyObject* __py_update(PyObject* self, const script::Args& args);
+	static PyObject* __py_get(PyObject* self, const script::Args& args);
 	static PyObject* __py_clear(PyObject* self, PyObject* args);
-	static PyObject* __py_pop(PyObject* self, PyObject* args);
+	static PyObject* __py_pop(PyObject* self, const script::Args& args);
 
 	static int seq_contains(PyObject* self, PyObject* value);
 

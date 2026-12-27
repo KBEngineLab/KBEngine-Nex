@@ -30,18 +30,22 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 namespace KBEngine{
 
 #define ENTITY_METHOD_DECLARE_BEGIN(APP, CLASS)																\
+	ScriptID CLASS::scheduleScriptTimer(float delay, float repeat, int32 userArg, TimerHandler* handler)	\
+	{																										\
+		return scriptTimers_.addTimer(delay, repeat, userArg, handler);										\
+	}																										\
 	ENTITY_CPP_IMPL(APP, CLASS)																				\
 	SCRIPT_METHOD_DECLARE_BEGIN(CLASS)																		\
 	SCRIPT_METHOD_DECLARE("__reduce_ex__",	reduce_ex__,					METH_VARARGS,				0)	\
 	SCRIPT_METHOD_DECLARE("__getDEP__",		pyGetDatachangeEventPtr,			METH_VARARGS,				0)	\
-	SCRIPT_METHOD_DECLARE("getComponent",	pyGetComponent,					METH_VARARGS,				0)	\
-	SCRIPT_METHOD_DECLARE("addTimer",		pyAddTimer,						METH_VARARGS,				0)	\
-	SCRIPT_METHOD_DECLARE("delTimer",		pyDelTimer,						METH_VARARGS,				0)	\
-	SCRIPT_METHOD_DECLARE("writeToDB",		pyWriteToDB,					METH_VARARGS,				0)	\
-	SCRIPT_METHOD_DECLARE("destroy",		pyDestroyEntity,				METH_VARARGS | METH_KEYWORDS,0)	\
-	SCRIPT_METHOD_DECLARE("registerEvent",	pyRegisterEvent,					METH_VARARGS,				0)	\
-	SCRIPT_METHOD_DECLARE("deregisterEvent",pyDeregisterEvent,				METH_VARARGS,				0)	\
-	SCRIPT_METHOD_DECLARE("fireEvent",		pyFireEvent,					METH_VARARGS,				0)	\
+	SCRIPT_FAST_METHOD("getComponent", __py_pyGetComponent)	\
+	SCRIPT_TYPED_METHOD("addTimer", pyAddTimer, addTimer)	\
+	SCRIPT_FAST_METHOD("delTimer", __py_pyDelTimer)	\
+	SCRIPT_FAST_METHOD("writeToDB", __py_pyWriteToDB)	\
+	SCRIPT_FAST_METHOD("destroy", __py_pyDestroyEntity)	\
+	SCRIPT_FAST_METHOD("registerEvent", __py_pyRegisterEvent)	\
+	SCRIPT_FAST_METHOD("deregisterEvent", __py_pyDeregisterEvent)	\
+	SCRIPT_FAST_METHOD("fireEvent", __py_pyFireEvent)	\
 
 	
 #define ENTITY_METHOD_DECLARE_END()																			\
@@ -64,7 +68,7 @@ namespace KBEngine{
 	SCRIPT_METHOD_DECLARE_BEGIN(CLASS)																		\
 	SCRIPT_METHOD_DECLARE("__reduce_ex__",	reduce_ex__,					METH_VARARGS,			0)		\
 	SCRIPT_METHOD_DECLARE("__getDEP__",		pyGetDatachangeEventPtr,			METH_VARARGS,			0)		\
-	SCRIPT_METHOD_DECLARE("getComponent",	pyGetComponent,					METH_VARARGS,			0)		\
+	SCRIPT_FAST_METHOD("getComponent", __py_pyGetComponent)		\
 
 	
 #define CLIENT_ENTITY_METHOD_DECLARE_END()																	\
@@ -826,7 +830,7 @@ public:																										\
 		return PyLong_FromLong(self->spaceID());															\
 	}																										\
 																											\
-	static PyObject* __py_pyGetComponent(PyObject* self, PyObject* args)									\
+	static PyObject* __py_pyGetComponent(PyObject* self, const script::Args& args)									\
 	{																										\
 		return EntityComponent::pyGetComponent(self, static_cast<CLASS*>(self)->pScriptModule(), args);		\
 	}																										\
@@ -922,182 +926,49 @@ public:																										\
 																											\
 	PyObject * onScriptGetAttribute(PyObject* attr);														\
 																											\
-	DECLARE_PY_MOTHOD_ARG3(pyAddTimer, float, float, int32);												\
+	PyObject* pyAddTimer(float, float, int32);												\
+	ScriptID scheduleScriptTimer(float delay, float repeat, int32 userArg, TimerHandler* handler);			\
 																											\
-	static PyObject* __py_pyWriteToDB(PyObject* self, PyObject* args)										\
+	static PyObject* __py_pyWriteToDB(PyObject* self, const script::Args& args)										\
 	{																										\
-		uint16 currargsSize = (uint16)PyTuple_Size(args);													\
-		CLASS* pobj = static_cast<CLASS*>(self);															\
-																											\
-		if((g_componentType == CELLAPP_TYPE && currargsSize > 2) ||											\
-			(g_componentType == BASEAPP_TYPE && currargsSize > 3))											\
-		{																									\
-			PyErr_Format(PyExc_AssertionError,																\
-							"%s::writeToDB: args max require %d args, gived %d!\n",							\
-				pobj->scriptName(), 1, currargsSize);														\
-																											\
-			PyErr_PrintEx(0);																				\
-			S_Return;																						\
-		}																									\
-																											\
-		int extra = 0;																						\
-		std::string strextra;																				\
-		PyObject* pycallback = NULL;																		\
-																											\
-		if(g_componentType == CELLAPP_TYPE)																	\
-		{																									\
-			PyObject* baseMB = PyObject_GetAttrString(self, "base");										\
-			const bool hasBase = baseMB != NULL && baseMB != Py_None;										\
-			Py_XDECREF(baseMB);																				\
-			if(!hasBase)																					\
-			{																								\
-				PyErr_Clear();																				\
-				PyErr_SetString(PyExc_AssertionError,														\
-				"This method can only be called on a real entity that has a base entity. ");				\
-				PyErr_PrintEx(0);																			\
-			}																								\
-		}																									\
-		else if(g_componentType == BASEAPP_TYPE)															\
-		{																									\
-			extra = -1;	/* shouldAutoLoad -1默认不改变设置 */												\
-		}																									\
-																											\
-		if(currargsSize == 1)																				\
-		{																									\
-			if(g_componentType == BASEAPP_TYPE)																\
-			{																								\
-				if(!PyArg_ParseTuple(args, "O", &pycallback))												\
-				{																							\
-					PyErr_Format(PyExc_AssertionError, "%s::writeToDB: args error!", pobj->scriptName());	\
-					PyErr_PrintEx(0);																		\
-					pycallback = NULL;																		\
-					S_Return;																				\
-				}																							\
-																											\
-				if(!PyCallable_Check(pycallback))															\
-				{																							\
-					if(pycallback != Py_None)																\
-					{																						\
-						PyErr_Format(PyExc_TypeError, "%s::writeToDB: args1 not is callback!", pobj->scriptName());\
-						PyErr_PrintEx(0);																	\
-						S_Return;																			\
-					}																						\
-					else																					\
-					{																						\
-						pycallback = NULL;																	\
-					}																						\
-				}																							\
-			}																								\
-			else																							\
-			{																								\
-				if(!PyArg_ParseTuple(args, "i", &extra))													\
-				{																							\
-					PyErr_Format(PyExc_AssertionError, "%s::writeToDB: args error!", pobj->scriptName());	\
-					PyErr_PrintEx(0);																		\
-					pycallback = NULL;																		\
-					S_Return;																				\
-				}																							\
-			}																								\
-		}																									\
-		else if(currargsSize == 2)																			\
-		{																									\
-			if(g_componentType == BASEAPP_TYPE)																\
-			{																								\
-				if(!PyArg_ParseTuple(args, "O|i", &pycallback, &extra))										\
-				{																							\
-					PyErr_Format(PyExc_AssertionError, "%s::writeToDB: args error!", pobj->scriptName());	\
-					PyErr_PrintEx(0);																		\
-					pycallback = NULL;																		\
-					S_Return;																				\
-				}																							\
-																											\
-				if(!PyCallable_Check(pycallback))															\
-				{																							\
-					if(pycallback != Py_None)																\
-					{																						\
-						PyErr_Format(PyExc_TypeError, "%s::writeToDB: args1 not is callback!", pobj->scriptName());	\
-						PyErr_PrintEx(0);																	\
-						S_Return;																			\
-					}																						\
-					else																					\
-					{																						\
-						pycallback = NULL;																	\
-					}																						\
-				}																							\
-			}																								\
-			else																							\
-			{																								\
-				PyObject* pystr_extra = NULL;																\
-				if(!PyArg_ParseTuple(args, "i|O", &extra, &pystr_extra))									\
-				{																							\
-					PyErr_Format(PyExc_AssertionError, "%s::writeToDB: args error!", pobj->scriptName());	\
-					PyErr_PrintEx(0);																		\
-					pycallback = NULL;																		\
-					S_Return;																				\
-				}																							\
-																											\
-				if(pystr_extra)																				\
-				{																							\
-					strextra = PyUnicode_AsUTF8AndSize(pystr_extra, NULL);									\
-				}																							\
-																											\
-				if(!g_kbeSrvConfig.dbInterface(strextra))													\
-				{																							\
-					PyErr_Format(PyExc_TypeError, "%s::writeToDB: args2, "									\
-													"incorrect dbInterfaceName(%s)!",						\
-													pobj->scriptName(), strextra.c_str());					\
-					PyErr_PrintEx(0);																		\
-					S_Return;																				\
-				}																							\
-			}																								\
-		}																									\
-		else if(currargsSize == 3)																			\
-		{																									\
-			if(g_componentType == BASEAPP_TYPE)																\
-			{																								\
-				PyObject* pystr_extra = NULL;																\
-				if(!PyArg_ParseTuple(args, "O|i|O", &pycallback, &extra, &pystr_extra))						\
-				{																							\
-					PyErr_Format(PyExc_AssertionError, "%s::writeToDB: args error!", pobj->scriptName());	\
-					PyErr_PrintEx(0);																		\
-					pycallback = NULL;																		\
-					S_Return;																				\
-				}																							\
-																											\
-				if(!PyCallable_Check(pycallback))															\
-				{																							\
-					if(pycallback != Py_None)																\
-					{																						\
-						PyErr_Format(PyExc_TypeError, "%s::writeToDB: args1 not is callback!", pobj->scriptName());	\
-						PyErr_PrintEx(0);																	\
-						S_Return;																			\
-					}																						\
-					else																					\
-					{																						\
-						pycallback = NULL;																	\
-					}																						\
-				}																							\
-																											\
-				if(pystr_extra)																				\
-				{																							\
-					strextra = PyUnicode_AsUTF8AndSize(pystr_extra, NULL);									\
-				}																							\
-																											\
-				if(!g_kbeSrvConfig.dbInterface(strextra))													\
-				{																							\
-					PyErr_Format(PyExc_TypeError, "%s::writeToDB: args3, "									\
-										"incorrect dbInterfaceName(%s)!",									\
-											pobj->scriptName(), strextra.c_str());							\
-					PyErr_PrintEx(0);																		\
-					S_Return;																				\
-				}																							\
-			}																								\
-			else																							\
-			{																								\
-				KBE_ASSERT(false);																			\
-			}																								\
-		}																									\
-																											\
+		CLASS* pobj = static_cast<CLASS*>(self);                                      \
+		PyObject* pycallback = nullptr;                                               \
+		const char* dbName = nullptr;                                                 \
+		/* 保留旧的存档语义：Base 默认不变，Cell 默认传 0。 */                                          \
+		int extra = g_componentType == BASEAPP_TYPE ? -1 : 0;                         \
+		if (g_componentType == BASEAPP_TYPE)                                          \
+		{                                                                             \
+			if (!args.parse(script::sig::writeBase, &pycallback, &extra, &dbName))       \
+				return nullptr;                                                             \
+			if (pycallback == Py_None)                                                   \
+				pycallback = nullptr;                                                       \
+			if (pycallback && !PyCallable_Check(pycallback))                             \
+			{                                                                            \
+				PyErr_SetString(PyExc_TypeError, "writeToDB callback must be callable or None");\
+				return nullptr;                                                             \
+			}                                                                            \
+		}                                                                             \
+		else                                                                          \
+		{                                                                             \
+			if (!args.parse(script::sig::writeCell, &extra, &dbName))                    \
+				return nullptr;                                                             \
+			PyObject* baseMB = PyObject_GetAttrString(self, "base");                     \
+			if (!baseMB)                                                                 \
+				return nullptr;                                                             \
+			const bool hasBase = baseMB != Py_None;                                      \
+			Py_DECREF(baseMB);                                                           \
+			if (!hasBase)                                                                \
+			{                                                                            \
+				PyErr_SetString(PyExc_AssertionError, "writeToDB requires a base entity");  \
+				return nullptr;                                                             \
+			}                                                                            \
+		}                                                                             \
+		std::string strextra = dbName ? dbName : "";                                  \
+		if (dbName && !g_kbeSrvConfig.dbInterface(strextra))                          \
+		{                                                                             \
+			PyErr_Format(PyExc_TypeError, "writeToDB: unknown dbInterfaceName '%s'", dbName);\
+			return nullptr;                                                              \
+		}                                                                             \
 		pobj->writeToDB(pycallback, (void*)&extra, (void*)strextra.c_str());								\
 		S_Return;																							\
 	}																										\
@@ -1132,7 +1003,7 @@ public:																										\
 	DECLARE_PY_GET_MOTHOD(pyGetIsDestroyed);																\
 																											\
 	void destroyEntity();																					\
-	static PyObject* __py_pyDestroyEntity(PyObject* self, PyObject* args, PyObject * kwargs);				\
+	static PyObject* __py_pyDestroyEntity(PyObject* self, const script::Args& args);				\
 																											\
 	DECLARE_PY_GET_MOTHOD(pyGetClassName);																	\
 																											\
@@ -1179,21 +1050,23 @@ public:																										\
 																											\
 	PyObject* CLASS::pyAddTimer(float interval, float repeat, int32 userArg)								\
 	{																										\
+		if (isDestroyed())																					\
+		{																									\
+			PyErr_SetString(PyExc_RuntimeError, "Cannot add a timer to a destroyed entity");					\
+			return nullptr;																					\
+		}																									\
 		if (hasFlags(ENTITY_FLAGS_BOUNDARY_GHOST))															\
 		{																									\
 			PyErr_SetString(PyExc_RuntimeError, "Cannot add a timer to a boundary Ghost");					\
 			return NULL;																					\
 		}																									\
 		EntityScriptTimerHandler* pHandler = new EntityScriptTimerHandler(this);							\
-		ScriptTimers * pTimers = &scriptTimers_;															\
-		int id = ScriptTimersUtil::addTimer(&pTimers,														\
-				interval, repeat,																			\
-				userArg, pHandler);																			\
+		int id = scheduleScriptTimer(interval, repeat, userArg, pHandler);									\
 																											\
 		if (id == 0)																						\
 		{																									\
-			PyErr_SetString(PyExc_ValueError, "Unable to add timer");										\
-			PyErr_PrintEx(0);																				\
+			if (!PyErr_Occurred())																			\
+				PyErr_SetString(PyExc_ValueError, "Unable to add timer");									\
 			delete pHandler;																				\
 																											\
 			return NULL;																					\
@@ -1202,47 +1075,16 @@ public:																										\
 		return PyLong_FromLong(id);																			\
 	}																										\
 																											\
-	static PyObject* __py_pyDelTimer(PyObject* self, PyObject* args)										\
+	static PyObject* __py_pyDelTimer(PyObject* self, const script::Args& args)										\
 	{																										\
-		Py_ssize_t currargsSize = PyTuple_Size(args);													\
-		CLASS* pobj = static_cast<CLASS*>(self);															\
-																											\
-		if (currargsSize != 1)																				\
-		{																									\
-			PyErr_Format(PyExc_AssertionError,																\
-				"%s::delTimer: args require 1 args(id|int or \"All\"|str), gived %d!\n",					\
-				pobj->scriptName(), currargsSize);															\
-																											\
-			PyErr_PrintEx(0);																				\
-			return PyLong_FromLong(-1);																		\
-		}																									\
-																											\
-		ScriptID timerID = 0;																				\
-		PyObject* pyargobj = NULL;																			\
-																											\
-		if (!PyArg_ParseTuple(args, "O", &pyargobj))														\
-		{																									\
-			PyErr_Format(PyExc_TypeError,																	\
-				"%s::delTimer: args(id|int or \"All\"|str) error!",											\
-				pobj->scriptName());																		\
-																											\
-			PyErr_PrintEx(0);																				\
-			return PyLong_FromLong(-1);																		\
-		}																									\
-																											\
-		if (pyargobj == NULL)																				\
-		{																									\
-			PyErr_Format(PyExc_TypeError,																	\
-				"%s::delTimer: args(id|int or \"All\"|str) error!",											\
-				pobj->scriptName());																		\
-																											\
-			PyErr_PrintEx(0);																				\
-			return PyLong_FromLong(-1);																		\
-		}																									\
-																											\
+		CLASS* pobj = static_cast<CLASS*>(self);                                      \
+		ScriptID timerID = 0;                                                         \
+		PyObject* pyargobj;                                                           \
+		if (!args.parse(script::sig::delTimer, &pyargobj))                            \
+			return nullptr;                                                              \
 		if (PyUnicode_Check(pyargobj))																		\
 		{																									\
-			if (strcmp(PyUnicode_AsUTF8AndSize(pyargobj, NULL), "All") == 0)								\
+			if (PyUnicode_CompareWithASCIIString(pyargobj, "All") == 0)								\
 			{																								\
 				pobj->scriptTimers().cancelAll();															\
 			}																								\
@@ -1252,8 +1094,7 @@ public:																										\
 					"%s::delTimer: args not is \"All\"!",													\
 					pobj->scriptName());																	\
 																											\
-				PyErr_PrintEx(0);																			\
-				return PyLong_FromLong(-1);																	\
+				return nullptr;																	\
 			}																								\
 																											\
 			return PyLong_FromLong(0);																		\
@@ -1266,11 +1107,12 @@ public:																										\
 					"%s::delTimer: args(id|int) error!",													\
 					pobj->scriptName());																	\
 																											\
-				PyErr_PrintEx(0);																			\
-				return PyLong_FromLong(-1);																	\
+				return nullptr;																	\
 			}																								\
 																											\
-			timerID = PyLong_AsLong(pyargobj);																\
+			timerID = PyLong_AsInt(pyargobj);                                                        \
+			if (PyErr_Occurred())                                                                    \
+				return nullptr;																\
 		}																									\
 																											\
 		if(!ScriptTimersUtil::delTimer(&pobj->scriptTimers(), timerID))										\
@@ -1331,8 +1173,8 @@ public:																										\
 			}																								\
 			else																							\
 			{																								\
-				pyPos = PyDict_GetItemString(cellDataDict, "position");										\
-				pyDir = PyDict_GetItemString(cellDataDict, "direction");									\
+				pyPos = Py_XNewRef(PyDict_GetItemString(cellDataDict, "position"));						\
+				pyDir = Py_XNewRef(PyDict_GetItemString(cellDataDict, "direction"));						\
 			}																								\
 																											\
 			Py_XDECREF(cellDataDict);																		\
@@ -1350,8 +1192,15 @@ public:																										\
 																											\
 																											\
 		Vector3 pos, dir;																					\
-		script::ScriptVector3::convertPyObjectToVector3(pos, pyPos);										\
-		script::ScriptVector3::convertPyObjectToVector3(dir, pyDir);										\
+		const bool valid = script::ScriptVector3::convertPyObjectToVector3(pos, pyPos) &&					\
+			script::ScriptVector3::convertPyObjectToVector3(dir, pyDir);									\
+		Py_XDECREF(pyPos);																					\
+		Py_XDECREF(pyDir);																					\
+		if (!valid)																							\
+		{																									\
+			SCRIPT_ERROR_CHECK();																			\
+			return;																							\
+		}																									\
 																											\
 		if(pScriptModule()->usePropertyDescrAlias() && useAliasID)											\
 		{																									\
@@ -1364,12 +1213,6 @@ public:																										\
 		else																								\
 		{																									\
 			ADD_POS_DIR_TO_STREAM(s, pos, dir)																\
-		}																									\
-																											\
-		if(g_componentType != BASEAPP_TYPE)																	\
-		{																									\
-			Py_XDECREF(pyPos);																				\
-			Py_XDECREF(pyDir);																				\
 		}																									\
 																											\
 	}																										\

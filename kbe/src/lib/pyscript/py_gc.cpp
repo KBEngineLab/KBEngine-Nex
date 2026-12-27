@@ -130,7 +130,7 @@ bool PyGC::initialize(void)
 			flag = NULL;
 		}
 
-		APPEND_SCRIPT_MODULE_METHOD(gcModule, debugTracing,	__py_debugTracing,	METH_VARARGS, 0);
+		APPEND_SCRIPT_MODULE_METHOD(gcModule, debugTracing, __py_debugTracing, METH_NOARGS, 0);
 
 		Py_DECREF(gcModule);
 	}

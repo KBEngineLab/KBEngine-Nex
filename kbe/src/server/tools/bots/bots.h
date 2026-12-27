@@ -104,7 +104,7 @@ public:
 	/**
 		设置脚本输出类型前缀
 	*/
-	static PyObject* __py_setScriptLogType(PyObject* self, PyObject* args);
+	static PyObject* __py_setScriptLogType(PyObject* self, const script::Args& args);
 
 	bool run(void) override;
 
@@ -253,7 +253,7 @@ public:
 	ClientObject* findClient(Network::Channel * pChannel);
 	ClientObject* findClientByAppID(int32 appID);
 
-	static PyObject* __py_addBots(PyObject* self, PyObject* args);
+	static PyObject* __py_addBots(PyObject* self, const script::Args& args);
 
 	/** 网络接口
 	   添加bots

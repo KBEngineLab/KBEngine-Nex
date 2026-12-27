@@ -93,23 +93,13 @@ void TimersT< TIME_STAMP >::clear(bool shouldCallCancel)
 	timeQueue_ = PriorityQueue();
 }
 
-template <class TIME>
-class IsNotCancelled
-{
-public:
-	bool operator()( const TIME * pTime )
-	{
-		return !pTime->isCancelled();
-	}
-};
-
 template <class TIME_STAMP>
 void TimersT< TIME_STAMP >::purgeCancelledTimes()
 {
 	typename PriorityQueue::Container & container = timeQueue_.container();
 	typename PriorityQueue::Container::iterator newEnd =
 		std::partition( container.begin(), container.end(),
-			IsNotCancelled< Time >() );
+			[](const Time* time) { return !time->canPurge(); } );
 
 	for (typename PriorityQueue::Container::iterator iter = newEnd;
 		iter != container.end();

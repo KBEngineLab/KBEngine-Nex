@@ -141,18 +141,18 @@ public:
 
 	static PyObject* __py_getAppPublish(PyObject* self, PyObject* args);
 	static PyObject* __py_getPlayer(PyObject* self, PyObject* args);
-	static PyObject* __py_fireEvent(PyObject* self, PyObject* args);
-	static PyObject* __py_recordPerformanceLatency(PyObject* self, PyObject* args);
-	static PyObject* __py_recordPerformanceTransaction(PyObject* self, PyObject* args);
-	static PyObject* __py_recordPerformanceProbeTimeout(PyObject* self, PyObject* args);
-	static PyObject* __py_recordPerformanceProbeInvalidResponse(PyObject* self, PyObject* args);
+	static PyObject* __py_fireEvent(PyObject* self, const script::Args& args);
+	static PyObject* __py_recordPerformanceLatency(PyObject* self, const script::Args& args);
+	static PyObject* __py_recordPerformanceTransaction(PyObject* self, const script::Args& args);
+	static PyObject* __py_recordPerformanceProbeTimeout(PyObject* self, const script::Args& args);
+	static PyObject* __py_recordPerformanceProbeInvalidResponse(PyObject* self, const script::Args& args);
 
 	virtual void onServerClosed() override;
 
 	/**
 		设置脚本输出类型前缀
 	*/
-	static PyObject* __py_setScriptLogType(PyObject* self, PyObject* args);
+	static PyObject* __py_setScriptLogType(PyObject* self, const script::Args& args);
 
 	virtual void onChannelTimeOut(Network::Channel * pChannel) override;
 	virtual void onChannelDeregister(Network::Channel * pChannel) override;
@@ -207,32 +207,32 @@ public:
 	*/
 	virtual void onAddSpaceGeometryMapping(SPACE_ID spaceID, const std::string& respath) override;
 
-	static PyObject* __py_GetSpaceData(PyObject *self, PyObject* args)
+	static PyObject* __py_GetSpaceData(PyObject *self, const script::Args& args)
 	{
 		return ClientObjectBase::__py_GetSpaceData(&ClientApp::getSingleton(), args);	
 	}
 
-	static PyObject* __py_callback(PyObject *self, PyObject* args)
+	static PyObject* __py_callback(PyObject *self, const script::Args& args)
 	{
 		return ClientObjectBase::__py_callback(&ClientApp::getSingleton(), args);	
 	}
 
-	static PyObject* __py_cancelCallback(PyObject *self, PyObject* args)
+	static PyObject* __py_cancelCallback(PyObject *self, const script::Args& args)
 	{
 		return ClientObjectBase::__py_cancelCallback(&ClientApp::getSingleton(), args);	
 	}
 
-	static PyObject* __py_getWatcher(PyObject *self, PyObject* args)
+	static PyObject* __py_getWatcher(PyObject *self, const script::Args& args)
 	{
 		return ClientObjectBase::__py_getWatcher(&ClientApp::getSingleton(), args);	
 	}
 
-	static PyObject* __py_getWatcherDir(PyObject *self, PyObject* args)
+	static PyObject* __py_getWatcherDir(PyObject *self, const script::Args& args)
 	{
 		return ClientObjectBase::__py_getWatcherDir(&ClientApp::getSingleton(), args);	
 	}
 
-	static PyObject* __py_disconnect(PyObject *self, PyObject* args)
+	static PyObject* __py_disconnect(PyObject *self, const script::Args& args)
 	{
 		return ClientObjectBase::__py_disconnect(&ClientApp::getSingleton(), args);	
 	}
@@ -240,27 +240,27 @@ public:
 	/**
 		通过相对路径获取资源的全路径
 	*/
-	static PyObject* __py_getResFullPath(PyObject* self, PyObject* args);
+	static PyObject* __py_getResFullPath(PyObject* self, const script::Args& args);
 
 	/**
 		通过相对路径判断资源是否存在
 	*/
-	static PyObject* __py_hasRes(PyObject* self, PyObject* args);
+	static PyObject* __py_hasRes(PyObject* self, const script::Args& args);
 
 	/**
 		open文件
 	*/
-	static PyObject* __py_kbeOpen(PyObject* self, PyObject* args);
+	static PyObject* __py_kbeOpen(PyObject* self, const script::Args& args);
 
 	/**
 		列出目录下所有文件
 	*/
-	static PyObject* __py_listPathRes(PyObject* self, PyObject* args);
+	static PyObject* __py_listPathRes(PyObject* self, const script::Args& args);
 
 	/**
 		匹配相对路径获得全路径
 	*/
-	static PyObject* __py_matchPath(PyObject* self, PyObject* args);
+	static PyObject* __py_matchPath(PyObject* self, const script::Args& args);
 
 protected:
 	// Bots 需要先通知脚本，再释放各客户端；共用资源释放不重复调用 onFinish。

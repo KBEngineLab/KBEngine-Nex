@@ -127,125 +127,76 @@ void Space::_clearGhosts()
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Space::__py_GetSpaceGeometryMapping(PyObject* self, PyObject* args)
+PyObject* Space::__py_GetSpaceGeometryMapping(PyObject* self, const script::Args& args)
 {
 	SPACE_ID spaceID = 0;
 
-	if(PyTuple_Size(args) != 1)
-	{
-		PyErr_Format(PyExc_AssertionError, "KBEngine::getSpaceGeometryMapping: (argssize != 1) error!");
-		PyErr_PrintEx(0);
-		return 0;
-	}
-
-	if(!PyArg_ParseTuple(args, "I", &spaceID))
-	{
-		PyErr_Format(PyExc_AssertionError, "KBEngine::getSpaceGeometryMapping: args error!");
-		PyErr_PrintEx(0);
-		return 0;
-	}
+	if (!args.parse(script::sig::getSpaceGeometryMapping, &spaceID))
+		return nullptr;
 
 	Space* space = Spaces::findSpace(spaceID);
 	if(space == NULL)
 	{
 		PyErr_Format(PyExc_AssertionError, "KBEngine::getSpaceGeometryMapping: (spaceID=%u) not found!", 
 			spaceID);
-
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	return PyUnicode_FromString(space->getGeometryPath().c_str());
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Space::__py_AddSpaceGeometryMapping(PyObject* self, PyObject* args)
+PyObject* Space::__py_AddSpaceGeometryMapping(PyObject* self, const script::Args& args)
 {
 	SPACE_ID spaceID = 0;
 	char* path = NULL;
-	bool shouldLoadOnServer = true;
+	unsigned char shouldLoadOnServer = 1;
 	PyObject* mapper = NULL;
 	PyObject* py_params = NULL;
 	std::map< int, std::string > params;
 	
-	Py_ssize_t argCount = PyTuple_Size(args);
-	if(argCount < 3 || argCount > 5)
+	if (!args.parse(script::sig::addSpaceGeometryMapping, &spaceID, &mapper, &path, &shouldLoadOnServer, &py_params))
+		return nullptr;
+	if(py_params)
 	{
-		PyErr_Format(PyExc_AssertionError, "KBEngine::addSpaceGeometryMapping: (argssize[spaceID, mapper, path, shouldLoadOnServer] < 3 || > 5) error!");
-		PyErr_PrintEx(0);
-		return 0;
-	}
+		PyObject *key, *value;
+		Py_ssize_t pos = 0;
 
-	if(argCount == 4)
-	{
-		if(!PyArg_ParseTuple(args, "I|O|s|b", &spaceID, &mapper, &path, &shouldLoadOnServer))
+		if(!PyDict_Check(py_params))
 		{
-			PyErr_Format(PyExc_AssertionError, "KBEngine::addSpaceGeometryMapping: args error!");
-			PyErr_PrintEx(0);
-			return 0;
+			PyErr_Format(PyExc_AssertionError, "KBEngine::addSpaceGeometryMapping: args(params) not is PyDict!");
+			return nullptr;
 		}
-	}
-	else if(argCount == 5)
-	{
-		if(!PyArg_ParseTuple(args, "I|O|s|b|O", &spaceID, &mapper, &path, &shouldLoadOnServer, &py_params))
-		{
-			PyErr_Format(PyExc_AssertionError, "KBEngine::addSpaceGeometryMapping: args error!");
-			PyErr_PrintEx(0);
-			return 0;
-		}
-		
-		if(py_params)
-		{
-			PyObject *key, *value;
-			Py_ssize_t pos = 0;
 
-			if(!PyDict_Check(py_params))
+		while(PyDict_Next(py_params, &pos, &key, &value))
+		{
+			if(!PyLong_Check(key) || !PyUnicode_Check(value))
 			{
-				PyErr_Format(PyExc_AssertionError, "KBEngine::addSpaceGeometryMapping: args(params) not is PyDict!");
-				PyErr_PrintEx(0);					
-				return 0;
+				PyErr_Format(PyExc_AssertionError, "KBEngine::addSpaceGeometryMapping: args(params) error!");
+				return nullptr;
 			}
 
-			while(PyDict_Next(py_params, &pos, &key, &value)) 
+			const long layer = PyLong_AsLong(key);
+			if (PyErr_Occurred())
+				return NULL;
+			if (layer < std::numeric_limits<int>::min() || layer > std::numeric_limits<int>::max())
 			{
-				if(!PyLong_Check(key) || !PyUnicode_Check(value))
-				{
-					PyErr_Format(PyExc_AssertionError, "KBEngine::addSpaceGeometryMapping: args(params) error!");
-					PyErr_PrintEx(0);					
-					return 0;
-				}
-				
-				const long layer = PyLong_AsLong(key);
-				if (PyErr_Occurred())
-					return NULL;
-				if (layer < std::numeric_limits<int>::min() || layer > std::numeric_limits<int>::max())
-				{
-					PyErr_SetString(PyExc_OverflowError, "Navigation layer is outside the supported integer range.");
-					return NULL;
-				}
-				Py_ssize_t length = 0;
-				const char* filename = PyUnicode_AsUTF8AndSize(value, &length);
-				if (filename == NULL)
-					return NULL;
-				if (std::memchr(filename, '\0', static_cast<size_t>(length)) != NULL)
-				{
-					PyErr_SetString(PyExc_ValueError, "Navigation filename contains a null character.");
-					return NULL;
-				}
-				params.emplace(static_cast<int>(layer), std::string(filename, length));
+				PyErr_SetString(PyExc_OverflowError, "Navigation layer is outside the supported integer range.");
+				return NULL;
 			}
-			
-			SCRIPT_ERROR_CHECK();
+			Py_ssize_t length = 0;
+			const char* filename = PyUnicode_AsUTF8AndSize(value, &length);
+			if (filename == NULL)
+				return NULL;
+			if (std::memchr(filename, '\0', static_cast<size_t>(length)) != NULL)
+			{
+				PyErr_SetString(PyExc_ValueError, "Navigation filename contains a null character.");
+				return NULL;
+			}
+			params.emplace(static_cast<int>(layer), std::string(filename, length));
 		}
-	}
-	else
-	{
-		if(!PyArg_ParseTuple(args, "I|O|s", &spaceID, &mapper, &path))
-		{
-			PyErr_Format(PyExc_AssertionError, "KBEngine::addSpaceGeometryMapping: args wrong!");
-			PyErr_PrintEx(0);
-			return 0;
-		}
+
+		SCRIPT_ERROR_CHECK();
 	}
 
 	Space* space = Spaces::findSpace(spaceID);
@@ -253,9 +204,7 @@ PyObject* Space::__py_AddSpaceGeometryMapping(PyObject* self, PyObject* args)
 	{
 		PyErr_Format(PyExc_AssertionError, "KBEngine::addSpaceGeometryMapping: spaceID error! spaceID=%u respath=%s",
 			spaceID, path);
-
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	if (!space->canChangeSpaceResources() || space->isLayoutReplica())
@@ -270,9 +219,7 @@ PyObject* Space::__py_AddSpaceGeometryMapping(PyObject* self, PyObject* args)
 	{
 		PyErr_Format(PyExc_AssertionError, "KBEngine::addSpaceGeometryMapping: path error! spaceID=%u respath=%s",
 			spaceID, path);
-
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	if (space->hasManagedCell())
@@ -1124,37 +1071,24 @@ void Space::_addSpaceDatasToEntityClient(const Entity* pEntity)
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Space::__py_SetSpaceData(PyObject* self, PyObject* args)
+PyObject* Space::__py_SetSpaceData(PyObject* self, const script::Args& args)
 {
 	SPACE_ID spaceID = 0;
 
-	if(PyTuple_Size(args) != 3)
-	{
-		PyErr_Format(PyExc_AssertionError, "KBEngine::setSpaceData: (argssize != (spaceID, key, value)) error!");
-		PyErr_PrintEx(0);
-		return 0;
-	}
-	
 	char* key = NULL, *value = NULL;
-	if(!PyArg_ParseTuple(args, "Iss", &spaceID, &key, &value))
-	{
-		PyErr_Format(PyExc_AssertionError, "KBEngine::setSpaceData: args error!");
-		PyErr_PrintEx(0);
-		return 0;
-	}
+	if (!args.parse(script::sig::setSpaceData, &spaceID, &key, &value))
+		return nullptr;
 	
 	if(key == NULL || value == NULL)
 	{
 		PyErr_Format(PyExc_AssertionError, "KBEngine::setSpaceData: key or value error, not is string!");
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	if(strlen(key) == 0)
 	{
 		PyErr_Format(PyExc_AssertionError, "KBEngine::setSpaceData: key is empty!");
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	Space* space = Spaces::findSpace(spaceID);
@@ -1162,18 +1096,14 @@ PyObject* Space::__py_SetSpaceData(PyObject* self, PyObject* args)
 	{
 		PyErr_Format(PyExc_AssertionError, "KBEngine::setSpaceData: (spaceID=%u) not found!", 
 			spaceID);
-
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 	
 	if(kbe_stricmp(key, "_mapping") == 0)
 	{
 		PyErr_Format(PyExc_AssertionError, "KBEngine::setSpaceData: key{_mapping} is protected!", 
 			spaceID);
-
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	if (space->hasManagedCell() && (!space->canChangeSpaceResources() ||
@@ -1192,37 +1122,24 @@ PyObject* Space::__py_SetSpaceData(PyObject* self, PyObject* args)
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Space::__py_GetSpaceData(PyObject* self, PyObject* args)
+PyObject* Space::__py_GetSpaceData(PyObject* self, const script::Args& args)
 {
 	SPACE_ID spaceID = 0;
 
-	if(PyTuple_Size(args) != 2)
-	{
-		PyErr_Format(PyExc_AssertionError, "KBEngine::getSpaceData: (argssize != (spaceID, key)) error!");
-		PyErr_PrintEx(0);
-		return 0;
-	}
-	
 	char* key = NULL;
-	if(!PyArg_ParseTuple(args, "Is", &spaceID, &key))
-	{
-		PyErr_Format(PyExc_AssertionError, "KBEngine::getSpaceData: args error!");
-		PyErr_PrintEx(0);
-		return 0;
-	}
+	if (!args.parse(script::sig::getSpaceData, &spaceID, &key))
+		return nullptr;
 
 	if(key == NULL)
 	{
 		PyErr_Format(PyExc_AssertionError, "KBEngine::getSpaceData: key not is string!");
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	if(strlen(key) == 0)
 	{
 		PyErr_Format(PyExc_AssertionError, "KBEngine::getSpaceData: key is empty!");
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	Space* space = Spaces::findSpace(spaceID);
@@ -1230,55 +1147,38 @@ PyObject* Space::__py_GetSpaceData(PyObject* self, PyObject* args)
 	{
 		PyErr_Format(PyExc_AssertionError, "KBEngine::getSpaceData: (spaceID=%u) not found!", 
 			spaceID);
-
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 	
 	if(!space->hasSpaceData(key))
 	{
 		PyErr_Format(PyExc_AssertionError, "KBEngine::getSpaceData: (spaceID=%u, key=%s) not found!", 
 			spaceID, key);
-
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	return PyUnicode_FromString(space->getSpaceData(key).c_str());
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Space::__py_DelSpaceData(PyObject* self, PyObject* args)
+PyObject* Space::__py_DelSpaceData(PyObject* self, const script::Args& args)
 {
 	SPACE_ID spaceID = 0;
 
-	if(PyTuple_Size(args) != 2)
-	{
-		PyErr_Format(PyExc_AssertionError, "KBEngine::delSpaceData: (argssize != (spaceID, key)) error!");
-		PyErr_PrintEx(0);
-		return 0;
-	}
-	
 	char* key = NULL;
-	if(!PyArg_ParseTuple(args, "Is", &spaceID, &key))
-	{
-		PyErr_Format(PyExc_AssertionError, "KBEngine::delSpaceData: args error!");
-		PyErr_PrintEx(0);
-		return 0;
-	}
+	if (!args.parse(script::sig::delSpaceData, &spaceID, &key))
+		return nullptr;
 
 	if(key == NULL)
 	{
 		PyErr_Format(PyExc_AssertionError, "KBEngine::delSpaceData: key not is string!");
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	if(strlen(key) == 0)
 	{
 		PyErr_Format(PyExc_AssertionError, "KBEngine::delSpaceData: key is empty!");
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	Space* space = Spaces::findSpace(spaceID);
@@ -1286,27 +1186,21 @@ PyObject* Space::__py_DelSpaceData(PyObject* self, PyObject* args)
 	{
 		PyErr_Format(PyExc_AssertionError, "KBEngine::delSpaceData: (spaceID=%u) not found!", 
 			spaceID);
-
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	if(!space->hasSpaceData(key))
 	{
 		PyErr_Format(PyExc_AssertionError, "KBEngine::delSpaceData: (spaceID=%u, key=%s) not found!", 
 			spaceID, key);
-
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 	
 	if(kbe_stricmp(key, "_mapping") == 0)
 	{
 		PyErr_Format(PyExc_AssertionError, "KBEngine::delSpaceData: key{_mapping} is protected!", 
 			spaceID);
-
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	if (space->hasManagedCell() && !space->canChangeSpaceResources())

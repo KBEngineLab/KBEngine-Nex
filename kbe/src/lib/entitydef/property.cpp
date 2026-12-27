@@ -24,6 +24,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "pyscript/vector2.h"
 #include "pyscript/vector3.h"
 #include "pyscript/vector4.h"
+#include "pyscript/vector_arguments.h"
 #include "pyscript/copy.h"
 
 #ifndef CODE_INLINE
@@ -394,7 +395,13 @@ PyObject* VectorDescription::onSetValue(PyObject* parentObj, PyObject* value)
 					return NULL;
 
 				script::ScriptVector2* v = static_cast<script::ScriptVector2*>(pyobj);
-				v->__py_pySet(v, value);
+				PyObject* result = v->__py_pySet(v, { &value, 1, nullptr });
+				if (!result)
+				{
+					Py_DECREF(pyobj);
+					return nullptr;
+				}
+				Py_DECREF(result);
 				Py_XDECREF(pyobj);
 				return v;
 			}
@@ -413,8 +420,15 @@ PyObject* VectorDescription::onSetValue(PyObject* parentObj, PyObject* value)
 					return NULL;
 
 				script::ScriptVector3* v = static_cast<script::ScriptVector3*>(pyobj);
-				v->__py_pySet(v, value);
-				Py_XDECREF(pyobj);
+				Vector3 parsed;
+				if (!script::vectorArgs::read<3, script::ScriptVector3>(value, parsed, true))
+				{
+					Py_DECREF(pyobj);
+					return nullptr;
+				}
+				// 属性系统负责本次通知，不能再走 Python 公开的 set 回调。
+				v->setVector(parsed);
+				Py_DECREF(pyobj);
 				return v;
 			}
 		}
@@ -432,7 +446,13 @@ PyObject* VectorDescription::onSetValue(PyObject* parentObj, PyObject* value)
 					return NULL;
 
 				script::ScriptVector4* v = static_cast<script::ScriptVector4*>(pyobj);
-				v->__py_pySet(v, value);
+				PyObject* result = v->__py_pySet(v, { &value, 1, nullptr });
+				if (!result)
+				{
+					Py_DECREF(pyobj);
+					return nullptr;
+				}
+				Py_DECREF(result);
 				Py_XDECREF(pyobj);
 				return v;
 			}

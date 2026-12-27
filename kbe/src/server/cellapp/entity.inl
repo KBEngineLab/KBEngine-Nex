@@ -64,13 +64,18 @@ INLINE void Entity::topSpeed(float speed)
 }
 
 //-------------------------------------------------------------------------------------
-INLINE void Entity::position(const Position3D& pos, bool exact)
-{ 
+INLINE bool Entity::isSamePosition(const Position3D& pos, bool exact) const
+{
+	if (exact)
+		return pos == position_;
 	Vector3 movement = pos - position_;
+	// 脚本整组赋值和移动控制器共用阈值，热路径只比较距离平方。
+	return KBEVec3LengthSq(&movement) < 0.0004f * 0.0004f;
+}
 
-	// 这里只判断阈值，不需要计算平方根；位置热路径会被每个移动实体每 Tick 调用。
-	// This is only a threshold test, so avoid a square root on every moving entity every tick.
-	if(exact ? pos == position_ : KBEVec3LengthSq(&movement) < 0.0004f * 0.0004f)
+INLINE void Entity::position(const Position3D& pos, bool exact)
+{
+	if (isSamePosition(pos, exact))
 		return;
 		
 	position_ = pos; 

@@ -20,6 +20,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 
 
 #include "vector2.h"
+#include "vector_arguments.h"
 #include "vector3.h"
 #include "pyscript/py_gc.h"
 #include "vector_repr.h"
@@ -97,15 +98,15 @@ static int tp_compare(PyObject* v, PyObject* w)
 }
 */
 SCRIPT_METHOD_DECLARE_BEGIN(ScriptVector2)
-SCRIPT_METHOD_DECLARE("distTo",							pyDistTo,					METH_VARARGS,		0)
-SCRIPT_METHOD_DECLARE("distSqrTo",						pyDistSqrTo,				METH_VARARGS,		0)
-SCRIPT_METHOD_DECLARE("cross2D",						pyCross2D,					METH_VARARGS,		0)
-SCRIPT_METHOD_DECLARE("scale",							pyScale,					METH_VARARGS,		0)
-SCRIPT_METHOD_DECLARE("dot",							pyDot,						METH_VARARGS,		0)
-SCRIPT_METHOD_DECLARE("normalise",						pyNormalise,				METH_VARARGS,		0)
-SCRIPT_METHOD_DECLARE("tuple",							pyTuple,					METH_VARARGS,		0)
-SCRIPT_METHOD_DECLARE("list",							pyList,						METH_VARARGS,		0)
-SCRIPT_METHOD_DECLARE("set",							pySet,						METH_VARARGS,		0)
+SCRIPT_FAST_METHOD("distTo", __py_pyDistTo)
+SCRIPT_FAST_METHOD("distSqrTo", __py_pyDistSqrTo)
+SCRIPT_FAST_METHOD("cross2D", __py_pyCross2D)
+SCRIPT_FAST_METHOD("scale", __py_pyScale)
+SCRIPT_FAST_METHOD("dot", __py_pyDot)
+SCRIPT_METHOD_DECLARE("normalise", pyNormalise, METH_NOARGS, 0)
+SCRIPT_METHOD_DECLARE("tuple", pyTuple, METH_NOARGS, 0)
+SCRIPT_METHOD_DECLARE("list", pyList, METH_NOARGS, 0)
+SCRIPT_FAST_METHOD("set", __py_pySet)
 SCRIPT_DIRECT_METHOD_DECLARE("__reduce_ex__",			__reduce_ex__,				METH_VARARGS,		0)
 SCRIPT_METHOD_DECLARE_END()
 
@@ -158,20 +159,11 @@ ScriptVector2::~ScriptVector2()
 
 //-------------------------------------------------------------------------------------
 PyObject* ScriptVector2::tp_new(PyTypeObject* type, PyObject* args, PyObject* kwds)
-{					
-	ScriptVector2* v = new ScriptVector2(0,0);
-
-	if(PyTuple_Size(args) > 0)
-	{
-		PyObject* pyResult = v->__py_pySet((PyObject*)v, args);
-
-		if(pyResult)
-			Py_DECREF(pyResult);
-		else
-			return NULL;
-	}
-
-	return v;
+{
+	Vector2 value(0, 0);
+	if (!vectorArgs::construct<2, ScriptVector2>(args, kwds, value))
+		return nullptr;
+	return new ScriptVector2(value);
 }
 
 //-------------------------------------------------------------------------------------
@@ -289,25 +281,13 @@ PyObject* ScriptVector2::seq_slice(PyObject* self, Py_ssize_t startIndex, Py_ssi
 //-------------------------------------------------------------------------------------
 int ScriptVector2::seq_ass_item(PyObject* self, Py_ssize_t index, PyObject* value)
 {
-	ScriptVector2* sv = static_cast<ScriptVector2*>(self);
-
-	if (index < 0 || VECTOR_SIZE <= index)
-	{
-		PyErr_SetString(PyExc_IndexError, "Vector assignment index out of range");
-		PyErr_PrintEx(0);
-		return -1;
-	}
-
-	Vector2& v = sv->getVector();
-	v[static_cast<int>(index)] = float(PyFloat_AsDouble(value));
-	return 0;
+	return vectorArgs::assign<2>(*static_cast<ScriptVector2*>(self), index, value);
 }
 
 //-------------------------------------------------------------------------------------
 int ScriptVector2::pySetX(PyObject *value)
 { 
-	getVector().x = float(PyFloat_AsDouble(value)); 
-	return 0; 
+	return seq_ass_item(this, 0, value);
 }
 
 //-------------------------------------------------------------------------------------
@@ -319,8 +299,7 @@ PyObject* ScriptVector2::pyGetX()
 //-------------------------------------------------------------------------------------
 int ScriptVector2::pySetY(PyObject *value)
 { 
-	getVector().y = float(PyFloat_AsDouble(value)); 
-	return 0; 
+	return seq_ass_item(this, 1, value);
 }
 
 //-------------------------------------------------------------------------------------
@@ -413,77 +392,44 @@ bool ScriptVector2::check(PyObject* value, bool isPrintErr)
 //-------------------------------------------------------------------------------------
 bool ScriptVector2::convertPyObjectToVector2(Vector2& v, PyObject* obj)
 {
-	if(!check(obj))
+	Vector2 parsed;
+	if (!vectorArgs::read<2, ScriptVector2>(obj, parsed, false))
 		return false;
-
-	PyObject* pyItem = PySequence_GetItem(obj, 0);
-	v.x = float(PyFloat_AsDouble(pyItem));
-	Py_DECREF(pyItem);
-
-	pyItem = PySequence_GetItem(obj, 1);
-	v.y = float(PyFloat_AsDouble(pyItem));
-	Py_DECREF(pyItem);
-
+	v = parsed;
 	return true;
 }
 
 //-------------------------------------------------------------------------------------
 PyObject* ScriptVector2::py_add(PyObject *a, PyObject *b)
 {
-	if(!check(a) || !check(b))
-	{
-		PyErr_Clear();
-		Py_INCREF(Py_NotImplemented);
-		return Py_NotImplemented;
-	}
-	
 	Vector2 av;
 	Vector2 bv;
-
-	convertPyObjectToVector2(av, a);
-	convertPyObjectToVector2(bv, b);
+	if (!vectorArgs::readOperand<2, ScriptVector2>(a, av) || !vectorArgs::readOperand<2, ScriptVector2>(b, bv))
+		return vectorArgs::operandFailure();
 	return new ScriptVector2(av + bv);
 }
 
 //-------------------------------------------------------------------------------------
 PyObject* ScriptVector2::py_subtract(PyObject *a, PyObject *b)
 {
-	if(!check(a) || !check(b))
-	{
-		PyErr_Clear();
-		Py_INCREF(Py_NotImplemented);
-		return Py_NotImplemented;
-	}
-	
 	Vector2 av;
 	Vector2 bv;
-
-	convertPyObjectToVector2(av, a);
-	convertPyObjectToVector2(bv, b);
+	if (!vectorArgs::readOperand<2, ScriptVector2>(a, av) || !vectorArgs::readOperand<2, ScriptVector2>(b, bv))
+		return vectorArgs::operandFailure();
 	return new ScriptVector2(av - bv);
 }
 
 //-------------------------------------------------------------------------------------
 PyObject* ScriptVector2::py_multiply(PyObject *a, PyObject *b)
 {
+	if (!PyObject_TypeCheck(a, getScriptType()))
+		std::swap(a, b);
+	if (!PyObject_TypeCheck(a, getScriptType()) || !PyNumber_Check(b))
+		Py_RETURN_NOTIMPLEMENTED;
 	float f;
-	
-	if(check(a))
-	{
-		ScriptVector2* sv = static_cast<ScriptVector2*>(a);
-		f = float(PyFloat_AsDouble(b));
-		return new ScriptVector2(sv->getVector() * f);
-	}
-	else if(check(b))
-	{
-		ScriptVector2* sv = static_cast<ScriptVector2*>(b);
-		f = float(PyFloat_AsDouble(a));
-		return new ScriptVector2(sv->getVector() * f);
-	}
-
-	PyErr_Clear();
-	Py_INCREF( Py_NotImplemented );
-	return Py_NotImplemented;
+	if (!vectorArgs::component(b, f))
+		return nullptr;
+	return new ScriptVector2(static_cast<ScriptVector2*>(a)->getVector() * f);
 }
 
 //-------------------------------------------------------------------------------------
@@ -497,8 +443,9 @@ PyObject* ScriptVector2::py_divide(PyObject *a, PyObject *b)
 	}
 
 	Vector2 av;
-	convertPyObjectToVector2(av, a);
-	float f = float(PyFloat_AsDouble(b));
+	float f;
+	if (!convertPyObjectToVector2(av, a) || !vectorArgs::component(b, f))
+		return nullptr;
 	return new ScriptVector2(av / f);
 }
 
@@ -529,15 +476,9 @@ int ScriptVector2::py_nonzero(PyObject *self)
 //-------------------------------------------------------------------------------------
 PyObject* ScriptVector2::py_inplace_add(PyObject *self, PyObject *b)
 {
-	if(!check(b))
-	{
-		PyErr_Clear();
-		Py_INCREF(Py_NotImplemented);
-		return Py_NotImplemented;
-	}
-	
 	Vector2 bv;
-	convertPyObjectToVector2(bv, b);
+	if (!vectorArgs::readOperand<2, ScriptVector2>(b, bv))
+		return vectorArgs::operandFailure();
 	ScriptVector2* sv = static_cast<ScriptVector2*>(self);
 	Vector2& v = sv->getVector();
 	v += bv;
@@ -548,15 +489,9 @@ PyObject* ScriptVector2::py_inplace_add(PyObject *self, PyObject *b)
 //-------------------------------------------------------------------------------------
 PyObject* ScriptVector2::py_inplace_subtract(PyObject *self, PyObject *b)
 {
-	if(!check(b))
-	{
-		PyErr_Clear();
-		Py_INCREF(Py_NotImplemented);
-		return Py_NotImplemented;
-	}
-	
 	Vector2 bv;
-	convertPyObjectToVector2(bv, b);
+	if (!vectorArgs::readOperand<2, ScriptVector2>(b, bv))
+		return vectorArgs::operandFailure();
 	ScriptVector2* sv = static_cast<ScriptVector2*>(self);
 	Vector2& v = sv->getVector();
 	v -= bv;
@@ -567,7 +502,9 @@ PyObject* ScriptVector2::py_inplace_subtract(PyObject *self, PyObject *b)
 //-------------------------------------------------------------------------------------
 PyObject* ScriptVector2::py_inplace_multiply(PyObject *self, PyObject *b)
 {
-	float value = float(PyFloat_AsDouble(b));
+	float value;
+	if (!vectorArgs::component(b, value))
+		return nullptr;
 	ScriptVector2* sv = static_cast<ScriptVector2*>(self);
 	sv->setVector(sv->getVector() * value);
 	Py_INCREF(sv);
@@ -578,124 +515,77 @@ PyObject* ScriptVector2::py_inplace_multiply(PyObject *self, PyObject *b)
 PyObject* ScriptVector2::py_inplace_divide(PyObject *self, PyObject *b)
 {
 	ScriptVector2* sv = static_cast<ScriptVector2*>(self);
-	Vector2& v = sv->getVector();
-	float f = float(PyFloat_AsDouble(b));
-	v /= f;
+	float f;
+	if (!vectorArgs::component(b, f))
+		return nullptr;
+	sv->getVector() /= f;
 
 	Py_INCREF(sv);
 	return sv;
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* ScriptVector2::__py_pyDistTo(PyObject* self, PyObject* args)
+PyObject* ScriptVector2::__py_pyDistTo(PyObject* self, const script::Args& args)
 {
-	if (PyTuple_Size(args) != 1)
-	{
-		PyErr_SetString(PyExc_TypeError, "args > 1 error!\n");
-		PyErr_PrintEx(0);
-		S_Return;
-	}
-	
-	PyObject* pyVal = PyTuple_GET_ITEM(args, 0);
-	if(!check(pyVal))
-	{
-		S_Return;
-	}
-
-	ScriptVector2* sv = static_cast<ScriptVector2*>(self);
-	Vector2& v = sv->getVector();
-	
+	PyObject* other;
 	Vector2 v1;
-	convertPyObjectToVector2(v1, pyVal);
+	if (!args.parse(sig::distTo, &other) ||
+		!vectorArgs::read<2, ScriptVector2>(other, v1, false))
+		return nullptr;
+	const Vector2& v = static_cast<ScriptVector2*>(self)->getVector();
+
 	
 	Vector2 rv = (v - v1);
 	return PyFloat_FromDouble(KBEVec2Length(&rv)); //计算长度并返回
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* ScriptVector2::__py_pyDistSqrTo(PyObject* self, PyObject* args)
+PyObject* ScriptVector2::__py_pyDistSqrTo(PyObject* self, const script::Args& args)
 {
-	if (PyTuple_Size(args) != 1)
-	{
-		PyErr_SetString(PyExc_TypeError, "args > 1 error!\n");
-		PyErr_PrintEx(0);
-		S_Return;
-	}
-	
-	PyObject* pyVal = PyTuple_GET_ITEM(args, 0);
-	if(!check(pyVal))
-	{
-		S_Return;
-	}
-
-	ScriptVector2* sv = static_cast<ScriptVector2*>(self);
-	Vector2& v = sv->getVector();
-	
+	PyObject* other;
 	Vector2 v1;
-	convertPyObjectToVector2(v1, pyVal);
+	if (!args.parse(sig::distSqrTo, &other) ||
+		!vectorArgs::read<2, ScriptVector2>(other, v1, false))
+		return nullptr;
+	const Vector2& v = static_cast<ScriptVector2*>(self)->getVector();
+
 	
 	Vector2 rv = (v - v1);
 	return PyFloat_FromDouble(KBEVec2LengthSq(&rv)); //计算点乘并返回
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* ScriptVector2::__py_pyCross2D(PyObject* self, PyObject* args)
+PyObject* ScriptVector2::__py_pyCross2D(PyObject* self, const script::Args& args)
 {
-	ScriptVector2* v = new ScriptVector2(0,0);
-	ScriptVector2* sv = static_cast<ScriptVector2*>(self);
-
-	PyObject* pyResult = v->__py_pySet((PyObject*)v, args);
-	if(pyResult)
-		Py_DECREF(pyResult);
-
-	const Vector2 otherV = v->getVector();
-	const Vector2 thisV = sv->getVector();
-	float result = thisV[0] * otherV[1] - thisV[1] * otherV[0];
-	Py_DECREF(v);
-	return PyFloat_FromDouble(result);
+	Vector2 other;
+	if (!vectorArgs::parse<2, ScriptVector2>(args, other))
+		return nullptr;
+	Vector2& v = static_cast<ScriptVector2*>(self)->getVector();
+	return PyFloat_FromDouble(v[0] * other[1] - v[1] * other[0]);
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* ScriptVector2::__py_pyScale(PyObject* self, PyObject* args)
+PyObject* ScriptVector2::__py_pyScale(PyObject* self, const script::Args& args)
 {
-	if(PyTuple_Size(args) == 1)
-	{
-		ScriptVector2* sv = static_cast<ScriptVector2*>(self);
-		Vector2& v = sv->getVector();
-		PyObject* pItem = PyTuple_GetItem(args, 0);
-		return new ScriptVector2(v * float(PyFloat_AsDouble(pItem)));
-	}
-
-	PyErr_SetString(PyExc_TypeError, "Vector.scale expects a float argument");
-	PyErr_PrintEx(0);
-	return NULL;
+	float factor;
+	if (!args.parse(sig::scale, &factor))
+		return nullptr;
+	return new ScriptVector2(static_cast<ScriptVector2*>(self)->getVector() * factor);
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* ScriptVector2::__py_pyDot(PyObject* self, PyObject* args)
+PyObject* ScriptVector2::__py_pyDot(PyObject* self, const script::Args& args)
 {
-	ScriptVector2* v = new ScriptVector2(0,0);
-
-	PyObject* pyResult = v->__py_pySet((PyObject*)v, args);
-	if(pyResult)
-		Py_DECREF(pyResult);
-
-	ScriptVector2* sv = static_cast<ScriptVector2*>(self);
-	float result = KBEVec2Dot(const_cast<Vector2*>(&sv->getVector()), const_cast<Vector2*>(&v->getVector()));
-	Py_DECREF(v);
-	return PyFloat_FromDouble(result);
+	Vector2 other;
+	if (!vectorArgs::parse<2, ScriptVector2>(args, other))
+		return nullptr;
+	Vector2& v = static_cast<ScriptVector2*>(self)->getVector();
+	return PyFloat_FromDouble(KBEVec2Dot(&v, &other));
 }
 
 //-------------------------------------------------------------------------------------
 PyObject* ScriptVector2::__py_pyNormalise(PyObject* self, PyObject* args)
 {
-	if (PyTuple_Size(args) != 0)
-	{
-		PyErr_SetString(PyExc_TypeError, "Vector.normalise takes no arguments(nor does it brook any dissent :)");
-		PyErr_PrintEx(0);
-		return NULL;
-	}
-
 	ScriptVector2* sv = static_cast<ScriptVector2*>(self);
 	Vector2& v = sv->getVector();
 	KBEVec2Normalize(&v, &v);
@@ -705,13 +595,6 @@ PyObject* ScriptVector2::__py_pyNormalise(PyObject* self, PyObject* args)
 //-------------------------------------------------------------------------------------
 PyObject* ScriptVector2::__py_pyTuple(PyObject* self, PyObject* args)
 {
-	if (PyTuple_Size(args) != 0)
-	{
-		PyErr_SetString(PyExc_TypeError, "Vector.tuple takes no arguments");
-		PyErr_PrintEx(0);
-		return NULL;
-	}
-
 	PyObject* pyTup = PyTuple_New(VECTOR_SIZE);
 	ScriptVector2* sv = static_cast<ScriptVector2*>(self);
 	Vector2& v = sv->getVector();
@@ -725,13 +608,6 @@ PyObject* ScriptVector2::__py_pyTuple(PyObject* self, PyObject* args)
 //-------------------------------------------------------------------------------------
 PyObject* ScriptVector2::__py_pyList(PyObject* self, PyObject* args)
 {
-	if (PyTuple_Size(args) != 0)
-	{
-		PyErr_SetString(PyExc_TypeError, "Vector.tuple takes no arguments");
-		PyErr_PrintEx(0);
-		return NULL;
-	}
-
 	PyObject* pyList = PyList_New(VECTOR_SIZE);
 	ScriptVector2* sv = static_cast<ScriptVector2*>(self);
 	Vector2& v = sv->getVector();
@@ -743,48 +619,13 @@ PyObject* ScriptVector2::__py_pyList(PyObject* self, PyObject* args)
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* ScriptVector2::__py_pySet(PyObject* self, PyObject* args)
+PyObject* ScriptVector2::__py_pySet(PyObject* self, const script::Args& args)
 {
-	ScriptVector2* sv = static_cast<ScriptVector2*>(self);
-	bool good = false;
-	Vector2 v;
-
-	// 如果参数只有1个元素
-	int tupleSize = (int)PyTuple_Size(args);
-	if(tupleSize == 1)
-	{
-		PyObject* pyItem = PyTuple_GetItem(args, 0);
-
-		if(ScriptVector2::check(pyItem, false))
-		{
-			convertPyObjectToVector2(v, pyItem);
-			good = true;
-		}
-		else
-		{
-			float f = float(PyFloat_AsDouble(pyItem));
-			for (int i=0; i < VECTOR_SIZE; ++i)
-			{
-				v[i] = f;
-			}
-			good = true;
-		}
-	}
-	else if(tupleSize >= VECTOR_SIZE)
-	{
-		convertPyObjectToVector2(v, args);
-		good = true;
-	}
-
-	if(!good)
-	{
-		PyErr_Format(PyExc_TypeError, "Vector.set must be set to a tuple of %d floats, or one float", VECTOR_SIZE);
-		PyErr_PrintEx(0);
-		return NULL;
-	}
-
-	sv->setVector(v);
-	S_Return;
+	Vector2 value;
+	if (!vectorArgs::parse<2, ScriptVector2>(args, value))
+		return nullptr;
+	static_cast<ScriptVector2*>(self)->setVector(value);
+	Py_RETURN_NONE;
 }
 
 //-------------------------------------------------------------------------------------

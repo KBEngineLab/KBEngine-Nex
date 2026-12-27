@@ -120,12 +120,6 @@ Space* Spaces::findSpace(SPACE_ID spaceID)
 //-------------------------------------------------------------------------------------
 PyObject* Spaces::__py_Spaces(PyObject* /*self*/, PyObject* args)
 {
-	if(PyTuple_Size(args) != 0)
-	{
-		PyErr_SetString(PyExc_TypeError, "KBEngine.spaces: expected no arguments.");
-		return NULL;
-	}
-
 	PyObject* result = PyDict_New();
 	Entities<Entity>::ENTITYS_MAP& entities = Cellapp::getSingleton().pEntities()->getEntities();
 	for(Entities<Entity>::ENTITYS_MAP::iterator iter = entities.begin(); iter != entities.end(); ++iter)
@@ -143,16 +137,10 @@ PyObject* Spaces::__py_Spaces(PyObject* /*self*/, PyObject* args)
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Spaces::__py_EntitiesForSpace(PyObject* /*self*/, PyObject* args)
+PyObject* Spaces::__py_EntitiesForSpace(PyObject* /*self*/, const script::Args& args)
 {
 	SPACE_ID spaceID = 0;
-	if(PyTuple_Size(args) != 1)
-	{
-		PyErr_SetString(PyExc_TypeError, "KBEngine.entitiesForSpace: expected one space ID.");
-		return NULL;
-	}
-
-	if(!PyArg_ParseTuple(args, "I", &spaceID))
+	if(!args.parse(script::sig::entitiesForSpace, &spaceID))
 		return NULL;
 
 	if(Spaces::findSpace(spaceID) == NULL)

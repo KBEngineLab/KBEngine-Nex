@@ -63,6 +63,9 @@ ClientEntityMethod::~ClientEntityMethod()
 PyObject* ClientEntityMethod::tp_call(PyObject* self, PyObject* args, 
 	PyObject* kwds)	
 {
+	if (!MethodDescription::checkRpcKeywords(kwds))
+		return nullptr;
+
 	ClientEntityMethod* rmethod = static_cast<ClientEntityMethod*>(self);
 	return rmethod->callmethod(args, kwds);	
 }		

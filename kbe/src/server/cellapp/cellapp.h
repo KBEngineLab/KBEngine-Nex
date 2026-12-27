@@ -124,11 +124,11 @@ public:
 	bool publishSpaceResources(const Space& space, SpaceLayout::Resources resources);
 	void publishSpaceData(Space& space, const std::string& key,
 		const std::string& value, bool deleted);
-	static PyObject* __py_setSpaceLayout(PyObject* self, PyObject* args);
-	static PyObject* __py_moveSpaceBoundary(PyObject* self, PyObject* args);
-	static PyObject* __py_getSpaceLayout(PyObject* self, PyObject* args);
-	static PyObject* __py_cellForPosition(PyObject* self, PyObject* args);
-	static PyObject* __py_requestCellHandoff(PyObject* self, PyObject* args);
+	static PyObject* __py_setSpaceLayout(PyObject* self, const script::Args& args);
+	static PyObject* __py_moveSpaceBoundary(PyObject* self, const script::Args& args);
+	static PyObject* __py_getSpaceLayout(PyObject* self, const script::Args& args);
+	static PyObject* __py_cellForPosition(PyObject* self, const script::Args& args);
+	static PyObject* __py_requestCellHandoff(PyObject* self, const script::Args& args);
 	void onCellHandoff(Network::Channel* channel, MemoryStream& stream);
 	void reqCellHandoff(Network::Channel* channel, MemoryStream& stream);
 	void checkCellHandoffSnapshot(Network::Channel* channel, MemoryStream& stream);
@@ -151,12 +151,12 @@ public:
 	/**  
 		创建一个entity 
 	*/
-	static PyObject* __py_createEntity(PyObject* self, PyObject* args);
+	static PyObject* __py_createEntity(PyObject* self, const script::Args& args);
 
 	/** 
 		向dbmgr请求执行一个数据库命令
 	*/
-	static PyObject* __py_executeRawDatabaseCommand(PyObject* self, PyObject* args);
+	static PyObject* __py_executeRawDatabaseCommand(PyObject* self, const script::Args& args);
 	void executeRawDatabaseCommand(const char* datas, uint32 size, PyObject* pycallback, ENTITY_ID eid, const std::string& dbInterfaceName);
 	void onExecuteRawDatabaseCommandCB(Network::Channel* pChannel, KBEngine::MemoryStream& s);
 
@@ -284,7 +284,7 @@ public:
 	/**
 		重新导入所有的脚本
 	*/
-	static PyObject* __py_reloadScript(PyObject* self, PyObject* args);
+	static PyObject* __py_reloadScript(PyObject* self, const script::Args& args);
 	virtual void reloadScript(bool fullReload);
 	virtual void onReloadScript(bool fullReload);
 
@@ -335,12 +335,12 @@ public:
 		射线 
 	*/
 	int raycast(SPACE_ID spaceID, int layer, const Position3D& start, const Position3D& end, std::vector<Position3D>& hitPos);
-	static PyObject* __py_raycast(PyObject* self, PyObject* args);
+	static PyObject* __py_raycast(PyObject* self, const script::Args& args);
 
 	uint32 flags() const { return flags_; }
 	void flags(uint32 v) { flags_ = v; }
 	void reqSetFlags(Network::Channel* pChannel, MemoryStream& s);
-	static PyObject* __py_setFlags(PyObject* self, PyObject* args);
+	static PyObject* __py_setFlags(PyObject* self, const script::Args& args);
 	static PyObject* __py_getFlags(PyObject* self, PyObject* args);
 
 protected:

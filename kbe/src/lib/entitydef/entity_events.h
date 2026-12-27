@@ -18,11 +18,11 @@ class MemoryStream;
 class EntityEvents
 {
 public:
-	static PyObject* pyRegister(PyObject* entity, PyObject* args)
+	static PyObject* pyRegister(PyObject* entity, const script::Args& args)
 	{
 		const char* eventName = NULL;
 		PyObject* callback = NULL;
-		if (!PyArg_ParseTuple(args, "sO:registerEvent", &eventName, &callback))
+		if (!args.parse(script::sig::registerEvent, &eventName, &callback))
 			return NULL;
 		if (!PyCallable_Check(callback))
 		{
@@ -36,11 +36,11 @@ public:
 		return PyBool_FromLong(added);
 	}
 
-	static PyObject* pyDeregister(PyObject* entity, PyObject* args)
+	static PyObject* pyDeregister(PyObject* entity, const script::Args& args)
 	{
 		const char* eventName = NULL;
 		PyObject* callback = NULL;
-		if (!PyArg_ParseTuple(args, "sO:deregisterEvent", &eventName, &callback))
+		if (!args.parse(script::sig::deregisterEvent, &eventName, &callback))
 			return NULL;
 
 		PyObject* registry = getRegistry(entity, false);
@@ -74,23 +74,15 @@ public:
 		Py_RETURN_TRUE;
 	}
 
-	static PyObject* pyFire(PyObject* entity, PyObject* args)
+	static PyObject* pyFire(PyObject* entity, const script::Args& args)
 	{
-		const Py_ssize_t argCount = PyTuple_Size(args);
-		if (argCount < 1)
-		{
-			PyErr_SetString(PyExc_TypeError, "fireEvent requires an event name");
-			return NULL;
-		}
-		PyObject* pyEventName = PyTuple_GET_ITEM(args, 0);
-		if (!PyUnicode_Check(pyEventName))
-		{
-			PyErr_SetString(PyExc_TypeError, "fireEvent event name must be a string");
-			return NULL;
-		}
-		const char* eventName = PyUnicode_AsUTF8(pyEventName);
-		if (eventName == NULL)
-			return NULL;
+		// 事件载荷仅允许位置参数。存在关键字时不截断参数，防止漏检重名和未知关键字。
+		const char* eventName;
+		script::Args head = args;
+		if (!head.names && head.count > 1)
+			head.count = 1;
+		if (!head.parse(script::sig::fireEvent, &eventName))
+			return nullptr;
 
 		PyObject* registry = getRegistry(entity, false);
 		if (registry == NULL)
@@ -108,25 +100,20 @@ public:
 		// 回调允许在触发期间注销自身，快照保证当前轮次的列表迭代稳定。
 		// Callbacks may deregister themselves during dispatch; a snapshot keeps this pass stable.
 		PyObject* snapshot = PySequence_List(callbacks);
-		PyObject* eventArgs = PyTuple_GetSlice(args, 1, argCount);
 		Py_DECREF(registry);
-		if (snapshot == NULL || eventArgs == NULL)
-		{
-			Py_XDECREF(snapshot);
-			Py_XDECREF(eventArgs);
+		if (snapshot == NULL)
 			return NULL;
-		}
 
 		const Py_ssize_t callbackCount = PyList_GET_SIZE(snapshot);
 		for (Py_ssize_t index = 0; index < callbackCount; ++index)
 		{
-			PyObject* result = PyObject_CallObject(PyList_GET_ITEM(snapshot, index), eventArgs);
+			PyObject* result = PyObject_Vectorcall(PyList_GET_ITEM(snapshot, index),
+				args.count > 1 ? args.values + 1 : nullptr, args.count > 1 ? args.count - 1 : 0, nullptr);
 			if (result != NULL)
 				Py_DECREF(result);
 			else
 				PyErr_PrintEx(0);
 		}
-		Py_DECREF(eventArgs);
 		Py_DECREF(snapshot);
 		Py_RETURN_TRUE;
 	}

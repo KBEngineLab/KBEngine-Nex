@@ -45,12 +45,12 @@ PySequenceMethods PyMemoryStream::seqMethods =
 };
 
 SCRIPT_METHOD_DECLARE_BEGIN(PyMemoryStream)
-SCRIPT_METHOD_DECLARE("append",				append,			METH_VARARGS, 0)
-SCRIPT_METHOD_DECLARE("pop",				pop,			METH_VARARGS, 0)
-SCRIPT_METHOD_DECLARE("bytes",				bytes,			METH_VARARGS, 0)
-SCRIPT_METHOD_DECLARE("rpos",				rpos,			METH_VARARGS, 0)
-SCRIPT_METHOD_DECLARE("wpos",				wpos,			METH_VARARGS, 0)
-SCRIPT_METHOD_DECLARE("fill",				fill,			METH_VARARGS, 0)
+SCRIPT_FAST_METHOD("append", __py_append)
+SCRIPT_FAST_METHOD("pop", __py_pop)
+SCRIPT_METHOD_DECLARE("bytes", bytes, METH_NOARGS, 0)
+SCRIPT_FAST_METHOD("rpos", __py_rpos)
+SCRIPT_FAST_METHOD("wpos", __py_wpos)
+SCRIPT_FAST_METHOD("fill", __py_fill)
 SCRIPT_METHOD_DECLARE("__reduce_ex__",		reduce_ex__,	METH_VARARGS, 0)
 SCRIPT_METHOD_DECLARE_END()
 
@@ -206,7 +206,7 @@ void PyMemoryStream::onInstallScript(PyObject* mod)
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* PyMemoryStream::py_new()
+PyObject* PyMemoryStream::py_new(PyObject*, PyObject*)
 {
 	return new PyMemoryStream();
 }
@@ -271,7 +271,7 @@ Py_ssize_t PyMemoryStream::seq_length(PyObject* self)
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* PyMemoryStream::__py_bytes(PyObject* self, PyObject* args, PyObject* kwargs)
+PyObject* PyMemoryStream::__py_bytes(PyObject* self, PyObject* args)
 {
 	PyMemoryStream* pyobj = static_cast<PyMemoryStream*>(self);
 	return pyobj->pyBytes();
@@ -294,7 +294,7 @@ static PyObject* appendNumber(MemoryStream& stream, Value value, const char* typ
 	Py_RETURN_NONE;
 }
 
-PyObject* PyMemoryStream::__py_append(PyObject* self, PyObject* args, PyObject* kwargs)
+PyObject* PyMemoryStream::__py_append(PyObject* self, const script::Args& args)
 {
 	PyMemoryStream* pyobj = static_cast<PyMemoryStream*>(self);
 	if(pyobj->readonly())
@@ -306,7 +306,7 @@ PyObject* PyMemoryStream::__py_append(PyObject* self, PyObject* args, PyObject* 
 	char* type;
 	PyObject* pyVal = NULL;
 
-	if (!PyArg_ParseTuple(args, "sO:append", &type, &pyVal))
+	if (!args.parse(script::sig::streamAppend, &type, &pyVal))
 		return nullptr;
 
 	if(strcmp(type, "UINT8") == 0)
@@ -410,31 +410,19 @@ PyObject* PyMemoryStream::__py_append(PyObject* self, PyObject* args, PyObject* 
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* PyMemoryStream::__py_pop(PyObject* self, PyObject* args, PyObject* kwargs)
+PyObject* PyMemoryStream::__py_pop(PyObject* self, const script::Args& args)
 {
 	PyMemoryStream* pyobj = static_cast<PyMemoryStream*>(self);
 
 	if(pyobj->readonly())
 	{
 		PyErr_Format(PyExc_AssertionError, "PyMemoryStream::pop: read only!");
-		PyErr_PrintEx(0);
-		S_Return;
+		return nullptr;
 	}
 
-	Py_ssize_t argCount = PyTuple_Size(args);
-	if(argCount != 1)
-	{
-		PyErr_Format(PyExc_AssertionError, "PyMemoryStream::pop: args error! arg1 is type[UINT8|STRING|...].");
-		PyErr_PrintEx(0);
-	}
-	
 	char* type;
-	if(!PyArg_ParseTuple(args, "s", &type))
-	{
-		PyErr_Format(PyExc_TypeError, "PyMemoryStream::pop: args error!");
-		PyErr_PrintEx(0);
-		S_Return;
-	}
+	if (!args.parse(script::sig::streamPop, &type))
+		return nullptr;
 
 	try
 	{
@@ -515,8 +503,7 @@ PyObject* PyMemoryStream::__py_pop(PyObject* self, PyObject* args, PyObject* kwa
 			{
 				SCRIPT_ERROR_CHECK();
 				PyErr_Format(PyExc_TypeError, "PyMemoryStream::pop: val is not UNICODE!");
-				PyErr_PrintEx(0);
-				S_Return;
+				return nullptr;
 			}
 
 			return ret;
@@ -538,8 +525,7 @@ PyObject* PyMemoryStream::__py_pop(PyObject* self, PyObject* args, PyObject* kwa
 			{
 				SCRIPT_ERROR_CHECK();
 				PyErr_Format(PyExc_TypeError, "PyMemoryStream::pop: val is not BLOB!");
-				PyErr_PrintEx(0);
-				S_Return;
+				return nullptr;
 			}
 
 			return ret;
@@ -547,124 +533,70 @@ PyObject* PyMemoryStream::__py_pop(PyObject* self, PyObject* args, PyObject* kwa
 		else
 		{
 			PyErr_Format(PyExc_TypeError, "PyMemoryStream::pop: type %s no support!", type);
-			PyErr_PrintEx(0);
-			S_Return;
+			return nullptr;
 		}
 	}
 	catch(MemoryStreamException &)
 	{
 		PyErr_Format(PyExc_Exception, "PyMemoryStream::pop: stream error!");
-		PyErr_PrintEx(0);
-		S_Return;
+		return nullptr;
 	}
 
 	S_Return;	
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* PyMemoryStream::__py_rpos(PyObject* self, PyObject* args, PyObject* kwargs)
+PyObject* PyMemoryStream::__py_rpos(PyObject* self, const script::Args& args)
 {
-	PyMemoryStream* pyobj = static_cast<PyMemoryStream*>(self);
-
-	Py_ssize_t argCount = PyTuple_Size(args);
-	if (argCount > 1)
-	{
-		PyErr_Format(PyExc_AssertionError, "PyMemoryStream::rpos: args error! arg1 is type[UINT32].");
-		PyErr_PrintEx(0);
-	}
-	else if (argCount == 1)
-	{
-		uint32 pos = 0;
-		if (!PyArg_ParseTuple(args, "I", &pos))
-		{
-			PyErr_Format(PyExc_TypeError, "PyMemoryStream::rpos: args error!");
-			PyErr_PrintEx(0);
-			S_Return;
-		}
-
-		pyobj->stream().rpos(pos);
-	}
-	else
-	{
+	auto* pyobj = static_cast<PyMemoryStream*>(self);
+	if (args.size() == 0)
 		return PyLong_FromSize_t(pyobj->stream().rpos());
-	}
-
-	S_Return;
+	uint32 pos;
+	if (!args.parse(sig::rpos, &pos))
+		return nullptr;
+	pyobj->stream().rpos(pos);
+	Py_RETURN_NONE;
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* PyMemoryStream::__py_wpos(PyObject* self, PyObject* args, PyObject* kwargs)
+PyObject* PyMemoryStream::__py_wpos(PyObject* self, const script::Args& args)
 {
-	PyMemoryStream* pyobj = static_cast<PyMemoryStream*>(self);
-
-	Py_ssize_t argCount = PyTuple_Size(args);
-	if (argCount > 1)
-	{
-		PyErr_Format(PyExc_AssertionError, "PyMemoryStream::wpos: args error! arg1 is type[UINT32].");
-		PyErr_PrintEx(0);
-	}
-
-	if (argCount > 0 && pyobj->readonly())
-	{
-		PyErr_Format(PyExc_AssertionError, "PyMemoryStream::wpos: read only!");
-		PyErr_PrintEx(0);
-		S_Return;
-	}
-
-	if (argCount == 1)
-	{
-		uint32 pos = 0;
-		if (!PyArg_ParseTuple(args, "I", &pos))
-		{
-			PyErr_Format(PyExc_TypeError, "PyMemoryStream::wpos: args error!");
-			PyErr_PrintEx(0);
-			S_Return;
-		}
-
-		pyobj->stream().wpos(pos);
-	}
-	else
-	{
+	auto* pyobj = static_cast<PyMemoryStream*>(self);
+	if (args.size() == 0)
 		return PyLong_FromSize_t(pyobj->stream().wpos());
+	uint32 pos;
+	if (!args.parse(sig::wpos, &pos))
+		return nullptr;
+	if (pyobj->readonly())
+	{
+		PyErr_SetString(PyExc_AssertionError, "PyMemoryStream::wpos: read only!");
+		return nullptr;
 	}
-
-	S_Return;
+	pyobj->stream().wpos(pos);
+	Py_RETURN_NONE;
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* PyMemoryStream::__py_fill(PyObject* self, PyObject* args, PyObject* kwargs)
+PyObject* PyMemoryStream::__py_fill(PyObject* self, const script::Args& args)
 {
 	PyMemoryStream* pyobj = static_cast<PyMemoryStream*>(self);
 
 	if (pyobj->readonly())
 	{
 		PyErr_Format(PyExc_AssertionError, "PyMemoryStream::fill: read only!");
-		PyErr_PrintEx(0);
-		S_Return;
-	}
-
-	Py_ssize_t argCount = PyTuple_Size(args);
-	if (argCount != 1)
-	{
-		PyErr_Format(PyExc_AssertionError, "PyMemoryStream::fill: args error! arg1 is [bytes|PyMemoryStream].");
-		PyErr_PrintEx(0);
+		return nullptr;
 	}
 
 	PyObject* pyVal = NULL;
 
-	if (!PyArg_ParseTuple(args, "O", &pyVal))
-	{
-		PyErr_Format(PyExc_TypeError, "PyMemoryStream::fill: args error!");
-		PyErr_PrintEx(0);
-		S_Return;
-	}
+	if (!args.parse(script::sig::fill, &pyVal))
+		return nullptr;
 
 
 	if (!PyObject_TypeCheck(pyVal, PyMemoryStream::getScriptType()) && !PyBytes_Check(pyVal))
 	{
 		PyErr_Format(PyExc_TypeError, "PyMemoryStream::fill: val is not [bytes|PyMemoryStream]!");
-		PyErr_PrintEx(0);
-		S_Return;
+		return nullptr;
 	}
 
 	if (PyBytes_Check(pyVal))

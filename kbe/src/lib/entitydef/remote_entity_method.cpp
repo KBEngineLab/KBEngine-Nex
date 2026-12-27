@@ -62,7 +62,10 @@ const char* RemoteEntityMethod::getName(void) const
 //-------------------------------------------------------------------------------------
 PyObject* RemoteEntityMethod::tp_call(PyObject* self, PyObject* args, 
 	PyObject* kwds)	
-{	
+{
+	if (!MethodDescription::checkRpcKeywords(kwds))
+		return nullptr;
+
 	RemoteEntityMethod* rmethod = static_cast<RemoteEntityMethod*>(self);
 	MethodDescription* methodDescription = rmethod->getDescription();
 	EntityCallAbstract* entityCall = rmethod->getEntityCall();

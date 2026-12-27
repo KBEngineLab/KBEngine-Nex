@@ -78,13 +78,12 @@ public:
 	/** 
 		暴露一些字典方法给python 
 	*/
-	DECLARE_PY_MOTHOD_ARG1(pyHas_key, ENTITY_ID);
-	DECLARE_PY_MOTHOD_ARG0(pyKeys);
-	DECLARE_PY_MOTHOD_ARG0(pyValues);
-	DECLARE_PY_MOTHOD_ARG0(pyItems);
+	PyObject* pyHas_key(ENTITY_ID);
+	PyObject* pyKeys();
+	PyObject* pyValues();
+	PyObject* pyItems();
 	
-	static PyObject* __py_pyGet(PyObject * self, 
-		PyObject * args, PyObject* kwds);
+	static PyObject* __py_pyGet(PyObject * self, const script::Args& args);
 
 	/** 
 		map操作函数相关 
@@ -140,11 +139,11 @@ PySequenceMethods EntityGarbages<T>::mappingSequenceMethods =
 };
 
 TEMPLATE_SCRIPT_METHOD_DECLARE_BEGIN(template<typename T>, EntityGarbages<T>, EntityGarbages)
-SCRIPT_METHOD_DECLARE("has_key",			pyHas_key,		METH_VARARGS,		0)
-SCRIPT_METHOD_DECLARE("keys",				pyKeys,			METH_VARARGS,		0)
-SCRIPT_METHOD_DECLARE("values",				pyValues,		METH_VARARGS,		0)
-SCRIPT_METHOD_DECLARE("items",				pyItems,		METH_VARARGS,		0)
-SCRIPT_METHOD_DECLARE("get",				pyGet,			METH_VARARGS,		0)
+SCRIPT_TYPED_METHOD("has_key", pyHas_key, has_key)
+SCRIPT_NOARGS_METHOD("keys", pyKeys)
+SCRIPT_NOARGS_METHOD("values", pyValues)
+SCRIPT_NOARGS_METHOD("items", pyItems)
+SCRIPT_FAST_METHOD("get", __py_pyGet)
 SCRIPT_METHOD_DECLARE_END()
 
 TEMPLATE_SCRIPT_MEMBER_DECLARE_BEGIN(template<typename T>, EntityGarbages<T>, EntityGarbages)
@@ -265,15 +264,13 @@ PyObject* EntityGarbages<T>::pyItems()
 
 //-------------------------------------------------------------------------------------
 template<typename T>
-PyObject* EntityGarbages<T>::__py_pyGet(PyObject* self, PyObject * args, PyObject* kwds)
+PyObject* EntityGarbages<T>::__py_pyGet(PyObject* self, const script::Args& args)
 {
 	EntityGarbages* lpEntities = static_cast<EntityGarbages*>(self);
 	PyObject * pDefault = Py_None;
 	ENTITY_ID id = 0;
-	if (!PyArg_ParseTuple( args, "i|O", &id, &pDefault))
-	{
-		return NULL;
-	}
+	if (!args.parse(script::sig::get, &id, &pDefault))
+		return nullptr;
 
 	PyObject* pEntity = lpEntities->find(id);
 

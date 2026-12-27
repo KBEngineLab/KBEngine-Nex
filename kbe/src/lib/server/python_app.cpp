@@ -22,6 +22,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "python_app.h"
 #include "asyncio_helper.h"
 #include "pyscript/py_memorystream.h"
+#include "pyscript/py_resource.h"
 #include "server/py_file_descriptor.h"
 #include "server/plugin_runtime.h"
 #include "resmgr/plugins/plugin_manager.h"
@@ -271,15 +272,18 @@ public:
 private:
 	virtual void handleTimeout(TimerHandle handle, void * pUser)
 	{
-		int id = ScriptTimersUtil::getIDForHandle(scriptTimers_, handle);
-
-		PyObject *pyRet = PyObject_CallFunction(pyCallback_, "i", id);
-		if (pyRet == NULL)
+		PyObject* id = PyLong_FromLong(scriptTimers_->getIDForHandle(handle));
+		if (!id)
 		{
 			SCRIPT_ERROR_CHECK();
 			return;
 		}
-		return;
+
+		// 回调可以取消自身并同步销毁 handler。调用期间独立持有回调，之后不再访问 this。
+		PyObject* callback = Py_NewRef(pyCallback_);
+		PyObject* result = PyObject_CallOneArg(callback, id);
+		Py_DECREF(id);
+		script::finishScriptCallback(callback, result);
 	}
 
 	virtual void onRelease(TimerHandle handle, void * /*pUser*/)
@@ -325,7 +329,20 @@ private:
 			return;
 		}
 
-		getStringAttr(callback, "__module__", callbackModule_);
+		// 普通 Python 函数已有模块引用，注册定时器时无需再走属性查找。
+		if (PyFunction_Check(callback))
+		{
+			PyObject* module = PyFunction_GetModule(callback);
+			if (module && PyUnicode_Check(module))
+			{
+				if (const char* name = PyUnicode_AsUTF8(module))
+					callbackModule_ = name;
+				else
+					PyErr_Clear();
+			}
+		}
+		else
+			getStringAttr(callback, "__module__", callbackModule_);
 		getStringAttr(callback, "__qualname__", callbackQualName_);
 	}
 
@@ -667,36 +684,36 @@ bool PythonApp::installPyModules()
 
 	PyObject * module = getScript().getModule();
 
-	APPEND_SCRIPT_MODULE_METHOD(module, MemoryStream, script::PyMemoryStream::py_new, METH_VARARGS, 0);
+	APPEND_SCRIPT_MODULE_METHOD(module, MemoryStream, script::PyMemoryStream::py_new, METH_NOARGS, 0);
 
 	// 注册创建entity的方法到py
 	// 向脚本注册app发布状态
-	APPEND_SCRIPT_MODULE_METHOD(module, publish, __py_getAppPublish, METH_VARARGS, 0);
+	APPEND_SCRIPT_MODULE_METHOD(module, publish, __py_getAppPublish, METH_NOARGS, 0);
 
 	// 所有直接使用 PythonApp 的服务端组件共享同一套只读配置接口。
 	// Every server component using PythonApp shares the same read-only configuration API.
-	APPEND_SCRIPT_MODULE_METHOD(module, getCustomCfg, __py_getCustomCfg, METH_VARARGS, 0);
+	APPEND_SCRIPT_FAST_METHOD(module, getCustomCfg, __py_getCustomCfg);
 
 	// 注册设置脚本输出类型
-	APPEND_SCRIPT_MODULE_METHOD(module, scriptLogType, __py_setScriptLogType, METH_VARARGS, 0);
+	APPEND_SCRIPT_FAST_METHOD(module, scriptLogType, __py_setScriptLogType);
 	
 	// 获得资源全路径
-	APPEND_SCRIPT_MODULE_METHOD(module, getResFullPath, __py_getResFullPath, METH_VARARGS, 0);
+	APPEND_SCRIPT_FAST_METHOD(module, getResFullPath, __py_getResFullPath);
 
 	// 是否存在某个资源
-	APPEND_SCRIPT_MODULE_METHOD(module, hasRes, __py_hasRes, METH_VARARGS, 0);
+	APPEND_SCRIPT_FAST_METHOD(module, hasRes, __py_hasRes);
 
 	// 打开一个文件
-	APPEND_SCRIPT_MODULE_METHOD(module, open, __py_kbeOpen, METH_VARARGS, 0);
+	APPEND_SCRIPT_FAST_METHOD(module, open, __py_kbeOpen);
 
 	// 列出目录下所有文件
-	APPEND_SCRIPT_MODULE_METHOD(module, listPathRes, __py_listPathRes, METH_VARARGS, 0);
+	APPEND_SCRIPT_FAST_METHOD(module, listPathRes, __py_listPathRes);
 
 	// 匹配相对路径获得全路径
-	APPEND_SCRIPT_MODULE_METHOD(module, matchPath, __py_matchPath, METH_VARARGS, 0);
+	APPEND_SCRIPT_FAST_METHOD(module, matchPath, __py_matchPath);
 
 	// debug追踪kbe封装的py对象计数
-	APPEND_SCRIPT_MODULE_METHOD(module, debugTracing, script::PyGC::__py_debugTracing, METH_VARARGS, 0);
+	APPEND_SCRIPT_MODULE_METHOD(module, debugTracing, script::PyGC::__py_debugTracing, METH_NOARGS, 0);
 
 	if (PyModule_AddIntConstant(module, "LOG_TYPE_NORMAL", log4cxx::ScriptLevel::SCRIPT_INT))
 	{
@@ -729,19 +746,19 @@ bool PythonApp::installPyModules()
 	}
 	
 	// 注册所有pythonApp都要用到的通用接口
-	APPEND_SCRIPT_MODULE_METHOD(module,		addTimer,						__py_addTimer,											METH_VARARGS,	0);
-	APPEND_SCRIPT_MODULE_METHOD(module,		delTimer,						__py_delTimer,											METH_VARARGS,	0);
+	APPEND_SCRIPT_FAST_METHOD(module, addTimer, __py_addTimer);
+	APPEND_SCRIPT_FAST_METHOD(module, delTimer, __py_delTimer);
 	APPEND_SCRIPT_MODULE_METHOD(module,		registerReadFileDescriptor,		PyFileDescriptor::__py_registerReadFileDescriptor,		METH_VARARGS,	0);
 	APPEND_SCRIPT_MODULE_METHOD(module,		registerWriteFileDescriptor,	PyFileDescriptor::__py_registerWriteFileDescriptor,		METH_VARARGS,	0);
 	APPEND_SCRIPT_MODULE_METHOD(module,		deregisterReadFileDescriptor,	PyFileDescriptor::__py_deregisterReadFileDescriptor,	METH_VARARGS,	0);
 	APPEND_SCRIPT_MODULE_METHOD(module,		deregisterWriteFileDescriptor,	PyFileDescriptor::__py_deregisterWriteFileDescriptor,	METH_VARARGS,	0);
 	// 完成式文件描述符接口供 Nex 2.8 脚本使用；上方旧名称仅保留为带迁移提示的报错入口。
 	// Completion file-descriptor APIs serve Nex 2.8 scripts; legacy names above remain only as error entries with migration guidance.
-	APPEND_SCRIPT_MODULE_METHOD(module,		registerReadDataFileDescriptor,	PyFileDescriptor::__py_registerReadDataFileDescriptor,	METH_VARARGS,	0);
-	APPEND_SCRIPT_MODULE_METHOD(module,		deregisterReadDataFileDescriptor,	PyFileDescriptor::__py_deregisterReadDataFileDescriptor,	METH_VARARGS,	0);
-	APPEND_SCRIPT_MODULE_METHOD(module,		registerAcceptFileDescriptor,	PyFileDescriptor::__py_registerAcceptFileDescriptor,	METH_VARARGS,	0);
-	APPEND_SCRIPT_MODULE_METHOD(module,		deregisterAcceptFileDescriptor,	PyFileDescriptor::__py_deregisterAcceptFileDescriptor,	METH_VARARGS,	0);
-	APPEND_SCRIPT_MODULE_METHOD(module,		writeFileDescriptor,			PyFileDescriptor::__py_writeFileDescriptor,			METH_VARARGS,	0);
+	APPEND_SCRIPT_FAST_METHOD(module, registerReadDataFileDescriptor, PyFileDescriptor::__py_registerReadDataFileDescriptor);
+	APPEND_SCRIPT_FAST_METHOD(module, deregisterReadDataFileDescriptor, PyFileDescriptor::__py_deregisterReadDataFileDescriptor);
+	APPEND_SCRIPT_FAST_METHOD(module, registerAcceptFileDescriptor, PyFileDescriptor::__py_registerAcceptFileDescriptor);
+	APPEND_SCRIPT_FAST_METHOD(module, deregisterAcceptFileDescriptor, PyFileDescriptor::__py_deregisterAcceptFileDescriptor);
+	APPEND_SCRIPT_FAST_METHOD(module, writeFileDescriptor, PyFileDescriptor::__py_writeFileDescriptor);
 
 	onInstallPyModules();
 
@@ -777,23 +794,12 @@ PyObject* PythonApp::__py_getAppPublish(PyObject* self, PyObject* args)
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* PythonApp::__py_getCustomCfg(PyObject* self, PyObject* args)
+PyObject* PythonApp::__py_getCustomCfg(PyObject* self, const script::Args& args)
 {
-	Py_ssize_t argCount = PyTuple_Size(args);
-	if(argCount != 1 && argCount != 2)
-	{
-		PyErr_Format(PyExc_TypeError,
-			"KBEngine::getCustomCfg(): requires 1 or 2 args (key[, default])!");
-		return NULL;
-	}
-
 	const char* key = NULL;
 	PyObject* pyDefault = NULL;
-	if(!PyArg_ParseTuple(args, "s|O", &key, &pyDefault))
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::getCustomCfg(): args error!");
-		return NULL;
-	}
+	if (!args.parse(script::sig::getCustomCfg, &key, &pyDefault))
+		return nullptr;
 
 	const std::map<std::string, ServerConfig::CustomCfgItem>& cfg = g_kbeSrvConfig.customCfg();
 	std::map<std::string, ServerConfig::CustomCfgItem>::const_iterator iter = cfg.find(key);
@@ -812,48 +818,24 @@ PyObject* PythonApp::__py_getCustomCfg(PyObject* self, PyObject* args)
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* PythonApp::__py_setScriptLogType(PyObject* self, PyObject* args)
+PyObject* PythonApp::__py_setScriptLogType(PyObject* self, const script::Args& args)
 {
-	Py_ssize_t argCount = PyTuple_Size(args);
-	if(argCount != 1)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::scriptLogType(): args error!");
-		PyErr_PrintEx(0);
-		S_Return;
-	}
-
 	int type = -1;
 
-	if(!PyArg_ParseTuple(args, "i", &type))
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::scriptLogType(): args error!");
-		PyErr_PrintEx(0);
-		S_Return;
-	}
+	if (!args.parse(script::sig::scriptLogType, &type))
+		return nullptr;
 
 	DebugHelper::getSingleton().setScriptMsgType(type);
 	S_Return;
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* PythonApp::__py_getResFullPath(PyObject* self, PyObject* args)
+PyObject* PythonApp::__py_getResFullPath(PyObject* self, const script::Args& args)
 {
-	Py_ssize_t argCount = PyTuple_Size(args);
-	if(argCount != 1)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::getResFullPath(): args error!");
-		PyErr_PrintEx(0);
-		S_Return;
-	}
-
 	char* respath = NULL;
 
-	if(!PyArg_ParseTuple(args, "s", &respath))
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::getResFullPath(): args error!");
-		PyErr_PrintEx(0);
-		S_Return;
-	}
+	if (!args.parse(script::sig::getResFullPath, &respath))
+		return nullptr;
 
 	if(!Resmgr::getSingleton().hasRes(respath))
 		return PyUnicode_FromString("");
@@ -863,221 +845,38 @@ PyObject* PythonApp::__py_getResFullPath(PyObject* self, PyObject* args)
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* PythonApp::__py_hasRes(PyObject* self, PyObject* args)
+PyObject* PythonApp::__py_hasRes(PyObject* self, const script::Args& args)
 {
-	Py_ssize_t argCount = PyTuple_Size(args);
-	if(argCount != 1)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::hasRes(): args error!");
-		PyErr_PrintEx(0);
-		S_Return;
-	}
-
 	char* respath = NULL;
 
-	if(!PyArg_ParseTuple(args, "s", &respath))
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::hasRes(): args error!");
-		PyErr_PrintEx(0);
-		S_Return;
-	}
+	if (!args.parse(script::sig::hasRes, &respath))
+		return nullptr;
 
 	return PyBool_FromLong(Resmgr::getSingleton().hasRes(respath));
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* PythonApp::__py_kbeOpen(PyObject* self, PyObject* args)
+PyObject* PythonApp::__py_kbeOpen(PyObject* self, const script::Args& args)
 {
-	Py_ssize_t argCount = PyTuple_Size(args);
-	if(argCount != 2)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::open(): args error!");
-		PyErr_PrintEx(0);
-		S_Return;
-	}
-
-	char* respath = NULL;
-	char* fargs = NULL;
-
-	if(!PyArg_ParseTuple(args, "s|s", &respath, &fargs))
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::open(): args error!");
-		PyErr_PrintEx(0);
-		S_Return;
-	}
-
-	std::string sfullpath = Resmgr::getSingleton().matchRes(respath);
-
-	PyObject *ioMod = PyImport_ImportModule("io");
-
-	// SCOPED_PROFILE(SCRIPTCALL_PROFILE);
-	PyObject *openedFile = PyObject_CallMethod(ioMod, const_cast<char*>("open"), 
-		const_cast<char*>("ss"), 
-		const_cast<char*>(sfullpath.c_str()), 
-		fargs);
-
-	Py_DECREF(ioMod);
-	
-	if(openedFile == NULL)
-	{
-		SCRIPT_ERROR_CHECK();
-	}
-
-	return openedFile;
+	return script::openResource<false>(args);
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* PythonApp::__py_matchPath(PyObject* self, PyObject* args)
+PyObject* PythonApp::__py_matchPath(PyObject* self, const script::Args& args)
 {
-	Py_ssize_t argCount = PyTuple_Size(args);
-	if(argCount != 1)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::matchPath(): args error!");
-		PyErr_PrintEx(0);
-		S_Return;
-	}
-
 	char* respath = NULL;
 
-	if(!PyArg_ParseTuple(args, "s", &respath))
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::matchPath(): args error!");
-		PyErr_PrintEx(0);
-		S_Return;
-	}
+	if (!args.parse(script::sig::matchPath, &respath))
+		return nullptr;
 
 	std::string path = Resmgr::getSingleton().matchPath(respath);
 	return PyUnicode_FromStringAndSize(path.c_str(), path.size());
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* PythonApp::__py_listPathRes(PyObject* self, PyObject* args)
+PyObject* PythonApp::__py_listPathRes(PyObject* self, const script::Args& args)
 {
-	Py_ssize_t argCount = PyTuple_Size(args);
-	if(argCount < 1 || argCount > 2)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::listPathRes(): args[path, pathargs=\'*.*\'] error!");
-		PyErr_PrintEx(0);
-		S_Return;
-	}
-
-	std::wstring wExtendName = L"*";
-	PyObject* pathobj = NULL;
-	PyObject* path_argsobj = NULL;
-
-	if(argCount == 1)
-	{
-		if(!PyArg_ParseTuple(args, "O", &pathobj))
-		{
-			PyErr_Format(PyExc_TypeError, "KBEngine::listPathRes(): args[path] error!");
-			PyErr_PrintEx(0);
-			S_Return;
-		}
-	}
-	else
-	{
-		if(!PyArg_ParseTuple(args, "O|O", &pathobj, &path_argsobj))
-		{
-			PyErr_Format(PyExc_TypeError, "KBEngine::listPathRes(): args[path, pathargs=\'*.*\'] error!");
-			PyErr_PrintEx(0);
-			S_Return;
-		}
-		
-		if(PyUnicode_Check(path_argsobj))
-		{
-			wchar_t* fargs = NULL;
-			fargs = PyUnicode_AsWideCharString(path_argsobj, NULL);
-			wExtendName = fargs;
-			PyMem_Free(fargs);
-		}
-		else
-		{
-			if(PySequence_Check(path_argsobj))
-			{
-				wExtendName = L"";
-				Py_ssize_t size = PySequence_Size(path_argsobj);
-				for(int i=0; i<size; ++i)
-				{
-					PyObject* pyobj = PySequence_GetItem(path_argsobj, i);
-					if(!PyUnicode_Check(pyobj))
-					{
-						PyErr_Format(PyExc_TypeError, "KBEngine::listPathRes(): args[path, pathargs=\'*.*\'] error!");
-						PyErr_PrintEx(0);
-						S_Return;
-					}
-					
-					wchar_t* wtemp = NULL;
-					wtemp = PyUnicode_AsWideCharString(pyobj, NULL);
-					wExtendName += wtemp;
-					wExtendName += L"|";
-					PyMem_Free(wtemp);
-				}
-			}
-			else
-			{
-				PyErr_Format(PyExc_TypeError, "KBEngine::listPathRes(): args[pathargs] error!");
-				PyErr_PrintEx(0);
-				S_Return;
-			}
-		}
-	}
-
-	if(!PyUnicode_Check(pathobj))
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::listPathRes(): args[path] error!");
-		PyErr_PrintEx(0);
-		S_Return;
-	}
-
-	if(PyUnicode_GET_LENGTH(pathobj) == 0)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::listPathRes(): args[path] is NULL!");
-		PyErr_PrintEx(0);
-		S_Return;
-	}
-
-	if(wExtendName.size() == 0)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::listPathRes(): args[pathargs] is NULL!");
-		PyErr_PrintEx(0);
-		S_Return;
-	}
-
-	if(wExtendName[0] == '.')
-		wExtendName.erase(wExtendName.begin());
-
-	if(wExtendName.size() == 0)
-		wExtendName = L"*";
-
-	wchar_t* respath = PyUnicode_AsWideCharString(pathobj, NULL);
-	if(respath == NULL)
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::listPathRes(): args[path] is NULL!");
-		PyErr_PrintEx(0);
-		S_Return;
-	}
-
-	char* cpath = strutil::wchar2char(respath);
-	std::string foundPath = Resmgr::getSingleton().matchPath(cpath);
-	free(cpath);
-	PyMem_Free(respath);
-
-	respath = strutil::char2wchar(foundPath.c_str());
-
-	std::vector<std::wstring> results;
-	Resmgr::getSingleton().listPathRes(respath, wExtendName, results);
-	PyObject* pyresults = PyTuple_New(results.size());
-
-	std::vector<std::wstring>::iterator iter = results.begin();
-	int i = 0;
-
-	for(; iter != results.end(); ++iter)
-	{
-		PyTuple_SET_ITEM(pyresults, i++, PyUnicode_FromWideChar((*iter).c_str(), (*iter).size()));
-	}
-
-	free(respath);
-	return pyresults;
+	return script::listPathRes(args);
 }
 
 //-------------------------------------------------------------------------------------
@@ -1230,59 +1029,45 @@ ReloadScriptTimerStats PythonApp::reloadScriptTimers()
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* PythonApp::__py_addTimer(PyObject* self, PyObject* args)
+PyObject* PythonApp::__py_addTimer(PyObject* self, const script::Args& args)
 {
 	float interval, repeat;
 	PyObject *pyCallback;
 
-	if (!PyArg_ParseTuple(args, "ffO", &interval, &repeat, &pyCallback))
-		S_Return;
+	if (!args.parse(script::sig::moduleAddTimer, &interval, &repeat, &pyCallback))
+		return nullptr;
 
 	if (!PyCallable_Check(pyCallback))
 	{
 		PyErr_Format(PyExc_TypeError, "KBEngine::addTimer: '%.200s' object is not callable", 
 			(pyCallback ? pyCallback->ob_type->tp_name : "NULL"));
 
-		PyErr_PrintEx(0);
-		S_Return;
+		return nullptr;
 	}
 
-	ScriptTimers * pTimers = &scriptTimers();
-	ScriptTimerHandler *handler = new ScriptTimerHandler(pTimers, pyCallback);
-
-	ScriptID id = ScriptTimersUtil::addTimer(&pTimers, interval, repeat, 0, handler);
+	auto* handler = new ScriptTimerHandler(&scriptTimers(), pyCallback);
+	const ScriptID id = scriptTimers().addTimer(interval, repeat, 0, handler);
 
 	if (id == 0)
 	{
 		delete handler;
 		PyErr_SetString(PyExc_ValueError, "Unable to add timer");
-		PyErr_PrintEx(0);
-		S_Return;
+		return nullptr;
 	}
 
 	return PyLong_FromLong(id);
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* PythonApp::__py_delTimer(PyObject* self, PyObject* args)
+PyObject* PythonApp::__py_delTimer(PyObject* self, const script::Args& args)
 {
 	ScriptID timerID;
 
-	if (!PyArg_ParseTuple(args, "i", &timerID))
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::delTimer: args error!");
-		PyErr_PrintEx(0);
-		S_Return;
-	}
+	if (!args.parse(script::sig::moduleDelTimer, &timerID))
+		return nullptr;
 
-	if (!ScriptTimersUtil::delTimer(&scriptTimers(), timerID))
-	{
-		PyErr_Format(PyExc_TypeError, "KBEngine::delTimer: error!");
-		PyErr_PrintEx(0);
-		return PyLong_FromLong(-1);
-	}
-
-	return PyLong_FromLong(timerID);
+	// 已触发或已取消的 ID 按公开约定返回 -1，不应在热路径打印 Python 异常。
+	return PyLong_FromLong(scriptTimers().delTimer(timerID) ? timerID : -1);
 }
 
 //-------------------------------------------------------------------------------------

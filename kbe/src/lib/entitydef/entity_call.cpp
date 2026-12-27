@@ -42,7 +42,7 @@ EntityCall::EntityCallCallHookFunc*	EntityCall::__hookCallFuncPtr = NULL;
 EntityCall::ENTITYCALLS EntityCall::entityCalls;
 
 SCRIPT_METHOD_DECLARE_BEGIN(EntityCall)
-	SCRIPT_METHOD_DECLARE("getComponent", pyGetComponent, METH_VARARGS, 0)
+	SCRIPT_FAST_METHOD("getComponent", __py_pyGetComponent)
 SCRIPT_METHOD_DECLARE_END()
 
 SCRIPT_MEMBER_DECLARE_BEGIN(EntityCall)
@@ -309,7 +309,7 @@ PyObject* EntityCall::pyGetComponent(const std::string& componentName, bool all)
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* EntityCall::__py_pyGetComponent(PyObject* self, PyObject* args)
+PyObject* EntityCall::__py_pyGetComponent(PyObject* self, const script::Args& args)
 {
 	const char* componentName = NULL;
 	int all;

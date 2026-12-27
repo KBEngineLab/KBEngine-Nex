@@ -1755,12 +1755,12 @@ bool Cellapp::publishSpaceResources(const Space& space, SpaceLayout::Resources r
 	return sendSpaceLayout(packet);
 }
 
-PyObject* Cellapp::__py_setSpaceLayout(PyObject*, PyObject* args)
+PyObject* Cellapp::__py_setSpaceLayout(PyObject*, const script::Args& args)
 {
 	using namespace SpaceLayout;
 	SPACE_ID spaceID = 0;
 	PyObject* specification = NULL;
-	if (!PyArg_ParseTuple(args, "IO:setSpaceLayout", &spaceID, &specification))
+	if (!args.parse(script::sig::setSpaceLayout, &spaceID, &specification))
 		return NULL;
 	Cellapp& app = Cellapp::getSingleton();
 	Space* space = Spaces::findSpace(spaceID);
@@ -1805,13 +1805,13 @@ PyObject* Cellapp::__py_setSpaceLayout(PyObject*, PyObject* args)
 	return PyLong_FromUnsignedLongLong(packet.version);
 }
 
-PyObject* Cellapp::__py_moveSpaceBoundary(PyObject*, PyObject* args)
+PyObject* Cellapp::__py_moveSpaceBoundary(PyObject*, const script::Args& args)
 {
 	using namespace SpaceLayout;
 	SPACE_ID spaceID = 0;
 	PyObject *versionArg = NULL, *revisionArg = NULL, *indexArg = NULL;
 	float position = 0.f;
-	if (!PyArg_ParseTuple(args, "IOOOf:moveSpaceBoundary", &spaceID, &versionArg, &revisionArg, &indexArg, &position))
+	if (!args.parse(script::sig::moveSpaceBoundary, &spaceID, &versionArg, &revisionArg, &indexArg, &position))
 		return NULL;
 	const uint64 version = PyLong_AsUnsignedLongLong(versionArg);
 	if (PyErr_Occurred())
@@ -1860,10 +1860,10 @@ PyObject* Cellapp::__py_moveSpaceBoundary(PyObject*, PyObject* args)
 	return PyLong_FromUnsignedLongLong(revision + 1);
 }
 
-PyObject* Cellapp::__py_getSpaceLayout(PyObject*, PyObject* args)
+PyObject* Cellapp::__py_getSpaceLayout(PyObject*, const script::Args& args)
 {
 	SPACE_ID spaceID = 0;
-	if (!PyArg_ParseTuple(args, "I:getSpaceLayout", &spaceID))
+	if (!args.parse(script::sig::getSpaceLayout, &spaceID))
 		return NULL;
 	Space* space = Spaces::findSpace(spaceID);
 	if (space == NULL)
@@ -1908,11 +1908,11 @@ PyObject* Cellapp::__py_getSpaceLayout(PyObject*, PyObject* args)
 		"boundaries", boundaries.get());
 }
 
-PyObject* Cellapp::__py_cellForPosition(PyObject*, PyObject* args)
+PyObject* Cellapp::__py_cellForPosition(PyObject*, const script::Args& args)
 {
 	SPACE_ID spaceID = 0;
 	float x = 0.f, z = 0.f;
-	if (!PyArg_ParseTuple(args, "Iff:cellForPosition", &spaceID, &x, &z))
+	if (!args.parse(script::sig::cellForPosition, &spaceID, &x, &z))
 		return NULL;
 	Space* space = Spaces::findSpace(spaceID);
 	if (space == NULL || space->layoutState() != SpaceLayout::ACTIVE || space->isGeometryLoading())

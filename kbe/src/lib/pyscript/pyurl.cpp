@@ -74,7 +74,7 @@ bool PyUrl::initialize(Script* pScript)
 	isInit = true;
 
 	// 注册产生uuid方法到py
-	APPEND_SCRIPT_MODULE_METHOD(pScript->getModule(),	urlopen,	__py_urlopen,	METH_VARARGS,	0);
+	APPEND_SCRIPT_FAST_METHOD(pScript->getModule(), urlopen, __py_urlopen);
 	return isInit;
 }
 
@@ -130,81 +130,27 @@ void PyUrl::onHttpCallback(bool success, const Network::Http::Request& pRequest,
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* PyUrl::__py_urlopen(PyObject* self, PyObject* args)
+PyObject* PyUrl::__py_urlopen(PyObject* self, const script::Args& args)
 {
-	int argCount = (int)PyTuple_Size(args);
-	PyObject* pyCallback = NULL;
-	char* surl = NULL;
-	char* postData = NULL;
+	PyObject* pyCallback = nullptr;
+	const char* surl = nullptr;
+	char* postData = nullptr;
 	Py_ssize_t postDataLength = 0;
 	std::map<std::string, std::string> map_headers;
-
-	if (argCount < 1 || argCount > 4)
+	PyObject* post = nullptr;
+	PyObject* headers = nullptr;
+	if (!args.parse(sig::urlopen, &surl, &pyCallback, &post, &headers))
+		return nullptr;
+	// 旧版第三个位置参数也可以是 headers；命名 postData 时只接受 bytes。
+	if (args.count == 3 && !headers && PyDict_Check(post))
 	{
-		PyErr_SetString(PyExc_TypeError, "KBEngine.urlopen expects 1 to 4 arguments");
-		return NULL;
+		headers = post;
+		post = nullptr;
 	}
-
-	if (argCount == 1)
-	{
-		if (!PyArg_ParseTuple(args, "s:urlopen", &surl))
-			return NULL;
-	}
-	else if (argCount == 2)
-	{
-		if (!PyArg_ParseTuple(args, "sO:urlopen", &surl, &pyCallback))
-			return NULL;
-	}
-	else if (argCount == 3)
-	{
-		PyObject* pyobj = NULL;
-		if (!PyArg_ParseTuple(args, "sOO:urlopen", &surl, &pyCallback, &pyobj))
-			return NULL;
-
-		// 检查是headers还是post data
-		if (PyDict_Check(pyobj))
-		{
-			if (!parseHeaders(pyobj, map_headers))
-				return NULL;
-		}
-		else if (PyBytes_Check(pyobj))
-		{
-			if (PyBytes_AsStringAndSize(pyobj, &postData, &postDataLength) < 0)
-			{
-				SCRIPT_ERROR_CHECK();
-				return NULL;
-			}
-		}
-		else
-		{
-			PyErr_SetString(PyExc_TypeError, "KBEngine.urlopen: third argument must be post data bytes or a headers dict");
-			return NULL;
-		}
-	}
-	else if (argCount == 4)
-	{
-		PyObject* pypost = NULL;
-		PyObject* pyheaders = NULL;
-		if (!PyArg_ParseTuple(args, "sOOO:urlopen", &surl, &pyCallback, &pypost, &pyheaders))
-			return NULL;
-
-		if (!parseHeaders(pyheaders, map_headers))
-			return NULL;
-
-		if (PyBytes_Check(pypost))
-		{
-			if (PyBytes_AsStringAndSize(pypost, &postData, &postDataLength) < 0)
-			{
-				SCRIPT_ERROR_CHECK();
-				return NULL;
-			}
-		}
-		else
-		{
-			PyErr_SetString(PyExc_TypeError, "KBEngine.urlopen: POST data must be bytes");
-			return NULL;
-		}
-	}
+	if (headers && !parseHeaders(headers, map_headers))
+		return nullptr;
+	if (post && PyBytes_AsStringAndSize(post, &postData, &postDataLength) < 0)
+		return nullptr;
 
 	if (pyCallback && !PyCallable_Check(pyCallback))
 	{

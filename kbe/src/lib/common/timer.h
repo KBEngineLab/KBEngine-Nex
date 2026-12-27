@@ -100,6 +100,8 @@ public:
 
 	bool isCancelled() const{ return state_ == TIME_CANCELLED; }
 	bool isExecuting() const{ return state_ == TIME_EXECUTING; }
+	// onRelease 可能递归取消其他定时器。在外层回调结束且计入取消数之前，节点仍在使用中。
+	bool canPurge() const { return isCancelled() && pHandler_ == nullptr; }
 
 protected:
 	enum TimeState

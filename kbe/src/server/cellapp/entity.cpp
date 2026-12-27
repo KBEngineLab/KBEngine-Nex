@@ -71,33 +71,33 @@ namespace KBEngine{
 
 //-------------------------------------------------------------------------------------
 ENTITY_METHOD_DECLARE_BEGIN(Cellapp, Entity)
-SCRIPT_METHOD_DECLARE("setViewRadius",				pySetViewRadius,				METH_VARARGS,				0)
-SCRIPT_METHOD_DECLARE("getViewRadius",				pyGetViewRadius,				METH_VARARGS,				0)
-SCRIPT_METHOD_DECLARE("getViewHystArea",			pyGetViewHystArea,				METH_VARARGS,				0)
-SCRIPT_METHOD_DECLARE("setViewFilter",				pySetViewFilter,				METH_VARARGS,				0)
-SCRIPT_METHOD_DECLARE("getViewFilter",				pyGetViewFilter,				METH_VARARGS,				0)
-SCRIPT_METHOD_DECLARE("isReal",						pyIsReal,						METH_VARARGS,				0)	
-SCRIPT_METHOD_DECLARE("addProximity",				pyAddProximity,					METH_VARARGS,				0)
-SCRIPT_METHOD_DECLARE("addYawRotator",				pyAddYawRotator,				METH_VARARGS,				0)
-SCRIPT_METHOD_DECLARE("clientEntity",				pyClientEntity,					METH_VARARGS,				0)
-SCRIPT_METHOD_DECLARE("cancelController",			pyCancelController,				METH_VARARGS,				0)
-SCRIPT_METHOD_DECLARE("canNavigate",				pycanNavigate,					METH_VARARGS,				0)
-SCRIPT_METHOD_DECLARE("navigatePathPoints",			pyNavigatePathPoints,			METH_VARARGS,				0)
-SCRIPT_METHOD_DECLARE("navigate",					pyNavigate,						METH_VARARGS,				0)
-SCRIPT_METHOD_DECLARE("navigateToDetour",		pyNavigateToDetour,				METH_VARARGS,				0)
-SCRIPT_METHOD_DECLARE("setNavigationBlockCollider", pySetNavigationBlockCollider, METH_VARARGS, 0)
-SCRIPT_METHOD_DECLARE("setNavigationAvoidCollider", pySetNavigationAvoidCollider, METH_VARARGS, 0)
-SCRIPT_METHOD_DECLARE("clearNavigationCollider", pyClearNavigationCollider, METH_NOARGS, 0)
-SCRIPT_METHOD_DECLARE("getRandomPoints",			pyGetRandomPoints,				METH_VARARGS,				0)
-SCRIPT_METHOD_DECLARE("moveToPoint",				pyMoveToPoint,					METH_VARARGS,				0)
-SCRIPT_METHOD_DECLARE("moveToEntity",				pyMoveToEntity,					METH_VARARGS,				0)
-SCRIPT_METHOD_DECLARE("accelerate",					pyAccelerate,					METH_VARARGS,				0)
-SCRIPT_METHOD_DECLARE("entitiesInRange",			pyEntitiesInRange,				METH_VARARGS,				0)
-SCRIPT_METHOD_DECLARE("entitiesInView",				pyEntitiesInView,				METH_VARARGS,				0)
-SCRIPT_METHOD_DECLARE("teleport",					pyTeleport,						METH_VARARGS,				0)
-SCRIPT_METHOD_DECLARE("destroySpace",				pyDestroySpace,					METH_VARARGS,				0)
-SCRIPT_METHOD_DECLARE("debugView",					pyDebugView,					METH_VARARGS,				0)
-SCRIPT_METHOD_DECLARE("getWitnesses",				pyGetWitnesses,					METH_VARARGS,				0)
+SCRIPT_TYPED_METHOD("setViewRadius", pySetViewRadius, setViewRadius)
+SCRIPT_NOARGS_METHOD("getViewRadius", pyGetViewRadius)
+SCRIPT_NOARGS_METHOD("getViewHystArea", pyGetViewHystArea)
+SCRIPT_FAST_METHOD("setViewFilter", __py_pySetViewFilter)
+SCRIPT_METHOD_DECLARE("getViewFilter", pyGetViewFilter, METH_NOARGS, 0)
+SCRIPT_NOARGS_METHOD("isReal", pyIsReal)
+SCRIPT_TYPED_METHOD("addProximity", pyAddProximity, addProximity)
+SCRIPT_TYPED_METHOD("addYawRotator", pyAddYawRotator, addYawRotator)
+SCRIPT_TYPED_METHOD("clientEntity", pyClientEntity, clientEntity)
+SCRIPT_FAST_METHOD("cancelController", __py_pyCancelController)
+SCRIPT_NOARGS_METHOD("canNavigate", pycanNavigate)
+SCRIPT_TYPED_METHOD("navigatePathPoints", pyNavigatePathPoints, navigatePathPoints)
+SCRIPT_TYPED_METHOD("navigate", pyNavigate, navigate)
+SCRIPT_TYPED_METHOD("navigateToDetour", pyNavigateToDetour, navigateToDetour)
+SCRIPT_TYPED_METHOD("setNavigationBlockCollider", pySetNavigationBlockCollider, setNavigationBlockCollider)
+SCRIPT_TYPED_METHOD("setNavigationAvoidCollider", pySetNavigationAvoidCollider, setNavigationAvoidCollider)
+SCRIPT_NOARGS_METHOD("clearNavigationCollider", pyClearNavigationCollider)
+SCRIPT_TYPED_METHOD("getRandomPoints", pyGetRandomPoints, getRandomPoints)
+SCRIPT_TYPED_METHOD("moveToPoint", pyMoveToPoint, moveToPoint)
+SCRIPT_FAST_METHOD("moveToEntity", __py_pyMoveToEntity)
+SCRIPT_TYPED_METHOD("accelerate", pyAccelerate, accelerate)
+SCRIPT_FAST_METHOD("entitiesInRange", __py_pyEntitiesInRange)
+SCRIPT_FAST_METHOD("entitiesInView", __py_pyEntitiesInView)
+SCRIPT_TYPED_METHOD("teleport", pyTeleport, teleport)
+SCRIPT_NOARGS_METHOD("destroySpace", pyDestroySpace)
+SCRIPT_NOARGS_METHOD("debugView", pyDebugView)
+SCRIPT_NOARGS_METHOD("getWitnesses", pyGetWitnesses)
 ENTITY_METHOD_DECLARE_END()
 
 SCRIPT_MEMBER_DECLARE_BEGIN(Entity)
@@ -256,19 +256,19 @@ Entity::~Entity()
 }	
 
 //-------------------------------------------------------------------------------------
-PyObject* Entity::__py_pyRegisterEvent(PyObject* self, PyObject* args)
+PyObject* Entity::__py_pyRegisterEvent(PyObject* self, const script::Args& args)
 {
 	return EntityEvents::pyRegister(self, args);
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Entity::__py_pyDeregisterEvent(PyObject* self, PyObject* args)
+PyObject* Entity::__py_pyDeregisterEvent(PyObject* self, const script::Args& args)
 {
 	return EntityEvents::pyDeregister(self, args);
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Entity::__py_pyFireEvent(PyObject* self, PyObject* args)
+PyObject* Entity::__py_pyFireEvent(PyObject* self, const script::Args& args)
 {
 	return EntityEvents::pyFire(self, args);
 }
@@ -415,9 +415,13 @@ void Entity::onDestroy(bool callScript)
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Entity::__py_pyDestroyEntity(PyObject* self, PyObject* args, PyObject * kwargs)
+PyObject* Entity::__py_pyDestroyEntity(PyObject* self, const script::Args& args)
 {
-	Py_ssize_t currargsSize = PyTuple_Size(args);
+	if (args.size())
+	{
+		PyErr_SetString(PyExc_TypeError, "Cell Entity.destroy() takes no arguments");
+		return nullptr;
+	}
 	Entity* pobj = static_cast<Entity*>(self);
 
 	if (pobj->isBoundaryGhost())
@@ -431,23 +435,13 @@ PyObject* Entity::__py_pyDestroyEntity(PyObject* self, PyObject* args, PyObject 
 		PyErr_Format(PyExc_AssertionError,
 			"%s::destroy(): %d initing, reject the request!\n",
 			pobj->scriptName(), pobj->id());
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 	else if (pobj->isDestroyed())
 	{
 		PyErr_Format(PyExc_AssertionError, "%s::destroy: %d is destroyed!\n",
 			pobj->scriptName(), pobj->id());
-		PyErr_PrintEx(0);
-		return NULL;
-	}
-	else if(currargsSize > 0)
-	{
-		PyErr_Format(PyExc_AssertionError,
-			"%s: args max require %d args, gived %d! is script(%s), id(%d)!\n",	
-			__FUNCTION__, 0, currargsSize, pobj->scriptName(), pobj->id());
-		PyErr_PrintEx(0);
-		return NULL;
+		return nullptr;
 	}
 
 	if (Cellapp::getSingleton().deferLocalTeleportDestroy(pobj->id()))
@@ -481,23 +475,20 @@ PyObject* Entity::pyDestroySpace()
 	{
 		PyErr_Format(PyExc_AssertionError, "%s::destroySpace: not is real entity(%d).", 
 			scriptName(), id());
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	if (!hasFlags(ENTITY_FLAGS_DESTROYING) && this->isDestroyed())
 	{
 		PyErr_Format(PyExc_AssertionError, "%s::destroySpace: %d is destroyed!\n",
 			scriptName(), id());		
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 	
 	if(spaceID() == 0)
 	{
 		PyErr_Format(PyExc_TypeError, "%s::destroySpace: spaceID is 0.\n", scriptName());
-		PyErr_PrintEx(0);
-		S_Return;
+		return nullptr;
 	}
 
 	Space* space = Spaces::findSpace(spaceID());
@@ -2071,16 +2062,14 @@ PyObject* Entity::pyAddProximity(float range_xz, float range_y, int32 userarg)
 	{
 		PyErr_Format(PyExc_AssertionError, "%s::addProximity: not is real entity(%d).", 
 			scriptName(), id());
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	if(this->isDestroyed())
 	{
 		PyErr_Format(PyExc_AssertionError, "%s::addProximity: %d is destroyed!\n",		
 			scriptName(), id());		
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	return PyLong_FromLong(addProximity(range_xz, range_y, userarg));
@@ -2093,24 +2082,21 @@ PyObject* Entity::pyClientEntity(ENTITY_ID entityID)
 	{
 		PyErr_Format(PyExc_AssertionError, "%s::clientEntity: not is real entity(%d).", 
 			scriptName(), id());
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	if(this->isDestroyed())
 	{
 		PyErr_Format(PyExc_AssertionError, "%s::clientEntity: %d is destroyed!\n",		
 			scriptName(), id());		
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	if (entityID == id())
 	{
 		PyErr_Format(PyExc_AssertionError, "%s::clientEntity: call your own method using entity.client! id=%d\n",
 			scriptName(), id());
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	return new ClientEntity(id(), entityID);
@@ -2132,56 +2118,39 @@ void Entity::cancelController(uint32 id)
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Entity::__py_pyCancelController(PyObject* self, PyObject* args)
+PyObject* Entity::__py_pyCancelController(PyObject* self, const script::Args& args)
 {
-	Py_ssize_t currargsSize = PyTuple_Size(args);
 	Entity* pobj = static_cast<Entity*>(self);
 	
 	if(!pobj->isReal())
 	{
 		PyErr_Format(PyExc_AssertionError, "%s::clientEntity: not is real entity(%d).", 
 			pobj->scriptName(), pobj->id());
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	uint32 id = 0;
 	PyObject* pyargobj = NULL;
 
-	if(currargsSize != 1)
-	{
-		PyErr_Format(PyExc_AssertionError, "%s::cancel: args require 1 args(controllerID|int or \"Movement\"|str), gived %d! is script[%s].\n",								
-			pobj->scriptName(), currargsSize);														
-																																
-		PyErr_PrintEx(0);																										
-		return 0;																								
-	}
-
-	if(!PyArg_ParseTuple(args, "O", &pyargobj))
-	{
-		PyErr_Format(PyExc_TypeError, "%s::cancel: args(controllerID|int or \"Movement\"|str) error!", pobj->scriptName());
-		PyErr_PrintEx(0);
-		return 0;
-	}
+	if (!args.parse(script::sig::cancelController, &pyargobj))
+		return nullptr;
 	
 	if(pyargobj == NULL)
 	{
 		PyErr_Format(PyExc_TypeError, "%s::cancel: args(controllerID|int or \"Movement\"|str) error!", pobj->scriptName());
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	if(PyUnicode_Check(pyargobj))
 	{
-		if (strcmp(PyUnicode_AsUTF8AndSize(pyargobj, NULL), "Movement") == 0)
+		if (PyUnicode_CompareWithASCIIString(pyargobj, "Movement") == 0)
 		{
 			pobj->stopMove();
 		}
 		else
 		{
 			PyErr_Format(PyExc_TypeError, "%s::cancel: args not is \"Movement\"!", pobj->scriptName());
-			PyErr_PrintEx(0);
-			return 0;
+			return nullptr;
 		}
 
 		S_Return;
@@ -2191,11 +2160,11 @@ PyObject* Entity::__py_pyCancelController(PyObject* self, PyObject* args)
 		if(!PyLong_Check(pyargobj))
 		{
 			PyErr_Format(PyExc_TypeError, "%s::cancel: args(controllerID|int) error!", pobj->scriptName());
-			PyErr_PrintEx(0);
-			return 0;
+			return nullptr;
 		}
 
-		id = PyLong_AsLong(pyargobj);
+		if (PyLong_AsUInt32(pyargobj, &id) < 0)
+			return nullptr;
 	}
 
 	// 只要是属于移动控制器的范畴，就应该走stopMove()，以避免多种方式的存在引发调用上的歧议
@@ -2262,39 +2231,21 @@ int Entity::pySetPosition(PyObject *value)
 		return -1;
 	}
 
-	if(isDestroyed())	
+	if(isDestroyed())
 	{
-		PyErr_Format(PyExc_AssertionError, "%s: %d is destroyed!\n",		
-			scriptName(), id());		
-		PyErr_PrintEx(0);
-		return -1;																				
-	}
-
-	if(!script::ScriptVector3::check(value))
+		PyErr_Format(PyExc_AssertionError, "%s: %d is destroyed!\n",
+			scriptName(), id());
 		return -1;
-
-	Position3D pos;
-	script::ScriptVector3::convertPyObjectToVector3(pos, value);
-	position(pos);
-
-	isOnGround_ = false;
-
-	static ENTITY_PROPERTY_UID posuid = 0;
-	if(posuid == 0)
-	{
-		posuid = ENTITY_BASE_PROPERTY_UTYPE_POSITION_XYZ;
-		Network::FixedMessages::MSGInfo* msgInfo =
-					Network::FixedMessages::getSingleton().isFixed("Property::position");
-
-		if(msgInfo != NULL)
-			posuid = msgInfo->msgid;
 	}
 
-	static PropertyDescription positionDescription(posuid, "VECTOR3", "position", ED_FLAG_ALL_CLIENTS, true, DataTypes::getDataType("VECTOR3"), false, "", 0, "", DETAIL_LEVEL_FAR);
-	if(pScriptModule_->usePropertyDescrAlias() && positionDescription.aliasID() == -1)
-		positionDescription.aliasID(ENTITY_BASE_PROPERTY_ALIASID_POSITION_XYZ);
-
-	onDefDataChanged(NULL, &positionDescription, value);
+	// += 等原地操作已由引用向量完成通知，Python 随后的属性写回不应再次广播。
+	if (value == pPyPosition_)
+		return 0;
+	Vector3 parsed;
+	if (!script::ScriptVector3::convertPyObjectToVector3(parsed, value))
+		return -1;
+	if (!isSamePosition(parsed, false))
+		pPyPosition_->setVectorFromPy(parsed);
 	return 0;
 }
 
@@ -2391,84 +2342,20 @@ int Entity::pySetDirection(PyObject *value)
 		return -1;
 	}
 
-	if(isDestroyed())	
+	if(isDestroyed())
 	{
-		PyErr_Format(PyExc_AssertionError, "%s: %d is destroyed!\n",		
-			scriptName(), id());		
-		PyErr_PrintEx(0);
-		return -1;																				
-	}
-
-	if(PySequence_Check(value) <= 0)
-	{
-		PyErr_Format(PyExc_TypeError, "args of direction is must a sequence.");
-		PyErr_PrintEx(0);
+		PyErr_Format(PyExc_AssertionError, "%s: %d is destroyed!\n",
+			scriptName(), id());
 		return -1;
 	}
 
-	Py_ssize_t size = PySequence_Size(value);
-	if(size != 3)
-	{
-		PyErr_Format(PyExc_TypeError, "len(direction) != 3. can't set.");
-		PyErr_PrintEx(0);
+	// += 等原地操作已由引用向量完成通知，Python 随后的属性写回不应再次广播。
+	if (value == pPyDirection_)
+		return 0;
+	Vector3 parsed;
+	if (!script::ScriptVector3::convertPyObjectToVector3(parsed, value))
 		return -1;
-	}
-
-	Direction3D& dir = direction();
-	PyObject* pyItem = PySequence_GetItem(value, 0);
-
-	if(!PyFloat_Check(pyItem))
-	{
-		PyErr_Format(PyExc_TypeError, "args of direction is must a float(curr=%s).", pyItem->ob_type->tp_name);
-		PyErr_PrintEx(0);
-		Py_DECREF(pyItem);
-		return -1;
-	}
-
-	dir.roll(float(PyFloat_AsDouble(pyItem)));
-	Py_DECREF(pyItem);
-
-	pyItem = PySequence_GetItem(value, 1);
-
-	if(!PyFloat_Check(pyItem))
-	{
-		PyErr_Format(PyExc_TypeError, "args of direction is must a float(curr=%s).", pyItem->ob_type->tp_name);
-		PyErr_PrintEx(0);
-		Py_DECREF(pyItem);
-		return -1;
-	}
-
-	dir.pitch(float(PyFloat_AsDouble(pyItem)));
-	Py_DECREF(pyItem);
-
-	pyItem = PySequence_GetItem(value, 2);
-
-	if(!PyFloat_Check(pyItem))
-	{
-		PyErr_Format(PyExc_TypeError, "args of direction is must a float(curr=%s).", pyItem->ob_type->tp_name);
-		PyErr_PrintEx(0);
-		Py_DECREF(pyItem);
-		return -1;
-	}
-
-	dir.yaw(float(PyFloat_AsDouble(pyItem)));
-	Py_DECREF(pyItem);
-
-	static ENTITY_PROPERTY_UID diruid = 0;
-	if(diruid == 0)
-	{
-		diruid = ENTITY_BASE_PROPERTY_UTYPE_DIRECTION_ROLL_PITCH_YAW;
-		Network::FixedMessages::MSGInfo* msgInfo = Network::FixedMessages::getSingleton().isFixed("Property::direction");
-		if(msgInfo != NULL)	
-			diruid = msgInfo->msgid;
-	}
-
-	static PropertyDescription directionDescription(diruid, "VECTOR3", "direction", ED_FLAG_ALL_CLIENTS, true, DataTypes::getDataType("VECTOR3"), false, "", 0, "", DETAIL_LEVEL_FAR);
-	if(pScriptModule_->usePropertyDescrAlias() && directionDescription.aliasID() == -1)
-		directionDescription.aliasID(ENTITY_BASE_PROPERTY_ALIASID_DIRECTION_ROLL_PITCH_YAW);
-
-	onDefDataChanged(NULL, &directionDescription, value);
-
+	pPyDirection_->setVectorFromPy(parsed);
 	return 0;
 }
 
@@ -2497,8 +2384,6 @@ void Entity::onPyPositionChanged()
 {
 	if(this->isDestroyed())
 		return;
-	if (navigationCollider_.blocks())
-		refreshNavigationObstacle();
 
 	isOnGround_ = false;
 
@@ -2519,20 +2404,8 @@ void Entity::onPyPositionChanged()
 
 	onDefDataChanged(NULL, &positionDescription, pPyPosition_);
 
-	if (this->pEntityCoordinateNode())
-	{
-		Entity::bufferCallback(true);
-		this->pEntityCoordinateNode()->update();
-		Entity::bufferCallback(false);
-	}
-
-	// 脚本直接修改 position 已经即时广播坐标，但详情等级仍需进入统一 Witness 队列，
-	// 才能为靠近的观察者补发此前被过滤的属性。
-	markWitnessesVolatileDataDirty();
-	if(!this->isDestroyed() && pWitness_)
-		pWitness_->onOwnerPositionChanged();
-
-	updateLastPos();
+	// 即时同步属性后仍需更新时间戳、坐标节点和 Witness 队列，不能遗漏后续 Tick 的补发。
+	onPositionChanged();
 }
 
 //-------------------------------------------------------------------------------------
@@ -3184,8 +3057,7 @@ PyObject* Entity::pySetViewRadius(float radius, float hyst)
 	{
 		PyErr_Format(PyExc_AssertionError, "%s::setViewRadius: not is real entity(%d).", 
 			scriptName(), id());
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	if (!std::isfinite(radius) || !std::isfinite(hyst) || !std::isfinite(radius + hyst) ||
@@ -3202,9 +3074,6 @@ PyObject* Entity::pySetViewRadius(float radius, float hyst)
 
 PyObject* Entity::__py_pyGetViewFilter(PyObject* self, PyObject* args)
 {
-	if (!PyArg_ParseTuple(args, ":getViewFilter"))
-		return nullptr;
-
 	const auto& filter = static_cast<Entity*>(self)->aoiFilter();
 	if (filter.all() || filter.types().empty())
 		return PyUnicode_FromString(filter.all() ? "all" : "none");
@@ -3224,11 +3093,11 @@ PyObject* Entity::__py_pyGetViewFilter(PyObject* self, PyObject* args)
 	return result.get();
 }
 
-PyObject* Entity::__py_pySetViewFilter(PyObject* self, PyObject* args)
+PyObject* Entity::__py_pySetViewFilter(PyObject* self, const script::Args& args)
 {
 	auto* entity = static_cast<Entity*>(self);
 	PyObject* value;
-	if (!PyArg_ParseTuple(args, "O:setViewFilter", &value))
+	if (!args.parse(script::sig::setViewFilter, &value))
 		return nullptr;
 	if (!entity->isReal() || entity->isDestroyed())
 	{
@@ -3618,39 +3487,12 @@ bool Entity::navigatePathPoints(std::vector<Position3D>& outPaths, const Positio
 PyObject* Entity::pyNavigatePathPoints(PyObject_ptr pyDestination, float maxSearchDistance, int8 layer)
 {
 	Position3D destination;
-
-	if(!PySequence_Check(pyDestination))
-	{
-		PyErr_Format(PyExc_TypeError, "%s::navigatePathPoints: args1(position) not is PySequence!", scriptName());
-		PyErr_PrintEx(0);
-		return 0;
-	}
-
-	if(PySequence_Size(pyDestination) != 3)
-	{
-		PyErr_Format(PyExc_TypeError, "%s::navigatePathPoints: args1(position) invalid!", scriptName());
-		PyErr_PrintEx(0);
-		return 0;
-	}
-
-	// 将坐标信息提取出来
-	script::ScriptVector3::convertPyObjectToVector3(destination, pyDestination);
+	if (!script::ScriptVector3::convertPyObjectToVector3(destination, pyDestination))
+		return nullptr;
 
 	std::vector<Position3D> outPaths;
 	navigatePathPoints(outPaths, destination, maxSearchDistance, layer);
-	
-	PyObject* pyList = PyList_New(outPaths.size());
-
-	int i = 0;
-	std::vector<Position3D>::iterator iter = outPaths.begin();
-	for(; iter != outPaths.end(); ++iter)
-	{
-		script::ScriptVector3 *pos = new script::ScriptVector3(*iter);
-		Py_INCREF(pos);
-		PyList_SET_ITEM(pyList, i++, pos);
-	}
-
-	return pyList;
+	return script::ScriptVector3::toList(outPaths);
 }
 
 //-------------------------------------------------------------------------------------
@@ -3715,36 +3557,19 @@ PyObject* Entity::pyNavigate(PyObject_ptr pyDestination, float velocity, float d
 	{
 		PyErr_Format(PyExc_AssertionError, "%s::navigate: not is real entity(%d).", 
 			scriptName(), id());
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	if(this->isDestroyed())
 	{
 		PyErr_Format(PyExc_AssertionError, "%s::navigate: %d is destroyed!\n",		
 			scriptName(), id());		
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	Position3D destination;
-
-	if(!PySequence_Check(pyDestination))
-	{
-		PyErr_Format(PyExc_TypeError, "%s::navigate: args1(position) not is PySequence!", scriptName());
-		PyErr_PrintEx(0);
-		return 0;
-	}
-
-	if(PySequence_Size(pyDestination) != 3)
-	{
-		PyErr_Format(PyExc_TypeError, "%s::navigate: args1(position) invalid!", scriptName());
-		PyErr_PrintEx(0);
-		return 0;
-	}
-
-	// 将坐标信息提取出来
-	script::ScriptVector3::convertPyObjectToVector3(destination, pyDestination);
+	if (!script::ScriptVector3::convertPyObjectToVector3(destination, pyDestination))
+		return nullptr;
 
 	return PyLong_FromLong(navigate(destination, velocity, distance, maxMoveDistance, 
 		maxDistance, faceMovement > 0, layer, userData));
@@ -3758,27 +3583,19 @@ PyObject* Entity::pyNavigateToDetour(PyObject_ptr pyDestination, float velocity,
 	{
 		PyErr_Format(PyExc_AssertionError, "%s::navigateToDetour: not is real entity(%d).",
 			scriptName(), id());
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	if(this->isDestroyed())
 	{
 		PyErr_Format(PyExc_AssertionError, "%s::navigateToDetour: %d is destroyed!\n",
 			scriptName(), id());
-		PyErr_PrintEx(0);
-		return 0;
-	}
-
-	if(!PySequence_Check(pyDestination) || PySequence_Size(pyDestination) != 3)
-	{
-		PyErr_Format(PyExc_TypeError, "%s::navigateToDetour: args1(position) invalid!", scriptName());
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	Position3D destination;
-	script::ScriptVector3::convertPyObjectToVector3(destination, pyDestination);
+	if (!script::ScriptVector3::convertPyObjectToVector3(destination, pyDestination))
+		return nullptr;
 
 	return PyLong_FromLong(navigate(destination, velocity, distance, maxMoveDistance,
 		maxDistance, faceMovement > 0, layer, userData, true));
@@ -3813,38 +3630,12 @@ bool Entity::getRandomPoints(std::vector<Position3D>& outPoints, const Position3
 PyObject* Entity::pyGetRandomPoints(PyObject_ptr pyCenterPos, float maxRadius, uint32 maxPoints, int8 layer)
 {
 	Position3D centerPos;
-
-	if (!PySequence_Check(pyCenterPos))
-	{
-		PyErr_Format(PyExc_TypeError, "%s::getRandomPoints: args1(position) not is PySequence!", scriptName());
-		PyErr_PrintEx(0);
-		return 0;
-	}
-
-	if (PySequence_Size(pyCenterPos) != 3)
-	{
-		PyErr_Format(PyExc_TypeError, "%s::getRandomPoints: args1(position) invalid!", scriptName());
-		PyErr_PrintEx(0);
-		return 0;
-	}
-
-	// 将坐标信息提取出来
-	script::ScriptVector3::convertPyObjectToVector3(centerPos, pyCenterPos);
+	if (!script::ScriptVector3::convertPyObjectToVector3(centerPos, pyCenterPos))
+		return nullptr;
 
 	std::vector<Position3D> outPoints;
 	getRandomPoints(outPoints, centerPos, maxRadius, maxPoints, layer);
-	
-	PyObject* pyList = PyList_New(outPoints.size());
-
-	int i = 0;
-	std::vector<Position3D>::iterator iter = outPoints.begin();
-	for (; iter != outPoints.end(); ++iter)
-	{
-		script::ScriptVector3 *pos = new script::ScriptVector3(*iter);
-		PyList_SET_ITEM(pyList, i++, pos);
-	}
-
-	return pyList;
+	return script::ScriptVector3::toList(outPoints);
 }
 
 //-------------------------------------------------------------------------------------
@@ -3875,36 +3666,19 @@ PyObject* Entity::pyMoveToPoint(PyObject_ptr pyDestination, float velocity, floa
 	{
 		PyErr_Format(PyExc_AssertionError, "%s::moveToPoint: not is real entity(%d).", 
 			scriptName(), id());
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	if(this->isDestroyed())
 	{
 		PyErr_Format(PyExc_AssertionError, "%s::moveToPoint: %d is destroyed!\n",		
 			scriptName(), id());		
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	Position3D destination;
-
-	if(!PySequence_Check(pyDestination))
-	{
-		PyErr_Format(PyExc_TypeError, "%s::moveToPoint: args1(position) not is PySequence!", scriptName());
-		PyErr_PrintEx(0);
-		return 0;
-	}
-
-	if(PySequence_Size(pyDestination) != 3)
-	{
-		PyErr_Format(PyExc_TypeError, "%s::moveToPoint: args1(position) invalid!", scriptName());
-		PyErr_PrintEx(0);
-		return 0;
-	}
-
-	// 将坐标信息提取出来
-	script::ScriptVector3::convertPyObjectToVector3(destination, pyDestination);
+	if (!script::ScriptVector3::convertPyObjectToVector3(destination, pyDestination))
+		return nullptr;
 
 	return PyLong_FromLong(moveToPoint(destination, velocity, distance, userData, faceMovement > 0, moveVertically > 0));
 }
@@ -3930,25 +3704,22 @@ uint32 Entity::moveToEntity(ENTITY_ID targetID, float velocity, float distance, 
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Entity::__py_pyMoveToEntity(PyObject* self, PyObject* args)
+PyObject* Entity::__py_pyMoveToEntity(PyObject* self, const script::Args& args)
 {
-	Py_ssize_t currargsSize = PyTuple_Size(args);
 	Entity* pobj = static_cast<Entity*>(self);
 
 	if (!pobj->isReal())
 	{
 		PyErr_Format(PyExc_AssertionError, "%s::MoveToEntity: not is real entity(%d).",
 			pobj->scriptName(), pobj->id());
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	if (pobj->isDestroyed())
 	{
 		PyErr_Format(PyExc_AssertionError, "%s::moveToEntity: %d is destroyed!\n",
 			pobj->scriptName(), pobj->id());
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	ENTITY_ID targetID = 0;
@@ -3956,33 +3727,14 @@ PyObject* Entity::__py_pyMoveToEntity(PyObject* self, PyObject* args)
 	PyObject* userData = NULL, *pyOffset = NULL;
 	int32 faceMovement = 0, moveVertically = 0;
 
-	if (currargsSize == 6)
-	{
-		if (!PyArg_ParseTuple(args, "iffOii", &targetID, &velocity, &distance, &userData, &faceMovement, &moveVertically))
-		{
-			PyErr_Format(PyExc_TypeError, "%s::moveToEntity: args error! entity(%d)",
-				pobj->scriptName(), pobj->id());
-			PyErr_PrintEx(0);
-			return 0;
-		}
-	}
-	else if (currargsSize == 7)
-	{
-		if (!PyArg_ParseTuple(args, "iffOiiO", &targetID, &velocity, &distance, &userData, &faceMovement, &moveVertically, &pyOffset))
-		{
-			PyErr_Format(PyExc_TypeError, "%s::moveToEntity: args error! entity(%d)",
-				pobj->scriptName(), pobj->id());
-			PyErr_PrintEx(0);
-			return 0;
-		}
-	}
+	if (!args.parse(script::sig::moveToEntity, &targetID, &velocity, &distance, &userData,
+		&faceMovement, &moveVertically, &pyOffset))
+		return nullptr;
 
-	Position3D offsetPos;
-	if (pyOffset && pyOffset != Py_None)
-	{
-		// 将坐标信息提取出来
-		script::ScriptVector3::convertPyObjectToVector3(offsetPos, pyOffset);
-	}
+	Position3D offsetPos(0.f, 0.f, 0.f);
+	if (pyOffset && pyOffset != Py_None &&
+		!script::ScriptVector3::convertPyObjectToVector3(offsetPos, pyOffset))
+		return nullptr;
 
 	return PyLong_FromLong(pobj->moveToEntity(targetID, velocity, distance, userData, faceMovement > 0, moveVertically > 0, offsetPos));
 }
@@ -4069,7 +3821,6 @@ float Entity::accelerate(const char* type, float acceleration)
 	{
 		PyErr_Format(PyExc_AssertionError, "%s::accelerate: %d type error! only support[\"Movement\",\"Turn\"]\n",
 			scriptName(), id());
-		PyErr_PrintEx(0);
 		return 0.f;
 	}
 
@@ -4083,19 +3834,18 @@ PyObject* Entity::pyAccelerate(const_charptr type, float acceleration)
 	{
 		PyErr_Format(PyExc_AssertionError, "%s::accelerate: not is real entity(%d).",
 			scriptName(), id());
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	if (this->isDestroyed())
 	{
 		PyErr_Format(PyExc_AssertionError, "%s::accelerate: %d is destroyed!\n",
 			scriptName(), id());
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
-	return PyFloat_FromDouble(accelerate(type, acceleration));
+	const float velocity = accelerate(type, acceleration);
+	return PyErr_Occurred() ? nullptr : PyFloat_FromDouble(velocity);
 }
 
 //-------------------------------------------------------------------------------------
@@ -4127,16 +3877,14 @@ PyObject* Entity::pyAddYawRotator(float yaw, float velocity, PyObject* userData)
 	{
 		PyErr_Format(PyExc_AssertionError, "%s::addYawRotator: not is real entity(%d).",
 			scriptName(), id());
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	if (this->isDestroyed())
 	{
 		PyErr_Format(PyExc_AssertionError, "%s::addYawRotator: %d is destroyed!\n",
 			scriptName(), id());
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	return PyLong_FromLong(addYawRotator(yaw, velocity, userData));
@@ -4212,16 +3960,14 @@ PyObject* Entity::pyDebugView()
 	{
 		PyErr_Format(PyExc_AssertionError, "%s::debugView: not is real entity(%d).", 
 			scriptName(), id());
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	if (!hasFlags(ENTITY_FLAGS_DESTROYING) && this->isDestroyed())
 	{
 		PyErr_Format(PyExc_AssertionError, "%s::debugView: %d is destroyed!\n",		
 			scriptName(), id());		
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	debugView();
@@ -4229,25 +3975,13 @@ PyObject* Entity::pyDebugView()
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Entity::__py_pyEntitiesInView(PyObject* self, PyObject* args)
+PyObject* Entity::__py_pyEntitiesInView(PyObject* self, const script::Args& args)
 {
 	Entity* pobj = static_cast<Entity*>(self);
 
-	int argCount = (int)PyTuple_Size(args);
-	if (argCount > 1)
-	{
-		PyErr_Format(PyExc_TypeError, "%s::entitiesInView(): args error!", pobj->scriptName());
-		PyErr_PrintEx(0);
-		return 0;
-	}
-
-	bool pending = false;
-	if (!PyArg_ParseTuple(args, "|b", &pending))
-	{
-		PyErr_Format(PyExc_TypeError, "%s::entitiesInView(): args error!", pobj->scriptName());
-		PyErr_PrintEx(0);
-		return 0;
-	}
+	unsigned char pending = 0;
+	if (!args.parse(script::sig::entitiesInView, &pending))
+		return nullptr;
 
 	return pobj->entitiesInView(pending);
 }
@@ -4259,16 +3993,14 @@ PyObject* Entity::entitiesInView(bool pending)
 	{
 		PyErr_Format(PyExc_AssertionError, "%s::entitiesInView: not is real entity(%d).",
 			scriptName(), id());
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	if (this->isDestroyed())
 	{
 		PyErr_Format(PyExc_AssertionError, "%s::entitiesInView: %d is destroyed!\n",
 			scriptName(), id());
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	if (!pWitness_)
@@ -4291,17 +4023,15 @@ PyObject* Entity::entitiesInView(bool pending)
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Entity::__py_pyEntitiesInRange(PyObject* self, PyObject* args)
+PyObject* Entity::__py_pyEntitiesInRange(PyObject* self, const script::Args& args)
 {
-	Py_ssize_t currargsSize = PyTuple_Size(args);
 	Entity* pobj = static_cast<Entity*>(self);
 
 	if (!pobj->isReal())
 	{
 		PyErr_Format(PyExc_AssertionError, "%s::entitiesInRange: not is real entity(%d).",
 			pobj->scriptName(), pobj->id());
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	PyObject* pyPosition = NULL, *pyEntityType = NULL;
@@ -4311,71 +4041,15 @@ PyObject* Entity::__py_pyEntitiesInRange(PyObject* self, PyObject* args)
 	{
 		PyErr_Format(PyExc_TypeError, "%s::entitiesInRange: entity(%d) is destroyed!",
 			pobj->scriptName(), pobj->id());
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
-	if (currargsSize == 1)
+	if (!args.parse(script::sig::entitiesInRange, &radius, &pyEntityType, &pyPosition))
+		return nullptr;
+	if (pyEntityType && pyEntityType != Py_None && !PyUnicode_Check(pyEntityType))
 	{
-		if (!PyArg_ParseTuple(args, "f", &radius))
-		{
-			PyErr_Format(PyExc_TypeError, "%s::entitiesInRange: args error! entity(%d)",
-				pobj->scriptName(), pobj->id());
-			PyErr_PrintEx(0);
-			return 0;
-		}
-	}
-	else if (currargsSize == 2)
-	{
-		if (!PyArg_ParseTuple(args, "fO", &radius, &pyEntityType))
-		{
-			PyErr_Format(PyExc_TypeError, "%s::entitiesInRange: args error! entity(%d)",
-				pobj->scriptName(), pobj->id());
-			PyErr_PrintEx(0);
-			return 0;
-		}
-
-		if (pyEntityType && pyEntityType != Py_None && !PyUnicode_Check(pyEntityType))
-		{
-			PyErr_Format(PyExc_TypeError, "%s::entitiesInRange: args(entityType) error! entity(%d)",
-				pobj->scriptName(), pobj->id());
-			PyErr_PrintEx(0);
-			return 0;
-		}
-
-	}
-	else if (currargsSize == 3)
-	{
-		if (!PyArg_ParseTuple(args, "fOO", &radius, &pyEntityType, &pyPosition))
-		{
-			PyErr_Format(PyExc_TypeError, "%s::entitiesInRange: args error! entity(%d)",
-				pobj->scriptName(), pobj->id());
-			PyErr_PrintEx(0);
-			return 0;
-		}
-
-		if (pyEntityType && pyEntityType != Py_None && !PyUnicode_Check(pyEntityType))
-		{
-			PyErr_Format(PyExc_TypeError, "%s::entitiesInRange: args(entityType) error! entity(%d)",
-				pobj->scriptName(), pobj->id());
-			PyErr_PrintEx(0);
-			return 0;
-		}
-
-		if (pyPosition != Py_None && (!PySequence_Check(pyPosition) || PySequence_Size(pyPosition) < 3))
-		{
-			PyErr_Format(PyExc_TypeError, "%s::entitiesInRange: args(position) error! entity(%d)",
-				pobj->scriptName(), pobj->id());
-			PyErr_PrintEx(0);
-			return 0;
-		}
-	}
-	else
-	{
-		PyErr_Format(PyExc_TypeError, "%s::entitiesInRange: args error! entity(%d)",
-			pobj->scriptName(), pobj->id());
-		PyErr_PrintEx(0);
-		return 0;
+		PyErr_SetString(PyExc_TypeError, "entitiesInRange entityType must be a string or None");
+		return nullptr;
 	}
 
 	const char* pEntityType = NULL;
@@ -4384,7 +4058,8 @@ PyObject* Entity::__py_pyEntitiesInRange(PyObject* self, PyObject* args)
 	// 将坐标信息提取出来
 	if (pyPosition && pyPosition != Py_None)
 	{
-		script::ScriptVector3::convertPyObjectToVector3(originpos, pyPosition);
+		if (!script::ScriptVector3::convertPyObjectToVector3(originpos, pyPosition))
+			return nullptr;
 	}
 	else
 	{
@@ -4394,6 +4069,8 @@ PyObject* Entity::__py_pyEntitiesInRange(PyObject* self, PyObject* args)
 	if (pyEntityType && pyEntityType != Py_None)
 	{
 		pEntityType = PyUnicode_AsUTF8AndSize(pyEntityType, NULL);
+		if (!pEntityType)
+			return nullptr;
 	}
 
 	int entityUType = -1;
@@ -4452,67 +4129,29 @@ PyObject* Entity::pyTeleport(PyObject* nearbyMBRef, PyObject* pyposition, PyObje
 	{
 		PyErr_Format(PyExc_AssertionError, "%s::teleport: not is real entity(%d).", 
 			scriptName(), id());
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	if(this->isDestroyed())
 	{
 		PyErr_Format(PyExc_AssertionError, "%s::teleport: %d is destroyed!\n",		
 			scriptName(), id());		
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	Space* currspace = Spaces::findSpace(this->spaceID());
 	if(currspace == NULL || !currspace->isGood())
 	{
 		PyErr_Format(PyExc_Exception, "%s::teleport: %d, current space has been destroyed!\n", scriptName(), id());
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 	
-	if(!PySequence_Check(pyposition) || PySequence_Size(pyposition) != 3)
-	{
-		PyErr_Format(PyExc_Exception, "%s::teleport: %d position not is Sequence!\n", scriptName(), id());
-		PyErr_PrintEx(0);
-		return 0;
-	}
-
-	if(!PySequence_Check(pydirection) || PySequence_Size(pydirection) != 3)
-	{
-		PyErr_Format(PyExc_Exception, "%s::teleport: %d direction not is Sequence!\n", scriptName(), id());
-		PyErr_PrintEx(0);
-		return 0;
-	}
-
 	Position3D pos;
 	Direction3D dir;
+	if (!script::ScriptVector3::convertPyObjectToVector3(pos, pyposition) ||
+		!script::ScriptVector3::convertPyObjectToVector3(dir.dir, pydirection))
+		return nullptr;
 
-	PyObject* pyitem = PySequence_GetItem(pyposition, 0);
-	pos.x = (float)PyFloat_AsDouble(pyitem);
-	Py_DECREF(pyitem);
-
-	pyitem = PySequence_GetItem(pyposition, 1);
-	pos.y = (float)PyFloat_AsDouble(pyitem);
-	Py_DECREF(pyitem);
-
-	pyitem = PySequence_GetItem(pyposition, 2);
-	pos.z = (float)PyFloat_AsDouble(pyitem);
-	Py_DECREF(pyitem);
-
-	pyitem = PySequence_GetItem(pydirection, 0);
-	dir.roll((float)PyFloat_AsDouble(pyitem));
-	Py_DECREF(pyitem);
-
-	pyitem = PySequence_GetItem(pydirection, 1);
-	dir.pitch((float)PyFloat_AsDouble(pyitem));
-	Py_DECREF(pyitem);
-
-	pyitem = PySequence_GetItem(pydirection, 2);
-	dir.yaw((float)PyFloat_AsDouble(pyitem));
-	Py_DECREF(pyitem);
-	
 	teleport(nearbyMBRef, pos, dir);
 	S_Return;
 }

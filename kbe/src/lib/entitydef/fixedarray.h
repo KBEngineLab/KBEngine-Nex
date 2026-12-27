@@ -63,14 +63,14 @@ public:
 	/** 
 		一下为一个list所需的操作接口 
 	*/
-	static PyObject* __py_append(PyObject* self, PyObject* args, PyObject* kwargs);	
-	static PyObject* __py_count(PyObject* self, PyObject* args, PyObject* kwargs);
-	static PyObject* __py_extend(PyObject* self, PyObject* args, PyObject* kwargs);	
-	static PyObject* __py_index(PyObject* self, PyObject* args, PyObject* kwargs);
-	static PyObject* __py_insert(PyObject* self, PyObject* args, PyObject* kwargs);	
-	static PyObject* __py_pop(PyObject* self, PyObject* args, PyObject* kwargs);
-	static PyObject* __py_remove(PyObject* self, PyObject* args, PyObject* kwargs);
-	static PyObject* __py_clear(PyObject* self, PyObject* args, PyObject* kwargs);
+	static PyObject* __py_append(PyObject* self, const script::Args& args);
+	static PyObject* __py_count(PyObject* self, const script::Args& args);
+	static PyObject* __py_extend(PyObject* self, const script::Args& args);
+	static PyObject* __py_index(PyObject* self, const script::Args& args);
+	static PyObject* __py_insert(PyObject* self, const script::Args& args);
+	static PyObject* __py_pop(PyObject* self, const script::Args& args);
+	static PyObject* __py_remove(PyObject* self, const script::Args& args);
+	static PyObject* __py_clear(PyObject* self, PyObject* args);
 
 	bool isSameType(PyObject* pyValue);
 	bool isSameItemType(PyObject* pyValue);

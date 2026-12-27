@@ -1,6 +1,8 @@
 #include "pyscript/pickler.h"
+#include "pyscript/py_binding.h"
 #include "pyscript/pythread_lock.h"
 #include "pyscript/scriptstdouterr.h"
+#include "pyscript/vector3.h"
 #include "python_test_runtime.h"
 
 #include <cstdlib>
@@ -14,6 +16,73 @@ using KBEngine::script::PyThreadStateLock;
 using KBEngine::script::ScriptStdErr;
 using KBEngine::script::ScriptStdOut;
 using KBEngine::script::ScriptStdOutErr;
+
+// 与 Entity 共用绑定模板和签名，验证出错时不会进入定时器逻辑。
+struct TimerTarget : PyObject
+{
+	int calls = 0;
+	PyObject* add(float initial, float repeat, int userArg)
+	{
+		++calls;
+		return PyBool_FromLong(initial == 1.0f && repeat == 2.0f && userArg == 42);
+	}
+};
+
+bool checkBindings()
+{
+	using Binding = KBEngine::script::TypedMethod<&TimerTarget::add, KBEngine::script::sig::addTimer>;
+	TimerTarget target{};
+	PyObject* values[] = {PyFloat_FromDouble(1), PyLong_FromLong(42), PyFloat_FromDouble(2)};
+	PyObject* names = Py_BuildValue("(ss)", "userArg", "repeatOffset");
+	PyObject* result = Binding::call(&target, values, 1, names);
+	const bool mixed = result == Py_True;
+	Py_XDECREF(result);
+	Py_DECREF(names);
+	names = Py_BuildValue("(sss)", "initialOffset", "userArg", "repeatOffset");
+	result = Binding::call(&target, values, 0, names);
+	const bool named = result == Py_True;
+	Py_XDECREF(result);
+	Py_DECREF(names);
+	std::swap(values[1], values[2]);
+	result = Binding::call(&target, values, 3, nullptr);
+	const bool positional = result == Py_True;
+	Py_XDECREF(result);
+	result = Binding::call(&target, values, 2, nullptr);
+	const bool missing = !result && PyErr_ExceptionMatches(PyExc_TypeError);
+	Py_XDECREF(result);
+	PyErr_Clear();
+	names = Py_BuildValue("(s)", "initialOffset");
+	result = Binding::call(&target, values, 2, names);
+	const bool duplicate = !result && PyErr_ExceptionMatches(PyExc_TypeError);
+	Py_XDECREF(result);
+	PyErr_Clear();
+	Py_DECREF(names);
+	for (auto* value : values)
+		Py_DECREF(value);
+	return mixed && named && positional && missing && duplicate && target.calls == 3;
+}
+
+bool checkUnsignedIdentifiers()
+{
+	using KBEngine::script::parseUnsigned;
+	uint32_t cell = 7;
+	uint64_t dbid = 0;
+	PyObject* negative = PyLong_FromLong(-1);
+	PyObject* tooLarge = PyLong_FromUnsignedLongLong(1ULL << 32);
+	PyObject* maximum = PyLong_FromUnsignedLongLong(UINT64_MAX);
+	// 创建失败后脚本可以重试，索引和已有的属性值都不能被错误返回值覆盖。
+	const bool underflow = !parseUnsigned(negative, cell) && PyErr_ExceptionMatches(PyExc_OverflowError) && cell == 7;
+	PyErr_Clear();
+	const bool overflow = !parseUnsigned(tooLarge, cell) && PyErr_ExceptionMatches(PyExc_OverflowError) && cell == 7;
+	PyErr_Clear();
+	const bool typeError = !parseUnsigned(Py_None, cell) && PyErr_ExceptionMatches(PyExc_TypeError) && cell == 7;
+	PyErr_Clear();
+	const bool valid = parseUnsigned(maximum, dbid) && dbid == UINT64_MAX;
+	Py_DECREF(negative);
+	Py_DECREF(tooLarge);
+	Py_DECREF(maximum);
+	return underflow && overflow && typeError && valid;
+}
 
 bool checkStreamRollback()
 {
@@ -36,6 +105,55 @@ bool checkStreamRollback()
 	ScriptStdErr::uninstallScript();
 	ScriptStdOut::uninstallScript();
 	return failed && retry;
+}
+
+bool checkVectorView()
+{
+	using KBEngine::script::ScriptVector3;
+	int changes = 0;
+	ScriptVector3* view = nullptr;
+	bool detachOnChange = false;
+	ScriptVector3::PYVector3ChangedCallback notify = [&] {
+		++changes;
+		if (detachOnChange)
+			view->onLoseRef();
+	};
+	Vector3 position(0.f, 0.f, 0.f);
+	ScriptVector3::installScript(PyImport_AddModule("__main__"), "Vector3");
+	// 两个导航接口共用同一转换路径。列表必须是新建路径点唯一的持有者。
+	PyObject* points = ScriptVector3::toList({position, Vector3(1.f, 2.f, 3.f)});
+	const bool owned = points && PyList_GET_SIZE(points) == 2 &&
+		Py_REFCNT(PyList_GET_ITEM(points, 0)) == 1 && Py_REFCNT(PyList_GET_ITEM(points, 1)) == 1;
+	Py_XDECREF(points);
+	view = new ScriptVector3(&position, &notify);
+	PyObject* globals = PyModule_GetDict(PyImport_AddModule("__main__"));
+	const bool ok = PyDict_SetItemString(globals, "view", view) == 0 && PyRun_SimpleString(R"(
+view.set(z=3, x=1, y=2)
+for op in (lambda: view.set(4, None, 6), lambda: setattr(view, 'x', None)):
+    try:
+        op()
+    except TypeError:
+        pass
+    else:
+        raise AssertionError("invalid coordinate accepted")
+assert view.tuple() == (1., 2., 3.)
+view[1] = 4.
+)") == 0 && changes == 2 && position.x == 1.f && position.y == 4.f && position.z == 3.f;
+	// 模拟转换脚本触发实体销毁：乘法只能修改分离后的副本，不能再写回原坐标。
+	detachOnChange = true;
+	const bool detached = PyRun_SimpleString(R"(
+class Scale:
+    def __float__(self):
+        view.x = 5.
+        return 2.
+view *= Scale()
+assert view.tuple() == (10., 8., 6.)
+view.set(9, 8, 7)
+del view, Scale
+)") == 0 && changes == 3 && position.x == 5.f && position.y == 4.f && position.z == 3.f;
+	Py_DECREF(view);
+	ScriptVector3::uninstallScript();
+	return owned && ok && detached;
 }
 
 bool checkPickle()
@@ -96,15 +214,17 @@ int main(int argc, char** argv)
 
 	const bool modules = Py_Version == PY_VERSION_HEX &&
 		PyRun_SimpleString("import _ctypes, _decimal, _sqlite3, _ssl, _zstd, cProfile, pickle\n") == 0;
+	const bool bindings = modules && checkBindings() && checkUnsignedIdentifiers();
 	const bool pickle = modules && checkPickle();
+	const bool vectorView = pickle && checkVectorView();
 	Pickler::finalise();
 	const bool streams = modules && checkStreamRollback();
 	const bool threads = checkThreadState();
 	const int finalised = Py_FinalizeEx();
-	if (!modules || !pickle || !streams || !threads || finalised != 0)
+	if (!modules || !bindings || !pickle || !vectorView || !streams || !threads || finalised != 0)
 	{
-		std::cerr << "Python " PY_VERSION " modules=" << modules << " pickle=" << pickle
-			<< " streams=" << streams << " threads=" << threads << " finalised=" << finalised << '\n';
+		std::cerr << "Python " PY_VERSION " modules=" << modules << " bindings=" << bindings << " pickle=" << pickle
+			<< " vectorView=" << vectorView << " streams=" << streams << " threads=" << threads << " finalised=" << finalised << '\n';
 		return EXIT_FAILURE;
 	}
 	return EXIT_SUCCESS;

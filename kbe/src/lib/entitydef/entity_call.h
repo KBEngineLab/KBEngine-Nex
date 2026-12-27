@@ -92,7 +92,7 @@ public:
 		Find component-call proxies visible to this call target by component script type; return every matching instance when all is true.
 	*/
 	PyObject* pyGetComponent(const std::string& componentName, bool all);
-	static PyObject* __py_pyGetComponent(PyObject* self, PyObject* args);
+	static PyObject* __py_pyGetComponent(PyObject* self, const script::Args& args);
 
 	/** 
 		通过entity的ID尝试寻找它的实例

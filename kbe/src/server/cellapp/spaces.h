@@ -63,7 +63,7 @@ public:
 
 	// 返回指定空间中的实体集合，键为实体 ID。
 	// Returns entities in a space, keyed by entity ID.
-	static PyObject* __py_EntitiesForSpace(PyObject* self, PyObject* args);
+	static PyObject* __py_EntitiesForSpace(PyObject* self, const script::Args& args);
 	
 	/** 
 		更新所有的space 

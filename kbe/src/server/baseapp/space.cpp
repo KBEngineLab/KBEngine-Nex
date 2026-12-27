@@ -34,9 +34,15 @@ private:
 		KBE_ASSERT(timerID > 0);
 
 		PyObject* pyIndex = PyObject_GetAttrString(pEntity_, "createToCellappIndex");
-		PyObject* pyResult = pEntity_->createCellEntityInNewSpace(pyIndex);
-		Py_XDECREF(pyResult);
+		PyObject* pyResult = pyIndex ? pEntity_->createCellEntityInNewSpace(pyIndex) : nullptr;
 		Py_XDECREF(pyIndex);
+		// 定时器没有 Python 调用方，异常在这里记录，不能泄漏给下一次脚本调用。
+		if (!pyResult)
+		{
+			SCRIPT_ERROR_CHECK();
+		}
+		else
+			Py_DECREF(pyResult);
 	}
 
 	void onRelease(TimerHandle handle, void*) override
@@ -71,8 +77,7 @@ PyObject* Space::pyGetCreateToCellappIndex()
 
 int Space::pySetCreateToCellappIndex(PyObject* value)
 {
-	createToCellappIndex_ = PyLong_AsUnsignedLong(value);
-	return 0;
+	return script::parseUnsigned(value, createToCellappIndex_) ? 0 : -1;
 }
 
 }

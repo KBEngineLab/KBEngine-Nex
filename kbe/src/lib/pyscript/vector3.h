@@ -82,17 +82,17 @@ public:
 	/** 
 		暴漏一些方法 
 	*/
-	static PyObject* __py_pyFlatDistTo(PyObject* self, PyObject* args);
-	static PyObject* __py_pyFlatDistSqrTo(PyObject* self, PyObject* args);
-	static PyObject* __py_pyDistTo(PyObject* self, PyObject* args);
-	static PyObject* __py_pyDistSqrTo(PyObject* self, PyObject* args);
-	static PyObject* __py_pyCross2D(PyObject* self, PyObject* args);
-	static PyObject* __py_pyScale(PyObject* self, PyObject* args);
-	static PyObject* __py_pyDot(PyObject* self, PyObject* args);
+	static PyObject* __py_pyFlatDistTo(PyObject* self, const script::Args& args);
+	static PyObject* __py_pyFlatDistSqrTo(PyObject* self, const script::Args& args);
+	static PyObject* __py_pyDistTo(PyObject* self, const script::Args& args);
+	static PyObject* __py_pyDistSqrTo(PyObject* self, const script::Args& args);
+	static PyObject* __py_pyCross2D(PyObject* self, const script::Args& args);
+	static PyObject* __py_pyScale(PyObject* self, const script::Args& args);
+	static PyObject* __py_pyDot(PyObject* self, const script::Args& args);
 	static PyObject* __py_pyNormalise(PyObject* self, PyObject* args);
 	static PyObject* __py_pyTuple(PyObject* self, PyObject* args);
 	static PyObject* __py_pyList(PyObject* self, PyObject* args);
-	static PyObject* __py_pySet(PyObject* self, PyObject* args);
+	static PyObject* __py_pySet(PyObject* self, const script::Args& args);
 
 	DECLARE_PY_GET_MOTHOD(pyGetVectorLength);
 	DECLARE_PY_GET_MOTHOD(pyGetVectorLengthSquared);
@@ -131,6 +131,7 @@ public:
 		将某个经过check检查过的python对象转换为vector3 
 	*/
 	static bool convertPyObjectToVector3(Vector3& v, PyObject* obj);
+	static PyObject* toList(const std::vector<Vector3>& points);
 
 	/** 
 		设置entitycall的__getEntityFunc函数地址 

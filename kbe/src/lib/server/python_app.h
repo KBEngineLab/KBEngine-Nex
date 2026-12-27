@@ -118,12 +118,12 @@ public:
 		读取脚本层自定义配置。配置存在时按 XML type 转换；不存在时返回 default 或 None。
 		Reads script configuration using the XML type, returning the optional default or None when absent.
 	*/
-	static PyObject* __py_getCustomCfg(PyObject* self, PyObject* args);
+	static PyObject* __py_getCustomCfg(PyObject* self, const script::Args& args);
 
 	/**
 		设置脚本输出类型前缀
 	*/
-	static PyObject* __py_setScriptLogType(PyObject* self, PyObject* args);
+	static PyObject* __py_setScriptLogType(PyObject* self, const script::Args& args);
 
 	/**
 		重新导入所有的脚本
@@ -135,32 +135,32 @@ public:
 	/**
 		通过相对路径获取资源的全路径
 	*/
-	static PyObject* __py_getResFullPath(PyObject* self, PyObject* args);
+	static PyObject* __py_getResFullPath(PyObject* self, const script::Args& args);
 
 	/**
 		通过相对路径判断资源是否存在
 	*/
-	static PyObject* __py_hasRes(PyObject* self, PyObject* args);
+	static PyObject* __py_hasRes(PyObject* self, const script::Args& args);
 
 	/**
 		open文件
 	*/
-	static PyObject* __py_kbeOpen(PyObject* self, PyObject* args);
+	static PyObject* __py_kbeOpen(PyObject* self, const script::Args& args);
 
 	/**
 		列出目录下所有文件
 	*/
-	static PyObject* __py_listPathRes(PyObject* self, PyObject* args);
+	static PyObject* __py_listPathRes(PyObject* self, const script::Args& args);
 
 	/**
 		匹配相对路径获得全路径 
 	*/
-	static PyObject* __py_matchPath(PyObject* self, PyObject* args);
+	static PyObject* __py_matchPath(PyObject* self, const script::Args& args);
 
 	/** Timer操作
 	*/
-	static PyObject* __py_addTimer(PyObject* self, PyObject* args);
-	static PyObject* __py_delTimer(PyObject* self, PyObject* args);
+	static PyObject* __py_addTimer(PyObject* self, const script::Args& args);
+	static PyObject* __py_delTimer(PyObject* self, const script::Args& args);
 
 	static ScriptTimers &scriptTimers() { return scriptTimers_; }
 

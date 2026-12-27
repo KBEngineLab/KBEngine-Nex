@@ -45,11 +45,11 @@ namespace client
 
 //-------------------------------------------------------------------------------------
 CLIENT_ENTITY_METHOD_DECLARE_BEGIN(ClientApp, Entity)
-SCRIPT_METHOD_DECLARE("moveToPoint",				pyMoveToPoint,					METH_VARARGS,				0)
-SCRIPT_METHOD_DECLARE("cancelController",			pyCancelController,				METH_VARARGS,				0)
-SCRIPT_METHOD_DECLARE("isPlayer",					pyIsPlayer,						METH_VARARGS,				0)
-SCRIPT_METHOD_DECLARE("addTimer",					pyAddTimer,						METH_VARARGS,				0)
-SCRIPT_METHOD_DECLARE("delTimer",					pyDelTimer,						METH_VARARGS,				0)
+SCRIPT_TYPED_METHOD("moveToPoint", pyMoveToPoint, moveToPoint)
+SCRIPT_FAST_METHOD("cancelController", __py_pyCancelController)
+SCRIPT_NOARGS_METHOD("isPlayer", pyIsPlayer)
+SCRIPT_TYPED_METHOD("addTimer", pyAddTimer, addTimer)
+SCRIPT_FAST_METHOD("delTimer", __py_pyDelTimer)
 CLIENT_ENTITY_METHOD_DECLARE_END()
 
 SCRIPT_MEMBER_DECLARE_BEGIN(Entity)
@@ -93,6 +93,7 @@ isControlled_(false)
 Entity::~Entity()
 {
 	stopMove();
+	scriptTimers_.cancelAll();
 
 	enterworld_ = false;
 	ENTITY_DECONSTRUCTION(Entity);
@@ -121,7 +122,10 @@ void Entity::pClientApp(ClientObjectBase* p)
 	// owners; otherwise a later callback release can re-enter an Entity with no valid owner.
 	// 移动回调归当前 ClientObject 的定时器集合所有；切换 owner 前取消，避免延迟释放重入无有效 owner 的 Entity。
 	if (pClientApp_ != NULL)
+	{
 		stopMove();
+		scriptTimers_.cancelAll();
+	}
 
 	Py_XINCREF(p);
 	ClientObjectBase* pPrevious = pClientApp_;
@@ -458,12 +462,25 @@ void Entity::writeToDB(void* data, void* extra1, void* extra2)
 }
 
 //-------------------------------------------------------------------------------------
+Entity::VectorView::VectorView(Vector3& value, script::ScriptVector3::PYVector3ChangedCallback changed) :
+	callback(std::move(changed)), vector(new script::ScriptVector3(&value, &callback))
+{
+}
+
+Entity::VectorView::~VectorView()
+{
+	// 外部脚本若持有该对象，只保留坐标快照，不再引用实体内存或触发回调。
+	if (Py_REFCNT(vector) > 1)
+		vector->onLoseRef();
+	Py_DECREF(vector);
+}
+
 int Entity::pySetPosition(PyObject *value)
 {
-	if(!script::ScriptVector3::check(value))
+	if (positionView_ && value == positionView_->vector)
+		return 0;
+	if (!script::ScriptVector3::convertPyObjectToVector3(position(), value))
 		return -1;
-
-	script::ScriptVector3::convertPyObjectToVector3(position(), value);
 	onPositionChanged();
 	return 0;
 }
@@ -471,13 +488,15 @@ int Entity::pySetPosition(PyObject *value)
 //-------------------------------------------------------------------------------------
 PyObject* Entity::pyGetPosition()
 {
-	return new script::ScriptVector3(&position(), NULL);
+	if (!positionView_)
+		positionView_ = std::make_unique<VectorView>(position(), [this] { onPositionChanged(); });
+	return Py_NewRef(positionView_->vector);
 }
 
 //-------------------------------------------------------------------------------------
 void Entity::onPositionChanged()
 {
-	if(isPlayer())
+	if (!pClientApp_ || isDestroyed() || isPlayer())
 		return;
 
 	EventData_PositionChanged eventdata;
@@ -494,32 +513,10 @@ void Entity::onPositionChanged()
 //-------------------------------------------------------------------------------------
 int Entity::pySetDirection(PyObject *value)
 {
-	if(PySequence_Check(value) <= 0)
-	{
-		PyErr_Format(PyExc_TypeError, "args of direction is must a sequence.");
-		PyErr_PrintEx(0);
+	if (directionView_ && value == directionView_->vector)
+		return 0;
+	if (!script::ScriptVector3::convertPyObjectToVector3(direction().dir, value))
 		return -1;
-	}
-
-	Py_ssize_t size = PySequence_Size(value);
-	if(size != 3)
-	{
-		PyErr_Format(PyExc_TypeError, "len(direction) != 3. can't set.");
-		PyErr_PrintEx(0);
-		return -1;
-	}
-
-	Direction3D& dir = direction();
-	PyObject* pyItem = PySequence_GetItem(value, 0);
-	dir.roll(float(PyFloat_AsDouble(pyItem)));
-	Py_DECREF(pyItem);
-	pyItem = PySequence_GetItem(value, 1);
-	dir.pitch(float(PyFloat_AsDouble(pyItem)));
-	Py_DECREF(pyItem);
-	pyItem = PySequence_GetItem(value, 2);
-	dir.yaw(float(PyFloat_AsDouble(pyItem)));
-	Py_DECREF(pyItem);
-
 	onDirectionChanged();
 	return 0;
 }
@@ -527,13 +524,15 @@ int Entity::pySetDirection(PyObject *value)
 //-------------------------------------------------------------------------------------
 PyObject* Entity::pyGetDirection()
 {
-	return new script::ScriptVector3(&direction().dir, NULL);
+	if (!directionView_)
+		directionView_ = std::make_unique<VectorView>(direction().dir, [this] { onDirectionChanged(); });
+	return Py_NewRef(directionView_->vector);
 }
 
 //-------------------------------------------------------------------------------------
 void Entity::onDirectionChanged()
 {
-	if(pyIsPlayer())
+	if (!pClientApp_ || isDestroyed() || isPlayer())
 		return;
 
 	EventData_DirectionChanged eventdata;
@@ -603,7 +602,7 @@ void Entity::onLeaveSpace()
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Entity::__py_pyDestroyEntity(PyObject* self, PyObject* args, PyObject * kwargs)
+PyObject* Entity::__py_pyDestroyEntity(PyObject* self, const script::Args& args)
 {
 	S_Return;
 }
@@ -714,28 +713,12 @@ PyObject* Entity::pyMoveToPoint(PyObject_ptr pyDestination, float velocity, floa
 	{
 		PyErr_Format(PyExc_AssertionError, "%s::moveToPoint: %d is destroyed!\n",		
 			scriptName(), id());		
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	Position3D destination;
-
-	if(!PySequence_Check(pyDestination))
-	{
-		PyErr_Format(PyExc_TypeError, "%s::moveToPoint: args1(position) not is PySequence!", scriptName());
-		PyErr_PrintEx(0);
-		return 0;
-	}
-
-	if(PySequence_Size(pyDestination) != 3)
-	{
-		PyErr_Format(PyExc_TypeError, "%s::moveToPoint: args1(position) invalid!", scriptName());
-		PyErr_PrintEx(0);
-		return 0;
-	}
-
-	// 将坐标信息提取出来
-	script::ScriptVector3::convertPyObjectToVector3(destination, pyDestination);
+	if (!script::ScriptVector3::convertPyObjectToVector3(destination, pyDestination))
+		return nullptr;
 	Py_INCREF(userData);
 
 	return PyLong_FromLong(moveToPoint(destination, velocity, distance, userData, faceMovement > 0, moveVertically > 0));
@@ -801,48 +784,32 @@ void Entity::cancelController(uint32 id)
 }
 
 //-------------------------------------------------------------------------------------
-PyObject* Entity::__py_pyCancelController(PyObject* self, PyObject* args)
+PyObject* Entity::__py_pyCancelController(PyObject* self, const script::Args& args)
 {
-	uint16 currargsSize = (uint16)PyTuple_Size(args);
 	Entity* pobj = static_cast<Entity*>(self);
 
 	uint32 id = 0;
 	PyObject* pyargobj = NULL;
 
-	if(currargsSize != 1)
-	{
-		PyErr_Format(PyExc_AssertionError, "%s::cancel: args require 1 args(controllerID|int or \"Movement\"|str), gived %d! is script[%s].\n",								
-			pobj->scriptName(), currargsSize);														
-																																
-		PyErr_PrintEx(0);																										
-		return 0;																								
-	}
-
-	if(!PyArg_ParseTuple(args, "O", &pyargobj))
-	{
-		PyErr_Format(PyExc_TypeError, "%s::cancel: args(controllerID|int or \"Movement\"|str) error!", pobj->scriptName());
-		PyErr_PrintEx(0);
-		return 0;
-	}
+	if (!args.parse(script::sig::cancelController, &pyargobj))
+		return nullptr;
 	
 	if(pyargobj == NULL)
 	{
 		PyErr_Format(PyExc_TypeError, "%s::cancel: args(controllerID|int or \"Movement\"|str) error!", pobj->scriptName());
-		PyErr_PrintEx(0);
-		return 0;
+		return nullptr;
 	}
 
 	if(PyUnicode_Check(pyargobj))
 	{
-		if (strcmp(PyUnicode_AsUTF8AndSize(pyargobj, NULL), "Movement") == 0)
+		if (PyUnicode_CompareWithASCIIString(pyargobj, "Movement") == 0)
 		{
 			pobj->stopMove();
 		}
 		else
 		{
 			PyErr_Format(PyExc_TypeError, "%s::cancel: args not is \"Movement\"!", pobj->scriptName());
-			PyErr_PrintEx(0);
-			return 0;
+			return nullptr;
 		}
 
 		S_Return;
@@ -852,11 +819,11 @@ PyObject* Entity::__py_pyCancelController(PyObject* self, PyObject* args)
 		if(!PyLong_Check(pyargobj))
 		{
 			PyErr_Format(PyExc_TypeError, "%s::cancel: args(controllerID|int) error!", pobj->scriptName());
-			PyErr_PrintEx(0);
-			return 0;
+			return nullptr;
 		}
 
-		id = PyLong_AsLong(pyargobj);
+		if (PyLong_AsUInt32(pyargobj, &id) < 0)
+			return nullptr;
 	}
 
 	pobj->cancelController(id);
@@ -866,7 +833,7 @@ PyObject* Entity::__py_pyCancelController(PyObject* self, PyObject* args)
 //-------------------------------------------------------------------------------------
 bool Entity::isPlayer()
 {
-	return id() == pClientApp_->entityID();
+	return pClientApp_ && id() == pClientApp_->entityID();
 }
 
 //-------------------------------------------------------------------------------------
@@ -918,17 +885,25 @@ void Entity::callPropertysSetMethods()
 }
 
 //-------------------------------------------------------------------------------------
+ScriptID Entity::scheduleScriptTimer(float delay, float repeat, int32 userArg, TimerHandler* handler)
+{
+	if (!pClientApp_)
+	{
+		PyErr_SetString(PyExc_RuntimeError, "Cannot add a timer without a client owner");
+		return 0;
+	}
+
+	// 和移动、callback 共用客户端时钟，ID 和取消范围仍归当前实体所有。
+	const int hertz = g_componentType == BOTS_TYPE ?
+		g_kbeSrvConfig.gameUpdateHertz() : Config::getSingleton().gameUpdateHertz();
+	return scriptTimers_.addTimer(pClientApp_->timers(), hertz, delay, repeat, userArg, handler);
+}
+
 void Entity::onTimer(ScriptID timerID, int useraAgs)
 {
 	SCOPED_PROFILE(ONTIMER_PROFILE);
-	
-	PyObject* pyResult = PyObject_CallMethod(this, const_cast<char*>("onTimer"),
-		const_cast<char*>("Ii"), timerID, useraAgs);
-
-	if (pyResult != NULL)
-		Py_DECREF(pyResult);
-	else
-		SCRIPT_ERROR_CHECK();
+	CALL_ENTITY_AND_COMPONENTS_METHOD(this, SCRIPT_OBJECT_CALL_ARGS2(pyTempObj,
+		"onTimer", "Ii", timerID, useraAgs, GETERR));
 }
 
 //-------------------------------------------------------------------------------------
