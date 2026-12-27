@@ -119,44 +119,29 @@ bool validateDBIDQueryRequest(const MemoryStream& stream)
 		reader.read(callbackID) && reader.read(dbInterfaceIndex) && reader.empty();
 }
 
-bool validateDBIDCreationForward(const MemoryStream& stream, COMPONENT_ID& sourceID)
+struct DBIDCreationRoute
+{
+	COMPONENT_ID sourceID;
+	COMPONENT_ID targetID;
+	DBID dbid;
+	CALLBACK_ID callbackID;
+	ENTITY_ID entityID;
+};
+
+bool validateDBIDCreationForward(const MemoryStream& stream, DBIDCreationRoute& route)
 {
 	BoundedStreamReader reader(stream);
-	COMPONENT_ID targetID = 0;
 	COMPONENT_ID echoedTargetID = 0;
 	uint16 dbInterfaceIndex = 0;
-	DBID entityDBID = 0;
-	CALLBACK_ID callbackID = 0;
 	bool success = false;
-	ENTITY_ID entityID = 0;
 	bool wasActive = false;
-	if (!reader.read(targetID) || targetID == 0 ||
-		!reader.read(sourceID) || sourceID == 0 ||
-		!reader.read(echoedTargetID) || echoedTargetID != targetID ||
-		!reader.read(dbInterfaceIndex) ||
-		!reader.skipString(ENTITY_TYPE_MAX_LENGTH, false) ||
-		!reader.read(entityDBID) || entityDBID == 0 ||
-		!reader.read(callbackID) || !reader.read(success) ||
-		!reader.read(entityID) || !reader.read(wasActive))
-	{
-		return false;
-	}
-
-	if (success && entityID <= 0)
-		return false;
-
-	if (wasActive)
-	{
-		COMPONENT_ID activeComponentID = 0;
-		ENTITY_ID activeEntityID = 0;
-		if (!reader.read(activeComponentID) || activeComponentID == 0 ||
-			!reader.read(activeEntityID) || activeEntityID <= 0)
-		{
-			return false;
-		}
-	}
-
-	return true;
+	return reader.read(route.targetID) && reader.read(route.sourceID) && route.sourceID != 0 &&
+		reader.read(echoedTargetID) && reader.read(dbInterfaceIndex) &&
+		reader.skipString(ENTITY_TYPE_MAX_LENGTH, false) &&
+		reader.read(route.dbid) && route.dbid != 0 &&
+		reader.read(route.callbackID) && reader.read(success) &&
+		reader.read(route.entityID) && reader.read(wasActive) &&
+		Security::isValidDBIDCreationForward(route.targetID, echoedTargetID, success, route.entityID, wasActive);
 }
 
 bool validatePendingLoginRequest(const MemoryStream& stream, bool hasExplicitTarget)
@@ -864,141 +849,58 @@ void Baseappmgr::reqCreateEntityAnywhereFromDBIDQueryBestBaseappID(Network::Chan
 //-------------------------------------------------------------------------------------
 void Baseappmgr::reqCreateEntityAnywhereFromDBID(Network::Channel* pChannel, MemoryStream& s) 
 {
-	COMPONENT_ID sourceID = 0;
-	if (!validateDBIDCreationForward(s, sourceID))
-	{
-		WARNING_MSG("Baseappmgr::reqCreateEntityAnywhereFromDBID: rejected malformed or oversized payload.\n");
-		s.done();
-		return;
-	}
-
-	Components::ComponentInfos* cinfos =
-		findBoundComponentSource(pChannel, BASEAPP_TYPE, sourceID);
-	if (cinfos == NULL)
-	{
-		WARNING_MSG(fmt::format("Baseappmgr::reqCreateEntityAnywhereFromDBID: rejected unbound BaseApp componentID={}.\n",
-			sourceID));
-		s.done();
-		return;
-	}
-
-	// 此时肯定是在运行状态中，但有可能在等待创建space
-	// 所以初始化进度没有完成, 在只有一个baseapp的情况下如果这
-	// 里不进行设置将是一个相互等待的状态
-	if(cinfos)
-		cinfos->state = COMPONENT_STATE_RUN;
-
-	COMPONENT_ID targetComponentID = 0;
-	s >> targetComponentID;
-
-	cinfos = Components::getSingleton().findComponent(BASEAPP_TYPE, targetComponentID);
-	if (!isAvailableBaseappTarget(cinfos, true))
-	{
-		Network::Bundle* pBundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
-		ForwardItem* pFI = new AppForwardItem();
-		pFI->pBundle = pBundle;
-		(*pBundle).newMessage(BaseappInterface::createEntityAnywhereFromDBIDOtherBaseapp);
-		(*pBundle).append((char*)s.data() + s.rpos(), (int)s.length());
-		s.done();
-
-		int runstate = -1;
-		if (cinfos)
-			runstate = (int)cinfos->state;
-
-		WARNING_MSG(fmt::format("Baseappmgr::reqCreateEntityAnywhereFromDBID: not found baseapp({}, runstate={}, pChannel={}), message is buffered.\n",
-			targetComponentID, runstate, (cinfos && cinfos->pChannel ? cinfos->pChannel->c_str() : "NULL")));
-
-		pFI->pHandler = NULL;
-		forward_anywhere_baseapp_messagebuffer_.push(pFI);
-		return;
-	}
-	
-	//DEBUG_MSG("Baseappmgr::reqCreateEntityAnywhereFromDBID: %s opsize=%d, selBaseappIdx=%d.\n", 
-	//	pChannel->c_str(), s.opsize(), currentBaseappIndex);
-
-	Network::Bundle* pBundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
-	(*pBundle).newMessage(BaseappInterface::createEntityAnywhereFromDBIDOtherBaseapp);
-
-	(*pBundle).append((char*)s.data() + s.rpos(), (int)s.length());
-	cinfos->pChannel->send(pBundle);
-	s.done();
-
-	// 预先将实体数量增加
-	std::map< COMPONENT_ID, Baseapp >::iterator baseapps_iter = baseapps_.find(targetComponentID);
-	if (baseapps_iter != baseapps_.end())
-	{
-		baseapps_iter->second.incNumEntities();
-	}
+	forwardDBIDCreation(pChannel, s, BaseappInterface::createEntityAnywhereFromDBIDOtherBaseapp);
 }
 
 //-------------------------------------------------------------------------------------
 void Baseappmgr::reqCreateEntityRemotelyFromDBID(Network::Channel* pChannel, MemoryStream& s)
 {
-	COMPONENT_ID sourceID = 0;
-	if (!validateDBIDCreationForward(s, sourceID))
+	forwardDBIDCreation(pChannel, s, BaseappInterface::createEntityRemotelyFromDBIDOtherBaseapp);
+}
+
+void Baseappmgr::forwardDBIDCreation(Network::Channel* pChannel, MemoryStream& s, const Network::MessageHandler& message)
+{
+	DBIDCreationRoute route{};
+	if (!validateDBIDCreationForward(s, route))
 	{
-		WARNING_MSG("Baseappmgr::reqCreateEntityRemotelyFromDBID: rejected malformed or oversized payload.\n");
+		WARNING_MSG("Baseappmgr::forwardDBIDCreation: invalid DBID creation route.\n");
 		s.done();
 		return;
 	}
 
-	Components::ComponentInfos* cinfos =
-		findBoundComponentSource(pChannel, BASEAPP_TYPE, sourceID);
-	if (cinfos == NULL)
+	auto* source = findBoundComponentSource(pChannel, BASEAPP_TYPE, route.sourceID);
+	if (!source)
 	{
-		WARNING_MSG(fmt::format("Baseappmgr::reqCreateEntityRemotelyFromDBID: rejected unbound BaseApp componentID={}.\n",
-			sourceID));
+		WARNING_MSG(fmt::format("Baseappmgr::forwardDBIDCreation: unbound BaseApp {}.\n", route.sourceID));
 		s.done();
 		return;
 	}
 
-	// 此时肯定是在运行状态中，但有可能在等待创建space
-	// 所以初始化进度没有完成, 在只有一个baseapp的情况下如果这
-	// 里不进行设置将是一个相互等待的状态
-	if (cinfos)
-		cinfos->state = COMPONENT_STATE_RUN;
-
-	COMPONENT_ID targetComponentID = 0;
-	s >> targetComponentID;
-
-	cinfos = Components::getSingleton().findComponent(BASEAPP_TYPE, targetComponentID);
-	if (!isAvailableBaseappTarget(cinfos, true))
+	// 单进程初始化时发起方可能正等待自身创建空间，仍允许转发给自己。
+	source->state = COMPONENT_STATE_RUN;
+	auto* target = Components::getSingleton().findComponent(BASEAPP_TYPE, source->uid, route.targetID);
+	auto* bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
+	if (!isAvailableBaseappTarget(target, true))
 	{
-		Network::Bundle* pBundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
-		ForwardItem* pFI = new AppForwardItem();
-		pFI->pBundle = pBundle;
-		(*pBundle).newMessage(BaseappInterface::createEntityRemotelyFromDBIDOtherBaseapp);
-		(*pBundle).append((char*)s.data() + s.rpos(), (int)s.length());
+		// 请求已占用目标的在线记录，不可重选或无限等待。没有脚本回调也需要通知来源。
+		bundle->newMessage(BaseappInterface::onDBIDCreationForwardFailed);
+		(*bundle) << route.entityID << route.dbid << route.callbackID;
+		pChannel->send(bundle);
 		s.done();
-
-		int runstate = -1;
-		if (cinfos)
-			runstate = (int)cinfos->state;
-
-		WARNING_MSG(fmt::format("Baseappmgr::reqCreateEntityRemotelyFromDBID: not found baseapp({}, runstate={}, pChannel={}), message is buffered.\n", 
-			targetComponentID, runstate, (cinfos && cinfos->pChannel ? cinfos->pChannel->c_str() : "NULL")));
-
-		pFI->pHandler = NULL;
-		forward_baseapp_messagebuffer_.push(targetComponentID, pFI);
+		WARNING_MSG(fmt::format("Baseappmgr::forwardDBIDCreation: target {} unavailable, entityID={}.\n",
+			route.targetID, route.entityID));
 		return;
 	}
 
-	//DEBUG_MSG("Baseappmgr::reqCreateEntityRemotelyFromDBID: %s opsize=%d, selBaseappIdx=%d.\n", 
-	//	pChannel->c_str(), s.opsize(), currentBaseappIndex);
-
-	Network::Bundle* pBundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
-	(*pBundle).newMessage(BaseappInterface::createEntityRemotelyFromDBIDOtherBaseapp);
-
-	(*pBundle).append((char*)s.data() + s.rpos(), (int)s.length());
-	cinfos->pChannel->send(pBundle);
+	s.rpos(s.rpos() + sizeof(route.targetID));
+	bundle->newMessage(message);
+	bundle->append(s);
+	target->pChannel->send(bundle);
 	s.done();
 
-	// 预先将实体数量增加
-	std::map< COMPONENT_ID, Baseapp >::iterator baseapps_iter = baseapps_.find(targetComponentID);
-	if (baseapps_iter != baseapps_.end())
-	{
-		baseapps_iter->second.incNumEntities();
-	}
+	auto iter = baseapps_.find(route.targetID);
+	if (iter != baseapps_.end())
+		iter->second.incNumEntities();
 }
 
 //-------------------------------------------------------------------------------------

@@ -136,6 +136,13 @@ bool testMalformedDatabaseRequestsFailClosed()
 			!KBEngine::Security::isValidDatabaseQueryRoute(2, 7, 0) &&
 			!KBEngine::Security::isValidDatabaseQueryRoute(3, 7, 8),
 			"remote DBID creation requires a concrete requester and target") &&
+		require(KBEngine::Security::isValidDBIDCreationForward(7, 7, true, 42, false) &&
+			!KBEngine::Security::isValidDBIDCreationForward(8, 7, true, 42, false) &&
+			!KBEngine::Security::isValidDBIDCreationForward(0, 0, true, 42, false) &&
+			!KBEngine::Security::isValidDBIDCreationForward(7, 7, false, 42, false) &&
+			!KBEngine::Security::isValidDBIDCreationForward(7, 7, true, 0, false) &&
+			!KBEngine::Security::isValidDBIDCreationForward(7, 7, true, 42, true),
+			"only a new entity may be forwarded to its registered owner") &&
 		require(KBEngine::Security::isValidDatabaseQueryMode(0) &&
 			KBEngine::Security::isValidDatabaseQueryMode(1) &&
 			KBEngine::Security::isValidDatabaseQueryMode(2),

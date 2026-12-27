@@ -1990,6 +1990,21 @@ void Baseapp::onCreateEntityAnywhereFromDBIDCallback(Network::Channel* pChannel,
 	handleDBIDQuery(pChannel, s, &BaseappmgrInterface::reqCreateEntityAnywhereFromDBID);
 }
 
+void Baseapp::onDBIDCreationForwardFailed(Network::Channel* pChannel, ENTITY_ID entityID, DBID dbid, CALLBACK_ID callbackID)
+{
+	auto* manager = Components::getSingleton().findComponent(pChannel);
+	if (!Security::isExpectedComponentSource(BASEAPPMGR_TYPE, manager, pChannel) || entityID <= 0 || !dbid)
+		return;
+
+	if (callbackID)
+	{
+		SCOPED_PROFILE(SCRIPTCALL_PROFILE);
+		dispatchDBIDCallback(callbackMgr(), callbackID,
+			CallbackSourceContext::component(BASEAPPMGR_TYPE, manager->cid, pChannel->sessionEpoch()),
+			nullptr, dbid, false);
+	}
+}
+
 //-------------------------------------------------------------------------------------
 void Baseapp::createEntityAnywhereFromDBIDOtherBaseapp(Network::Channel* pChannel, KBEngine::MemoryStream& s)
 {

@@ -185,6 +185,8 @@ public:
 		SERVER_ERROR_CODE failedcode, std::string& code, std::string& loginappCBHost, uint16 loginappCBPort);
 
 protected:
+	void forwardDBIDCreation(Network::Channel* channel, MemoryStream& stream, const Network::MessageHandler& message);
+
 	struct PendingLogin
 	{
 		PendingLogin(COMPONENT_ID loginapp = 0, COMPONENT_ID baseapp = 0) :

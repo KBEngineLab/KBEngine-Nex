@@ -246,6 +246,7 @@ public:
 	*/
 	// 从数据库来的回调
 	void onCreateEntityAnywhereFromDBIDCallback(Network::Channel* pChannel, KBEngine::MemoryStream& s);
+	void onDBIDCreationForwardFailed(Network::Channel* pChannel, ENTITY_ID entityID, DBID dbid, CALLBACK_ID callbackID);
 
 	// 请求在这个进程上创建这个entity
 	void createEntityAnywhereFromDBIDOtherBaseapp(Network::Channel* pChannel, KBEngine::MemoryStream& s);

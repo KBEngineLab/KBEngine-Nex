@@ -149,6 +149,13 @@ inline bool isValidDatabaseQueryRoute(int8 mode, COMPONENT_ID requester, COMPONE
 		(mode != 0 || requester == target);
 }
 
+// DBMgr 已用该目标登记在线记录，转发阶段不能再次选服，也不能转发已在线实体。
+inline bool isValidDBIDCreationForward(COMPONENT_ID target, COMPONENT_ID registeredOwner,
+	bool success, ENTITY_ID entityID, bool wasActive) noexcept
+{
+	return target != 0 && target == registeredOwner && success && entityID > 0 && !wasActive;
+}
+
 }
 }
 
