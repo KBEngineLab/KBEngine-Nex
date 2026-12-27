@@ -3374,6 +3374,8 @@ void Baseapp::createCellEntity(EntityCallAbstract* createToCellEntityCall, Entit
 		}
 	}
 
+	// 序列化会执行 Python，目标空间可能在此期间释放它持有的 Cell 引用。
+	PyObjectPtr target(createToCellEntityCall);
 	Network::Bundle* pBundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
 	(*pBundle).newMessage(CellappInterface::onCreateCellEntityFromBaseapp);
 
@@ -3397,6 +3399,7 @@ void Baseapp::createCellEntity(EntityCallAbstract* createToCellEntityCall, Entit
 	try
 	{
 		pEntity->addCellDataToStream(CELLAPP_TYPE, ED_FLAG_ALL, s);
+		pBundle->append(*s);
 	}
 	catch (MemoryStreamWriteOverflow & err)
 	{
@@ -3405,45 +3408,31 @@ void Baseapp::createCellEntity(EntityCallAbstract* createToCellEntityCall, Entit
 
 		MemoryStream::reclaimPoolObject(s);
 		Network::Bundle::reclaimPoolObject(pBundle);
+		pEntity->onCreateCellFailure();
 		return;
 	}
 
-	(*pBundle).append(*s);
 	MemoryStream::reclaimPoolObject(s);
-	
-	if(createToCellEntityCall->getChannel() == NULL)
+
+	auto* channel = createToCellEntityCall->getChannel();
+	if (!channel || channel->isDestroyed() || channel->condemn())
 	{
 		ERROR_MSG(fmt::format("Baseapp::createCellEntity: not found cellapp(createToCellEntityCall:"
 			"componentID={}, entityID={}), create error!\n",
 			createToCellEntityCall->componentID(), createToCellEntityCall->id()));
 
-		pEntity->onCreateCellFailure();
 		Network::Bundle::reclaimPoolObject(pBundle);
+		pEntity->onCreateCellFailure();
 		return;
 	}
 
-	createToCellEntityCall->getChannel()->send(pBundle);
+	channel->send(pBundle);
 }
 
 //-------------------------------------------------------------------------------------
 void Baseapp::forwardCreateCellEntityToOtherBaseapp(EntityCallAbstract* createToCellEntityCall, Entity* pEntity)
 {
-	Network::Channel* pTargetChannel = createToCellEntityCall->getChannel();
-	Components::ComponentInfos* pTargetInfo =
-		Components::getSingleton().findComponent(BASEAPP_TYPE, createToCellEntityCall->componentID());
-
-	// CELL_VIA_BASE 只能指向已注册 BaseApp 的权威内部 Channel，避免把高权限转发发往伪造连接。
-	// CELL_VIA_BASE must resolve to the authoritative internal Channel of a registered BaseApp.
-	if(pTargetInfo == NULL || pTargetChannel == NULL || pTargetInfo->pChannel != pTargetChannel ||
-		pTargetChannel->isExternal())
-	{
-		ERROR_MSG(fmt::format("Baseapp::forwardCreateCellEntityToOtherBaseapp: invalid target "
-			"BaseApp(componentID={}, entityID={}), create failed.\n",
-			createToCellEntityCall->componentID(), createToCellEntityCall->id()));
-		pEntity->onCreateCellFailure();
-		return;
-	}
-
+	PyObjectPtr target(createToCellEntityCall);
 	Network::Bundle* pBundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
 	pBundle->newMessage(BaseappInterface::onForwardCreateCellEntity);
 
@@ -3460,6 +3449,7 @@ void Baseapp::forwardCreateCellEntityToOtherBaseapp(EntityCallAbstract* createTo
 	try
 	{
 		pEntity->addCellDataToStream(CELLAPP_TYPE, ED_FLAG_ALL, pCellData);
+		pBundle->append(*pCellData);
 	}
 	catch (MemoryStreamWriteOverflow& err)
 	{
@@ -3471,8 +3461,21 @@ void Baseapp::forwardCreateCellEntityToOtherBaseapp(EntityCallAbstract* createTo
 		return;
 	}
 
-	pBundle->append(*pCellData);
 	MemoryStream::reclaimPoolObject(pCellData);
+
+	// 不能跨过序列化持有旧连接；发送前核对目标 BaseApp 的权威内部通道。
+	auto* pTargetChannel = createToCellEntityCall->getChannel();
+	auto* pTargetInfo = Components::getSingleton().findComponent(BASEAPP_TYPE, createToCellEntityCall->componentID());
+	if (!pTargetInfo || !pTargetChannel || pTargetInfo->pChannel != pTargetChannel ||
+		pTargetChannel->isExternal() || pTargetChannel->isDestroyed() || pTargetChannel->condemn())
+	{
+		ERROR_MSG(fmt::format("Baseapp::forwardCreateCellEntityToOtherBaseapp: invalid target "
+			"BaseApp(componentID={}, entityID={}), create failed.\n",
+			createToCellEntityCall->componentID(), createToCellEntityCall->id()));
+		Network::Bundle::reclaimPoolObject(pBundle);
+		pEntity->onCreateCellFailure();
+		return;
+	}
 	pTargetChannel->send(pBundle);
 }
 
