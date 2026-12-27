@@ -305,6 +305,7 @@ public:
 		向dbmgr请求执行一个数据库命令
 	*/
 	static PyObject* __py_executeRawDatabaseCommand(PyObject* self, const script::Args& args);
+	static Components::ComponentInfos* availableDBMgr();
 	static Components::ComponentInfos* requireDBMgr();
 	void onExecuteRawDatabaseCommandCB(Network::Channel* pChannel, KBEngine::MemoryStream& s);
 

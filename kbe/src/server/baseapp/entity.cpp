@@ -237,33 +237,19 @@ void Entity::onDestroy(bool callScript)
 //-------------------------------------------------------------------------------------
 void Entity::eraseEntityLog()
 {
-	// 这里没有使用hasDB()来进行判断
-	// 用户可能destroy( writeToDB = False ), 这个操作会导致hasDB为false， 因此这里
-	// 需要判断dbid是否大于0， 如果大于0则应该要去擦除在线等记录情况.
-	if(this->dbid() > 0)
+	// 跳过存档仍需注销在线记录。onDestroy 可以执行脚本，不能沿用销毁前取得的连接。
+	if (!dbid())
+		return;
+	auto* dbmgr = Baseapp::availableDBMgr();
+	if (!dbmgr)
 	{
-		Network::Bundle* pBundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
-		(*pBundle).newMessage(DbmgrInterface::onEntityOffline);
-		(*pBundle) << this->dbid();
-		(*pBundle) << this->pScriptModule()->getUType();
-		(*pBundle) << g_componentID;
-		(*pBundle) << dbInterfaceIndex();
-
-		Components::COMPONENTS& cts = Components::getSingleton().getComponents(DBMGR_TYPE);
-		Components::ComponentInfos* dbmgrinfos = NULL;
-
-		if(cts.size() > 0)
-			dbmgrinfos = &(*cts.begin());
-
-		if(dbmgrinfos == NULL || dbmgrinfos->pChannel == NULL || dbmgrinfos->cid == 0)
-		{
-			ERROR_MSG("Entity::onDestroy: not found dbmgr!\n");
-			Network::Bundle::reclaimPoolObject(pBundle);
-			return;
-		}
-
-		dbmgrinfos->pChannel->send(pBundle);
+		ERROR_MSG(fmt::format("{}::eraseEntityLog: DBMgr unavailable, id={}, dbid={}.\n", scriptName(), id(), dbid()));
+		return;
 	}
+	auto* bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
+	bundle->newMessage(DbmgrInterface::onEntityOffline);
+	(*bundle) << dbid() << pScriptModule()->getUType() << g_componentID << dbInterfaceIndex();
+	dbmgr->pChannel->send(bundle);
 }
 
 //-------------------------------------------------------------------------------------
@@ -743,22 +729,17 @@ PyObject* Entity::__py_pyDestroyEntity(PyObject* self, const script::Args& args)
 		return nullptr;
 	}
 
-	if(deleteFromDB || writeToDB)
+	// 首次写库尚未回包时，即使不再存档，也没有可用于注销在线记录的 DBID。
+	if (pobj->hasDB() && !pobj->dbid() && (deleteFromDB || writeToDB || pobj->latestWrite_))
 	{
-		// 有可能已经请求了writeToDB但还未返回写入的dbid
-		// 这种情况需要返回给用户一个错误， 用户可以继续尝试这个操作
-		if(pobj->hasDB() && pobj->dbid() == 0)
-		{
-			PyErr_Format(PyExc_AssertionError, "%s::destroy: id:%i has db, current dbid is 0. "
-				"please wait for dbmgr to processing!\n",
-				pobj->scriptName(), pobj->id());
-			return nullptr;
-		}
+		PyErr_Format(PyExc_AssertionError, "%s::destroy: id:%i has db, current dbid is 0. "
+			"please wait for dbmgr to processing!\n", pobj->scriptName(), pobj->id());
+		return nullptr;
 	}
 
 	if (pobj->creatingCell())
 	{
-		if (pobj->hasDB() && (deleteFromDB || writeToDB) && !Baseapp::requireDBMgr())
+		if (pobj->dbid() && !Baseapp::requireDBMgr())
 			return nullptr;
 		WARNING_MSG(fmt::format("{}::destroy(): id={} creating cell! automatic 'destroy' process will begin after 'onGetCell'.\n",
 			pobj->scriptName(), pobj->id()));
@@ -785,12 +766,12 @@ PyObject* Entity::__py_pyDestroyEntity(PyObject* self, const script::Args& args)
 bool Entity::onDestroyEntity(bool deleteFromDB, bool writeToDB)
 {
 	// 进入 destroyEntity 后会从实体表移除，不能等到 onDestroy 再报告已知的断连。
-	if (hasDB() && (deleteFromDB || writeToDB))
+	if (dbid())
 	{
 		auto* dbmgr = Baseapp::requireDBMgr();
 		if (!dbmgr)
 			return false;
-		if (deleteFromDB)
+		if (deleteFromDB && hasDB())
 		{
 			auto* bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
 			bundle->newMessage(DbmgrInterface::removeEntity);
@@ -1875,9 +1856,8 @@ void Entity::onCellWriteToDBCompleted(CALLBACK_ID callbackID, int8 shouldAutoLoa
 		return;
 	}
 
-	auto& managers = Components::getSingleton().getComponents(DBMGR_TYPE);
-	auto* dbmgr = managers.empty() ? nullptr : &managers.front();
-	if (!dbmgr || !dbmgr->cid || !dbmgr->pChannel || dbmgr->pChannel->isDestroyed() || dbmgr->pChannel->condemn() != 0)
+	auto* dbmgr = Baseapp::availableDBMgr();
+	if (!dbmgr)
 	{
 		ERROR_MSG(fmt::format("{}::onCellWriteToDBCompleted({}): not found dbmgr!\n", scriptName(), id()));
 		fail();

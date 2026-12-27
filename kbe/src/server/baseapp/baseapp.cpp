@@ -214,14 +214,18 @@ bool validateEntityCallbackHeader(const MemoryStream& stream)
 }
 }
 
-Components::ComponentInfos* Baseapp::requireDBMgr()
+Components::ComponentInfos* Baseapp::availableDBMgr()
 {
 	auto* info = Components::getSingleton().getDbmgr();
-	if (!info || !info->cid || !info->pChannel || info->pChannel->isDestroyed() || info->pChannel->condemn())
-	{
+	return info && info->cid && info->pChannel && !info->pChannel->isDestroyed() &&
+		!info->pChannel->condemn() ? info : nullptr;
+}
+
+Components::ComponentInfos* Baseapp::requireDBMgr()
+{
+	auto* info = availableDBMgr();
+	if (!info)
 		PyErr_SetString(PyExc_RuntimeError, "DBMgr unavailable");
-		return nullptr;
-	}
 	return info;
 }
 
