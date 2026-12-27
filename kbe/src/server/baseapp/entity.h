@@ -208,7 +208,7 @@ public:
 	/**
 		销毁base内部通知
 	*/
-	void onDestroyEntity(bool deleteFromDB, bool writeToDB);
+	bool onDestroyEntity(bool deleteFromDB, bool writeToDB);
 
 	/** 
 		为一个baseEntity在指定的cell上创建一个cellEntity 

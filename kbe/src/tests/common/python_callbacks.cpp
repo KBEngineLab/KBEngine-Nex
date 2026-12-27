@@ -1,5 +1,6 @@
 #include "entitydef/method.h"
 #include "entitydef/component_lookup.h"
+#include "dbmgr/raw_database_command.h"
 #include "pyscript/py_macros.h"
 #include "server/serverconfig.h"
 #include "server/script_timers.h"
@@ -17,6 +18,44 @@
 namespace
 {
 using namespace KBEngine;
+
+bool checkDatabaseCommand()
+{
+	auto& interfaces = g_kbeSrvConfig.getDBMgr().dbInterfaceInfos;
+	interfaces.emplace_back();
+	std::memcpy(interfaces.back().name, "testPure", sizeof("testPure"));
+	interfaces.back().isPure = true;
+	const size_t index = interfaces.size() - 1;
+	PyObjectPtr sql(PyBytes_FromStringAndSize("a\0b", 3), PyObjectPtr::STEAL_REF);
+	PyObjectPtr name(PyUnicode_FromString("testPure"), PyObjectPtr::STEAL_REF);
+	PyObjectPtr keys(Py_BuildValue("(ss)", "callback", "dbInterfaceName"), PyObjectPtr::STEAL_REF);
+	PyObject* values[] = {sql.get(), PyDict_GetItemString(PyEval_GetBuiltins(), "print"), name.get()};
+	RawDatabaseCommand command;
+	const bool parsed = command.parse({values, 1, keys.get()});
+	interfaces.pop_back();
+	if (!parsed || command.dbInterfaceIndex != index || command.callback != values[1])
+		return false;
+
+	// 不可用的连接不能占用回调 ID，也不能返回 Python 的成功值。
+	PY_CALLBACKMGR callbacks;
+	const auto refs = Py_REFCNT(values[1]);
+	const bool rejected = !command.send(nullptr, callbacks) && PyErr_ExceptionMatches(PyExc_RuntimeError) &&
+		Py_REFCNT(values[1]) == refs;
+	PyErr_Clear();
+
+	MemoryStream stream;
+	command.write(stream, 17);
+	if (stream.length() != RawDatabaseCommand::headerSize + 3)
+		return false;
+	ENTITY_ID entity;
+	uint16 db;
+	COMPONENT_ID component;
+	COMPONENT_TYPE type;
+	CALLBACK_ID callback;
+	stream >> entity >> db >> component >> type >> callback;
+	return rejected && entity == -1 && db == index && component == g_componentID &&
+		type == g_componentType && callback == 17 && stream.readBlobChecked() == std::string("a\0b", 3);
+}
 
 struct TimerProbe : TimerHandler
 {
@@ -291,7 +330,7 @@ int main(int argc, char** argv)
 	initializeTestPython(argv);
 	PyObject* globals = PyModule_GetDict(PyImport_AddModule("__main__"));
 	const bool ok = globals && (timing ? benchmark(globals) :
-		checkClientTimers() && checkTimerCancellation() && checkCallbacks(globals));
+		checkClientTimers() && checkTimerCancellation() && checkDatabaseCommand() && checkCallbacks(globals));
 	if (PyErr_Occurred())
 	{
 		PyErr_PrintEx(0);

@@ -22,6 +22,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "dbmgr.h"
 #include "db_interface/db_query_result.h"
 #include "dbmgr_interface.h"
+#include "raw_database_command.h"
 #include "dbtasks.h"
 #include "account_request_guard.h"
 #include "server/interfaces_payload_guard.h"
@@ -102,9 +103,7 @@ InterfacesHandler* findInterfacesHandlerOrWarn(const char* operation)
 bool validateRawDatabaseCommandStream(MemoryStream& s)
 {
 	const size_t payloadPosition = s.rpos();
-	const size_t fixedHeaderSize = sizeof(ENTITY_ID) + sizeof(uint16) +
-		sizeof(COMPONENT_ID) + sizeof(COMPONENT_TYPE) + sizeof(CALLBACK_ID) + sizeof(ArraySize);
-	if (s.length() < fixedHeaderSize)
+	if (s.length() < RawDatabaseCommand::headerSize)
 		return false;
 
 	ENTITY_ID entityID = 0;
@@ -1150,7 +1149,7 @@ void Dbmgr::onEntityOffline(Network::Channel* pChannel, DBID dbid, ENTITY_SCRIPT
 }
 
 //-------------------------------------------------------------------------------------
-void Dbmgr::executeRawDatabaseCommand(Network::Channel* pChannel,
+bool Dbmgr::executeRawDatabaseCommand(Network::Channel* pChannel,
 									  KBEngine::MemoryStream& s)
 {
 	if (!validateRawDatabaseCommandStream(s))
@@ -1158,7 +1157,7 @@ void Dbmgr::executeRawDatabaseCommand(Network::Channel* pChannel,
 		WARNING_MSG(fmt::format("Dbmgr::executeRawDatabaseCommand: rejected truncated payload, remaining={}.\n",
 			s.length()));
 		s.done();
-		return;
+		return false;
 	}
 
 	ENTITY_ID entityID = -1;
@@ -1179,14 +1178,14 @@ void Dbmgr::executeRawDatabaseCommand(Network::Channel* pChannel,
 			sourceComponentType, sourceComponentID,
 			pChannel != NULL ? pChannel->c_str() : "local"));
 		s.done();
-		return;
+		return false;
 	}
 
 	std::string dbInterfaceName;
 	if (!resolveDbInterfaceName("Dbmgr::executeRawDatabaseCommand", dbInterfaceIndex, dbInterfaceName))
 	{
 		s.done();
-		return;
+		return false;
 	}
 
 	if (entityID == -1)
@@ -1196,7 +1195,7 @@ void Dbmgr::executeRawDatabaseCommand(Network::Channel* pChannel,
 		{
 			ERROR_MSG(fmt::format("Dbmgr::executeRawDatabaseCommand: not found pThreadPool(dbInterface={})!\n", dbInterfaceName));
 			s.done();
-			return;
+			return false;
 		}
 
 		pThreadPool->addTask(new DBTaskExecuteRawDatabaseCommand(pChannel ? pChannel->addr() : Network::Address::NONE, s));
@@ -1208,7 +1207,7 @@ void Dbmgr::executeRawDatabaseCommand(Network::Channel* pChannel,
 		{
 			ERROR_MSG(fmt::format("Dbmgr::executeRawDatabaseCommand: not found pBuffered_DBTasks(dbInterface={})!\n", dbInterfaceName));
 			s.done();
-			return;
+			return false;
 		}
 
 		pBuffered_DBTasks->addTask(new DBTaskExecuteRawDatabaseCommandByEntity(pChannel ? pChannel->addr() : Network::Address::NONE, s, entityID));
@@ -1217,70 +1216,27 @@ void Dbmgr::executeRawDatabaseCommand(Network::Channel* pChannel,
 	s.done();
 
 	++numExecuteRawDatabaseCommand_;
+	return true;
 }
 
 //-------------------------------------------------------------------------------------
 PyObject* Dbmgr::__py_executeRawDatabaseCommand(PyObject* self, const script::Args& args)
 {
-	PyObject* pycallback = nullptr;
-	ENTITY_ID eid = -1;
-	const char* data = nullptr;
-	Py_ssize_t size;
-	const char* dbInterfaceName = "default";
-	if (!args.parse(script::sig::executeRawDatabaseCommand, &data, &size, &pycallback, &eid, &dbInterfaceName))
+	RawDatabaseCommand command;
+	if (!command.parse(args))
 		return nullptr;
-	if (pycallback == Py_None)
-		pycallback = nullptr;
-	if (pycallback && !PyCallable_Check(pycallback))
+	auto& app = getSingleton();
+	auto data = MemoryStream::createSmartPoolObj(OBJECTPOOL_POINT);
+	const CALLBACK_ID id = command.callback ? app.callbackMgr().save(command.callback) : 0;
+	command.write(*data->get(), id);
+	if (!app.executeRawDatabaseCommand(nullptr, *data->get()))
 	{
-		PyErr_SetString(PyExc_TypeError, "executeRawDatabaseCommand callback must be callable or None");
+		if (id)
+			app.callbackMgr().take(id);
+		PyErr_SetString(PyExc_RuntimeError, "executeRawDatabaseCommand: unable to queue command");
 		return nullptr;
 	}
-	if (!g_kbeSrvConfig.dbInterface(dbInterfaceName))
-	{
-		PyErr_Format(PyExc_TypeError, "executeRawDatabaseCommand: unknown dbInterfaceName '%s'", dbInterfaceName);
-		return nullptr;
-	}
-
-	Dbmgr::getSingleton().executeRawDatabaseCommand(data, (uint32)size, pycallback, eid, dbInterfaceName);
 	S_Return;
-}
-
-//-------------------------------------------------------------------------------------
-void Dbmgr::executeRawDatabaseCommand(const char* datas, uint32 size, PyObject* pycallback, ENTITY_ID eid, const std::string& dbInterfaceName)
-{
-	if (datas == NULL)
-	{
-		ERROR_MSG("KBEngine::executeRawDatabaseCommand: execute error!\n");
-		return;
-	}
-
-	int dbInterfaceIndex = g_kbeSrvConfig.dbInterfaceName2dbInterfaceIndex(dbInterfaceName);
-	if (dbInterfaceIndex < 0)
-	{
-		ERROR_MSG(fmt::format("KBEngine::executeRawDatabaseCommand: not found dbInterface({})!\n",
-			dbInterfaceName));
-
-		return;
-	}
-
-	//INFO_MSG(fmt::format("KBEngine::executeRawDatabaseCommand{}:{}.\n", (eid > 0 ? fmt::format("(entityID={})", eid) : ""), datas));
-
-	MemoryStream* pMemoryStream = MemoryStream::createPoolObject(OBJECTPOOL_POINT);
-	(*pMemoryStream) << eid;
-	(*pMemoryStream) << (uint16)dbInterfaceIndex;
-	(*pMemoryStream) << componentID_ << componentType_;
-
-	CALLBACK_ID callbackID = 0;
-
-	if (pycallback && PyCallable_Check(pycallback))
-		callbackID = callbackMgr().save(pycallback);
-
-	(*pMemoryStream) << callbackID;
-	(*pMemoryStream) << size;
-	(*pMemoryStream).append(datas, size);
-	executeRawDatabaseCommand(NULL, *pMemoryStream);
-	MemoryStream::reclaimPoolObject(pMemoryStream);
 }
 
 //-------------------------------------------------------------------------------------

@@ -20,6 +20,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 
 
 #include "baseapp.h"
+#include "dbmgr/raw_database_command.h"
 #include "db_interface/db_query_result.h"
 #include "server/bounded_stream_reader.h"
 #include "server/client_request_guard.h"
@@ -136,15 +137,15 @@ int entityDBInterfaceIndex(const std::string& name)
 	return info->index;
 }
 
-Components::ComponentInfos* requireDBMgr()
+Network::Channel* requireBaseAppMgr()
 {
-	auto* info = Components::getSingleton().getDbmgr();
-	if (!info || !info->cid || !info->pChannel || info->pChannel->isDestroyed() || info->pChannel->condemn())
+	auto* channel = Components::getSingleton().getBaseappmgrChannel();
+	if (!channel || channel->isDestroyed() || channel->condemn())
 	{
-		PyErr_SetString(PyExc_RuntimeError, "DBMgr unavailable");
+		PyErr_SetString(PyExc_RuntimeError, "BaseAppMgr unavailable");
 		return nullptr;
 	}
-	return info;
+	return channel;
 }
 
 bool validateDBIDCallbackHeader(const MemoryStream& stream, bool hasSourceComponent)
@@ -198,6 +199,17 @@ bool validateEntityCallbackHeader(const MemoryStream& stream)
 		reader.read(entityID) && entityID > 0 && reader.read(componentID) && componentID > 0 &&
 		reader.empty();
 }
+}
+
+Components::ComponentInfos* Baseapp::requireDBMgr()
+{
+	auto* info = Components::getSingleton().getDbmgr();
+	if (!info || !info->cid || !info->pChannel || info->pChannel->isDestroyed() || info->pChannel->condemn())
+	{
+		PyErr_SetString(PyExc_RuntimeError, "DBMgr unavailable");
+		return nullptr;
+	}
+	return info;
 }
 
 // 创建一个用于生成实体的字典，包含了实体所有的持久化属性和数据
@@ -1909,12 +1921,9 @@ bool Baseapp::createEntityAnywhereFromDBID(const char* entityType, DBID dbid, Py
 	const int dbInterfaceIndex = entityDBInterfaceIndex(dbInterfaceName);
 	if (dbInterfaceIndex < 0)
 		return false;
-	Network::Channel* pBaseappmgrChannel = Components::getSingleton().getBaseappmgrChannel();
-	if (!pBaseappmgrChannel || pBaseappmgrChannel->isDestroyed() || pBaseappmgrChannel->condemn())
-	{
-		PyErr_SetString(PyExc_RuntimeError, "createEntityAnywhereFromDBID: BaseAppMgr unavailable");
+	auto* pBaseappmgrChannel = requireBaseAppMgr();
+	if (!pBaseappmgrChannel)
 		return false;
-	}
 
 	uint16 udbInterfaceIndex = dbInterfaceIndex;
 
@@ -2844,24 +2853,14 @@ void Baseapp::restoreSpaceInCell(Entity* pEntity, COMPONENT_ID lostCell)
 		return;
 	}
 	
-	Components::ComponentInfos* pComponents = Components::getSingleton().getCellappmgr();
-	if(pComponents)
+	auto* channel = Components::getSingleton().getCellappmgrChannel();
+	if (!channel || channel->isDestroyed() || channel->condemn())
 	{
-		if(pComponents->pChannel != NULL)
-		{
-			pComponents->pChannel->send(pBundle);
-		}
-		else
-		{
-			ERROR_MSG("Baseapp::restoreSpaceInCell: cellappmgr channel is NULL.\n");
-			Network::Bundle::reclaimPoolObject(pBundle);
-		}
-		
+		ERROR_MSG("Baseapp::restoreSpaceInCell: CellAppMgr unavailable.\n");
+		failCellCreation(pEntity, pBundle);
 		return;
 	}
-	
-	Network::Bundle::reclaimPoolObject(pBundle);
-	ERROR_MSG("Baseapp::restoreSpaceInCell: not found cellappmgr.\n");
+	channel->send(pBundle);
 }
 
 //-------------------------------------------------------------------------------------
@@ -2869,6 +2868,9 @@ bool Baseapp::createEntityAnywhere(const char* entityType, PyObject* params, PyO
 {
 	std::string strInitData;
 	if (!serializeCreateParams(params, strInitData))
+		return false;
+	auto* channel = requireBaseAppMgr();
+	if (!channel)
 		return false;
 	const uint32 initDataLength = static_cast<uint32>(strInitData.size());
 
@@ -2891,24 +2893,7 @@ bool Baseapp::createEntityAnywhere(const char* entityType, PyObject* params, PyO
 
 	(*pBundle) << callbackID;
 
-	Components::ComponentInfos* pComponents = Components::getSingleton().getBaseappmgr();
-	if(pComponents)
-	{
-		if(pComponents->pChannel != NULL)
-		{
-			pComponents->pChannel->send(pBundle);
-		}
-		else
-		{
-			ERROR_MSG("Baseapp::createEntityAnywhere: baseappmgr channel is NULL.\n");
-			Network::Bundle::reclaimPoolObject(pBundle);
-		}
-		
-		return true;
-	}
-
-	Network::Bundle::reclaimPoolObject(pBundle);
-	ERROR_MSG("Baseapp::createEntityAnywhere: not found baseappmgr.\n");
+	channel->send(pBundle);
 	return true;
 }
 
@@ -3120,6 +3105,9 @@ bool Baseapp::createEntityRemotely(const char* entityType, COMPONENT_ID componen
 	std::string strInitData;
 	if (!serializeCreateParams(params, strInitData))
 		return false;
+	auto* channel = requireBaseAppMgr();
+	if (!channel)
+		return false;
 	const uint32 initDataLength = static_cast<uint32>(strInitData.size());
 
 	Network::Bundle* pBundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
@@ -3145,24 +3133,7 @@ bool Baseapp::createEntityRemotely(const char* entityType, COMPONENT_ID componen
 
 	(*pBundle) << callbackID;
 
-	Components::ComponentInfos* pComponents = Components::getSingleton().getBaseappmgr();
-	if (pComponents)
-	{
-		if (pComponents->pChannel != NULL)
-		{
-			pComponents->pChannel->send(pBundle);
-		}
-		else
-		{
-			ERROR_MSG("Baseapp::createEntityRemotely: baseappmgr channel is NULL.\n");
-			Network::Bundle::reclaimPoolObject(pBundle);
-		}
-
-		return true;
-	}
-
-	Network::Bundle::reclaimPoolObject(pBundle);
-	ERROR_MSG("Baseapp::createEntityRemotely: not found baseappmgr.\n");
+	channel->send(pBundle);
 	return true;
 }
 
@@ -3695,75 +3666,10 @@ bool Baseapp::createClientProxies(Proxy* pEntity, Network::Channel* pChannel, bo
 //-------------------------------------------------------------------------------------
 PyObject* Baseapp::__py_executeRawDatabaseCommand(PyObject* self, const script::Args& args)
 {
-	PyObject* pycallback = nullptr;
-	ENTITY_ID eid = -1;
-	const char* data = nullptr;
-	Py_ssize_t size;
-	const char* dbInterfaceName = "default";
-	if (!args.parse(script::sig::executeRawDatabaseCommand, &data, &size, &pycallback, &eid, &dbInterfaceName))
+	RawDatabaseCommand command;
+	if (!command.parse(args) || !command.send(Components::getSingleton().getDbmgr(), getSingleton().callbackMgr()))
 		return nullptr;
-	if (pycallback == Py_None)
-		pycallback = nullptr;
-	if (pycallback && !PyCallable_Check(pycallback))
-	{
-		PyErr_SetString(PyExc_TypeError, "executeRawDatabaseCommand callback must be callable or None");
-		return nullptr;
-	}
-	if (!g_kbeSrvConfig.dbInterface(dbInterfaceName))
-	{
-		PyErr_Format(PyExc_TypeError, "executeRawDatabaseCommand: unknown dbInterfaceName '%s'", dbInterfaceName);
-		return nullptr;
-	}
-
-	Baseapp::getSingleton().executeRawDatabaseCommand(data, (uint32)size, pycallback, eid, dbInterfaceName);
 	S_Return;
-}
-
-//-------------------------------------------------------------------------------------
-void Baseapp::executeRawDatabaseCommand(const char* datas, uint32 size, PyObject* pycallback, ENTITY_ID eid, const std::string& dbInterfaceName)
-{
-	if(datas == NULL)
-	{
-		ERROR_MSG("KBEngine::executeRawDatabaseCommand: execute error!\n");
-		return;
-	}
-
-	Components::ComponentInfos* dbmgrinfos = Components::getSingleton().getDbmgr();
-	if(dbmgrinfos == NULL || dbmgrinfos->pChannel == NULL || dbmgrinfos->cid == 0)
-	{
-		ERROR_MSG("KBEngine::executeRawDatabaseCommand: not found dbmgr!\n");
-		return;
-	}
-
-	int dbInterfaceIndex = g_kbeSrvConfig.dbInterfaceName2dbInterfaceIndex(dbInterfaceName);
-	if (dbInterfaceIndex < 0)
-	{
-		ERROR_MSG(fmt::format("KBEngine::executeRawDatabaseCommand: not found dbInterface({})!\n",
-			dbInterfaceName));
-
-		return;
-	}
-
-	//INFO_MSG(fmt::format("KBEngine::executeRawDatabaseCommand{}:{}.\n", 
-	//	(eid > 0 ? (fmt::format("(entityID={})", eid)) : ""), datas));
-
-	Network::Bundle* pBundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
-	(*pBundle).newMessage(DbmgrInterface::executeRawDatabaseCommand);
-	(*pBundle) << eid;
-	(*pBundle) << (uint16)dbInterfaceIndex;
-	(*pBundle) << componentID_ << componentType_;
-
-	CALLBACK_ID callbackID = 0;
-
-	if(pycallback && PyCallable_Check(pycallback))
-		callbackID = callbackMgr().save(pycallback,
-			CallbackSourceContext::component(DBMGR_TYPE, dbmgrinfos->cid,
-				dbmgrinfos->pChannel->sessionEpoch()));
-
-	(*pBundle) << callbackID;
-	(*pBundle) << size;
-	(*pBundle).append(datas, size);
-	dbmgrinfos->pChannel->send(pBundle);
 }
 
 //-------------------------------------------------------------------------------------

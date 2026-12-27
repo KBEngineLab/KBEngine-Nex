@@ -758,6 +758,8 @@ PyObject* Entity::__py_pyDestroyEntity(PyObject* self, const script::Args& args)
 
 	if (pobj->creatingCell())
 	{
+		if (pobj->hasDB() && (deleteFromDB || writeToDB) && !Baseapp::requireDBMgr())
+			return nullptr;
 		WARNING_MSG(fmt::format("{}::destroy(): id={} creating cell! automatic 'destroy' process will begin after 'onGetCell'.\n",
 			pobj->scriptName(), pobj->id()));
 
@@ -772,55 +774,38 @@ PyObject* Entity::__py_pyDestroyEntity(PyObject* self, const script::Args& args)
 		return nullptr;
 	}
 
-	pobj->onDestroyEntity(deleteFromDB != 0, writeToDB != 0);
+	if (!pobj->onDestroyEntity(deleteFromDB != 0, writeToDB != 0))
+		return nullptr;
 	pobj->destroyEntity();
 
 	S_Return;
 }
 
 //-------------------------------------------------------------------------------------
-void Entity::onDestroyEntity(bool deleteFromDB, bool writeToDB)
+bool Entity::onDestroyEntity(bool deleteFromDB, bool writeToDB)
 {
-	if(deleteFromDB && hasDB())
+	// 进入 destroyEntity 后会从实体表移除，不能等到 onDestroy 再报告已知的断连。
+	if (hasDB() && (deleteFromDB || writeToDB))
 	{
-		Components::COMPONENTS& cts = Components::getSingleton().getComponents(DBMGR_TYPE);
-		Components::ComponentInfos* dbmgrinfos = NULL;
-
-		if(cts.size() > 0)
-			dbmgrinfos = &(*cts.begin());
-
-		if(dbmgrinfos == NULL || dbmgrinfos->pChannel == NULL || dbmgrinfos->cid == 0)
+		auto* dbmgr = Baseapp::requireDBMgr();
+		if (!dbmgr)
+			return false;
+		if (deleteFromDB)
 		{
-			ERROR_MSG(fmt::format("{}::onDestroyEntity({}): writeToDB not found dbmgr!\n", this->scriptName(), this->id()));
-			return;
+			auto* bundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
+			bundle->newMessage(DbmgrInterface::removeEntity);
+			(*bundle) << dbInterfaceIndex() << g_componentID << id() << dbid() << pScriptModule()->getUType();
+			dbmgr->pChannel->send(bundle);
+			hasDB(false);
 		}
-
-		Network::Bundle* pBundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
-		(*pBundle).newMessage(DbmgrInterface::removeEntity);
-		
-		(*pBundle) << this->dbInterfaceIndex();
-		(*pBundle) << g_componentID;
-		(*pBundle) << this->id();
-		(*pBundle) << this->dbid();
-		(*pBundle) << this->pScriptModule()->getUType();
-		dbmgrinfos->pChannel->send(pBundle);
-
-		this->hasDB(false);
-		return;
 	}
 
-	if(writeToDB)
-	{
-		// 这个行为默认会处理
-		// this->writeToDB(NULL);
-	}
-	else
-	{
-		this->hasDB(false);
-	}
+	if (!writeToDB)
+		hasDB(false);
 
 	shouldAutoArchive_ = 0;
 	shouldAutoBackup_ = 0;
+	return true;
 }
 
 //-------------------------------------------------------------------------------------

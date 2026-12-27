@@ -20,6 +20,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 
 
 #include "cellapp.h"
+#include "dbmgr/raw_database_command.h"
 #include "db_interface/db_query_result.h"
 #include "space.h"
 #include "spaces.h"
@@ -1341,77 +1342,13 @@ PyObject* Cellapp::__py_createEntity(PyObject* self, const script::Args& args)
 //-------------------------------------------------------------------------------------
 PyObject* Cellapp::__py_executeRawDatabaseCommand(PyObject* self, const script::Args& args)
 {
-	PyObject* pycallback = nullptr;
-	ENTITY_ID eid = -1;
-	const char* data = nullptr;
-	Py_ssize_t size;
-	const char* dbInterfaceName = "default";
-	if (!args.parse(script::sig::executeRawDatabaseCommand, &data, &size, &pycallback, &eid, &dbInterfaceName))
+	RawDatabaseCommand command;
+	if (!command.parse(args))
 		return nullptr;
-	if (pycallback == Py_None)
-		pycallback = nullptr;
-	if (pycallback && !PyCallable_Check(pycallback))
-	{
-		PyErr_SetString(PyExc_TypeError, "executeRawDatabaseCommand callback must be callable or None");
+	auto& managers = Components::getSingleton().getComponents(DBMGR_TYPE);
+	if (!command.send(managers.empty() ? nullptr : &managers.front(), getSingleton().callbackMgr()))
 		return nullptr;
-	}
-	if (!g_kbeSrvConfig.dbInterface(dbInterfaceName))
-	{
-		PyErr_Format(PyExc_TypeError, "executeRawDatabaseCommand: unknown dbInterfaceName '%s'", dbInterfaceName);
-		return nullptr;
-	}
-
-	Cellapp::getSingleton().executeRawDatabaseCommand(data, (uint32)size, pycallback, eid, dbInterfaceName);
 	S_Return;
-}
-
-//-------------------------------------------------------------------------------------
-void Cellapp::executeRawDatabaseCommand(const char* datas, uint32 size, PyObject* pycallback, ENTITY_ID eid, const std::string& dbInterfaceName)
-{
-	if(datas == NULL)
-	{
-		ERROR_MSG("KBEngine::executeRawDatabaseCommand: execute error!\n");
-		return;
-	}
-
-	Components::COMPONENTS& cts = Components::getSingleton().getComponents(DBMGR_TYPE);
-	Components::ComponentInfos* dbmgrinfos = NULL;
-
-	if(cts.size() > 0)
-		dbmgrinfos = &(*cts.begin());
-
-	if(dbmgrinfos == NULL || dbmgrinfos->pChannel == NULL || dbmgrinfos->cid == 0)
-	{
-		ERROR_MSG("KBEngine::executeRawDatabaseCommand: not found dbmgr!\n");
-		return;
-	}
-
-	int dbInterfaceIndex = g_kbeSrvConfig.dbInterfaceName2dbInterfaceIndex(dbInterfaceName);
-	if (dbInterfaceIndex < 0)
-	{
-		ERROR_MSG(fmt::format("KBEngine::executeRawDatabaseCommand: not found dbInterface({})!\n",
-			dbInterfaceName));
-
-		return;
-	}
-
-	//INFO_MSG(fmt::format("KBEngine::executeRawDatabaseCommand{}:{}.\n", (eid > 0 ? fmt::format("(entityID={})", eid) : ""), datas));
-
-	Network::Bundle* pBundle = Network::Bundle::createPoolObject(OBJECTPOOL_POINT);
-	(*pBundle).newMessage(DbmgrInterface::executeRawDatabaseCommand);
-	(*pBundle) << eid;
-	(*pBundle) << (uint16)dbInterfaceIndex;
-	(*pBundle) << componentID_ << componentType_;
-
-	CALLBACK_ID callbackID = 0;
-
-	if(pycallback && PyCallable_Check(pycallback))
-		callbackID = callbackMgr().save(pycallback);
-
-	(*pBundle) << callbackID;
-	(*pBundle) << size;
-	(*pBundle).append(datas, size);
-	dbmgrinfos->pChannel->send(pBundle);
 }
 
 //-------------------------------------------------------------------------------------
@@ -1511,7 +1448,8 @@ void Cellapp::onExecuteRawDatabaseCommandCB(Network::Channel* pChannel, KBEngine
 	{
 		SCOPED_PROFILE(SCRIPTCALL_PROFILE);
 
-		PyObjectPtr pyfunc = pyCallbackMgr_.take(callbackID);
+		PyObjectPtr pyfunc = pyCallbackMgr_.take(callbackID,
+			CallbackSourceContext::component(DBMGR_TYPE, pChannel->componentID(), pChannel->sessionEpoch()));
 		if(pyfunc != NULL)
 		{
 			PyObject* pyResult = PyObject_CallFunction(pyfunc.get(), 

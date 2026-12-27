@@ -157,7 +157,7 @@ public:
 	/** 网络接口
 		执行数据库查询
 	*/
-	void executeRawDatabaseCommand(Network::Channel* pChannel, KBEngine::MemoryStream& s);
+	bool executeRawDatabaseCommand(Network::Channel* pChannel, KBEngine::MemoryStream& s);
 
 	/** 网络接口
 		某个entity存档
@@ -250,7 +250,6 @@ public:
 		向dbmgr请求执行一个数据库命令
 	*/
 	static PyObject* __py_executeRawDatabaseCommand(PyObject* self, const script::Args& args);
-	void executeRawDatabaseCommand(const char* datas, uint32 size, PyObject* pycallback, ENTITY_ID eid, const std::string& dbInterfaceName);
 	void onExecuteRawDatabaseCommandCB(KBEngine::MemoryStream& s);
 
 	PY_CALLBACKMGR& callbackMgr() { return pyCallbackMgr_; }
