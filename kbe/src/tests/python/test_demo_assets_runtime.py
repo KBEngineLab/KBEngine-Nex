@@ -228,6 +228,70 @@ def verify_demo_teleport(base, snapshot, initial, source, original_route, avatar
     return final, target, route
 
 
+def verify_final_archive(base, avatar_id):
+    # 只创建隔离测试角色，重新按 DBID 加载，区分写库回调与销毁时的实际落库结果。
+    for target, decision, expected in (("component1", False, 1), ("entity", False, 1), ("component1", None, 3)):
+        setup = f"""
+_archive_saved = []
+_archive_calls = []
+_archive_loaded = []
+_archive_test = KBEngine.createEntityLocally('Avatar', dict(
+    name='archive{uuid.uuid4().hex[:8]}', roleType=KBEngine.entities[{avatar_id}].roleType,
+    spaceUType=KBEngine.entities[{avatar_id}].spaceUTypeB, level=1))
+_archive_test.writeToDB(lambda ok, e: _archive_saved.append([ok, e.databaseID]))
+"""
+        base.evaluate(f"exec({setup!r})")
+        saved = wait_until("初始角色存档", lambda: base.evaluate("_archive_saved"), bool)
+        require(saved[0][0] and saved[0][1] > 0, f"初始存档失败：{saved}")
+        dbid = saved[0][1]
+        receiver = "_archive_test" if target == "entity" else "_archive_test.component1"
+        change = f"""
+{receiver}.onPreArchive = lambda: (_archive_calls.append(_archive_test.isDestroyed), {decision!r})[1]
+_archive_test.cellData['level'] = 2
+_archive_test.writeToDB(lambda ok, e: _archive_saved.append([ok, e.databaseID]))
+"""
+        base.evaluate(f"exec({change!r})")
+        saved = wait_until("显式存档回执", lambda: base.evaluate("_archive_saved"), lambda rows: len(rows) == 2)
+        require(saved[1] == [decision is not False, dbid], f"显式存档结果错误：{target}, {saved}")
+        base.evaluate("(_archive_test.cellData.update(level=3), _archive_test.destroy())")
+        require(base.evaluate("_archive_calls") == [False, True], f"{target} 未恰好收到两次归档检查")
+        base.evaluate(f"KBEngine.createEntityFromDBID('Avatar', {dbid}, lambda ref, dbid, active: "
+                      "_archive_loaded.append([ref.id if ref else 0, dbid, active]))")
+        loaded = wait_until("重新加载测试角色", lambda: base.evaluate("_archive_loaded"), bool)
+        eid, actual_id, active = loaded[0]
+        require(eid and actual_id == dbid and not active, f"销毁后在线记录未清理：{loaded}")
+        level = base.evaluate(f"KBEngine.entities[{eid}].cellData['level']")
+        base.evaluate(f"KBEngine.entities[{eid}].destroy(True)")
+        require(level == expected, f"{target} 返回 {decision} 后最终存档错误：{level} != {expected}")
+    base.evaluate("exec('del _archive_test, _archive_loaded, _archive_calls, _archive_saved')")
+    print("DEMO_FINAL_ARCHIVE_PASS", flush=True)
+
+
+def stage_merge_fixture(assets_root, overlay):
+    # 服务端和 Bots 按 entities.xml 的位置加载整套脚本。只在本轮副本增加非持久化字段，
+    # 使完整快照溢出用例不依赖特定版本的对话、技能业务属性，也不改变数据库表。
+    source = assets_root if (assets_root / "entities.xml").is_file() else assets_root / "scripts"
+    for name in ("entities.xml", "plugins.xml"):
+        if (source / name).is_file():
+            shutil.copyfile(source / name, overlay / name)
+    for name in ("entity_defs", "base", "bots", "cell", "common", "data", "db", "interface",
+                 "logger", "login", "plugins", "server_common", "user_type"):
+        if (source / name).is_dir():
+            shutil.copytree(source / name, overlay / name,
+                            ignore=shutil.ignore_patterns(".git", "__pycache__", "*.pyc", "*.pyo"))
+    definition = overlay / "entity_defs/Avatar.def"
+    tree = ET.parse(definition)
+    properties = tree.find("Properties")
+    require(properties is not None, "缺少 Avatar 属性定义")
+    for name, kind in (("mergeTestPayload", "PYTHON"), ("mergeTestMapping", "PY_DICT")):
+        require(properties.find(name) is None, f"测试属性与业务定义冲突：{name}")
+        prop = ET.SubElement(properties, name)
+        set_xml_value(prop, "Type", kind)
+        set_xml_value(prop, "Flags", "CELL_PRIVATE")
+        set_xml_value(prop, "Persistent", "false")
+    tree.write(definition, encoding="utf-8", xml_declaration=True)
+
+
 def verify_demo(entries, run_root, environment, args, output, password):
     sys.path.insert(0, str(args.repository_root / "kbe/tools/server"))
     from pycommon import Define, Machines
@@ -382,6 +446,8 @@ def verify_demo(entries, run_root, environment, args, output, password):
             )
             require(original_route["connected"] and original_route["dbid"] > 0,
                     "传送前角色缺少客户端连接或有效数据库 ID")
+            if args.space_partitioning == "default" and not args.fixed_space_layout:
+                verify_final_archive(consoles[7001], eid)
             if args.boundary_compare_window_ms is None and not args.auto_split_space:
                 final, target, route = verify_demo_teleport(
                     consoles[7001], snapshot, initial, source, original_route, avatar_count,
@@ -773,6 +839,9 @@ def main():
         if partitioning is None:
             partitioning = ET.SubElement(manager, "spacePartitioning")
         set_xml_value(partitioning, "enabled", args.space_partitioning)
+        if args.split_space:
+            # 让事务先超时并回滚，不能把候选 Cell 的进程级租约失效当成准备超时。
+            set_xml_value(partitioning, "preparationTimeoutSeconds", 5)
         if args.handoff_destroy_timer:
             set_xml_value(partitioning, "autoHandoff", "false")
         elif (
@@ -812,6 +881,8 @@ def main():
     if args.fixed_space_layout and args.space_partitioning == "true":
         # 只在这次运行的资源目录中增加无导航映射，不改原 assets。
         (config_path.parents[1] / NO_NAVIGATION_MAPPING).mkdir()
+    if args.merge_space:
+        stage_merge_fixture(args.assets_root, config_path.parents[1])
     components, _ = build_local_cluster_components(
         args.repository_root / "kbe/bin/server", 1, args.cellapp_count
     )

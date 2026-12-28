@@ -193,10 +193,6 @@ else:
         traffic_pos = (position[0], position[1], position[2] + 2000.)
         traffic = c.evaluate(f"KBEngine.createEntity('NPC', {self.space}, {traffic_pos!r}, (0., 0., 0.), {{}}).id")
         wait_for("B 已建立压力测试 NPC 的 Ghost", lambda: b.evaluate(f"{traffic} in KBEngine.entities"), bool)
-        # B 没有读时用另一实体的公共属性填充同一可靠连接，C 随后才处理 FINISH_TARGET。
-        fill = (f"def _fill_copy_queue():\n    entity = KBEngine.entities[{traffic}]\n"
-                "    payload = 'Q' * (96 * 1024)\n"
-                "    for i in range(128):\n        entity.name = payload + str(i)\n_fill_copy_queue()")
         hook = f"""
 from pathlib import Path
 from time import monotonic, sleep
@@ -226,6 +222,10 @@ def _chain_hold(self, key, value):
         deadline = monotonic() + 20
         while not Path({str(resume)!r}).exists() and monotonic() < deadline:
             sleep(.02)
+        entity = KBEngine.entities[{traffic}]
+        payload = 'Q' * (96 * 1024)
+        for i in range(128):
+            entity.name = payload + str(i)
     return _chain_setattr(self, key, value)
 Avatar.__setattr__ = _chain_hold
 """
@@ -233,26 +233,21 @@ Avatar.__setattr__ = _chain_hold
         try:
             b.evaluate(f"setattr({mover}, 'position', {position!r})")
             wait_for("C 已开始接收来自 B 的交接", installed.exists, bool, timeout=12)
-            # 第一次 CHECK 可能早于快照。C 仍在安装时，让 Base 的下一轮 DISPATCH 和 CHECK 先入队。
+            # FINISH_TARGET 才会把 C 的 Ghost 激活为 Real，此时 B 已释放源端。
+            wait_for("B 已释放交接源", lambda: b.evaluate(f"{mover}.base is None"), bool, timeout=8)
             counter = "KBEngine.getWatcher('root/network/messages/Cellapp::onCellHandoff/sentCount')"
             sent = self.base.evaluate(counter)
-            wait_for("Base 已重发本轮目标检查", lambda: self.base.evaluate(counter),
+            wait_for("Base 已重发本轮目标确认", lambda: self.base.evaluate(counter),
                      lambda count: count >= sent + 2, timeout=6)
-            # 暂停 Base 让 C 完成安装，再暂停 C；此时放行 Base 就能让 B 提交，C 仍不能排首份快照。
-            with ExitStack() as slow_peer:
-                with ExitStack() as gates:
-                    with pause_console(self.base, output, "chain-base"):
-                        resume.touch()
-                        require(c.evaluate(f"{mover}.isReal()"), "C 未安装 Real")
-                        gates.enter_context(pause_console(c, output, "chain-target", on_resume=fill))
-                    wait_for("B 已释放交接源", lambda: b.evaluate(f"{mover}.base is None"), bool, timeout=8)
-                    # 跨过占位查询周期，A、B 和 Bots 均继续处理消息。
-                    time.sleep(5.5)
-                    require(a.evaluate(f"any(p.id == {self.mover} for p in KBEngine.entities[{self.observer}].entitiesInView())")
-                            and self.bots.evaluate(f"any(app.entities.get({self.mover}) is _entry_object "
-                                                   "for app in KBEngine.bots.values())"),
-                            "C 恢复前 A 上的观察者已失去原对象")
-                    slow_peer.enter_context(pause_console(b, output, "chain-slow-peer"))
+            # 跨过占位查询周期后，先暂停 B，再让 C 在返回激活回调前填充连接并发送首份快照。
+            time.sleep(5.5)
+            require(a.evaluate(f"any(p.id == {self.mover} for p in KBEngine.entities[{self.observer}].entitiesInView())")
+                    and self.bots.evaluate(f"any(app.entities.get({self.mover}) is _entry_object "
+                                           "for app in KBEngine.bots.values())"),
+                    "C 恢复前 A 上的观察者已失去原对象")
+            with pause_console(b, output, "chain-slow-peer"):
+                resume.touch()
+                require(c.evaluate(f"{mover}.isReal()"), "C 未安装 Real")
                 calls = wait_for("B 仍暂停时 A 收到 C 的进入回调广播", lambda: self.bots.evaluate("_entry_calls"),
                                  lambda rows: any(row[0] == 77 for row in rows), timeout=8)
                 self.chain_entry_calls = self.entry_calls + [[77, True, self.split_model_scale]]
@@ -260,7 +255,7 @@ Avatar.__setattr__ = _chain_hold
                 wait_for("新 Real 收到快端首次观察通知", lambda: c.evaluate("_chain_events"),
                          lambda rows: rows == ["entered", True], timeout=5)
                 log = output / "server/logs/logger_cellapp.log"
-                prefix = f"reserved send, entity={self.mover}, peer={middle}, queued="
+                prefix = f"reserved send, entity={self.mover}, peer={middle}, pending="
                 self.slow_peer_bytes = wait_for("B 超过普通 Ghost 发送水位",
                     lambda: max((int(line.split(prefix)[1].rstrip(".")) for line in
                                  log.read_text(encoding="utf-8", errors="replace").splitlines() if prefix in line),
@@ -813,21 +808,22 @@ NPC.onEnteredCell = _merge_enter
     # 属性赋值也会单独序列化；让每个字段低于上限，只在完整交接快照中合计超限。
     payload_bytes = 5_200_000
     cast_key = "merge-overflow"
-    install = (f"_merge_saved_private = ({player}.dialogSession, {player}.pendingSkillCasts)\n"
-               f"{player}.dialogSession = b'M' * {payload_bytes}\n"
-               f"{player}.pendingSkillCasts = {{{cast_key!r}: b'S' * {payload_bytes}}}")
-    restore = (f"{player}.dialogSession, {player}.pendingSkillCasts = _merge_saved_private\n"
+    private_fields = f"{player}.mergeTestPayload, {player}.mergeTestMapping"
+    install = (f"_merge_saved_private = ({private_fields})\n"
+               f"{player}.mergeTestPayload = b'M' * {payload_bytes}\n"
+               f"{player}.mergeTestMapping = {{{cast_key!r}: b'S' * {payload_bytes}}}")
+    restore = (f"{private_fields} = _merge_saved_private\n"
                "del _merge_saved_private")
     far_source.evaluate(f"exec({install!r})")
     try:
         write_sizes = far_source.evaluate(
-            f"[len(__import__('pickle').dumps(v)) for v in ({player}.dialogSession, {player}.pendingSkillCasts)]"
+            f"[len(__import__('pickle').dumps(v)) for v in ({private_fields})]"
         )
         request = merge(original[peer], keeping)
         wait_merge_failed(request, avatar, "full handoff snapshot exceeds MemoryStream size limit", timeout=12)
         require(far_source.evaluate(f"[id({player}), {player}.hasWitness]") == original_source and
                 original_source[1] and base.evaluate(route) == original_route and original_route[1] == client and
-                far_source.evaluate(f"[len({player}.dialogSession), len({player}.pendingSkillCasts[{cast_key!r}])]") ==
+                far_source.evaluate(f"[len({player}.mergeTestPayload), len({player}.mergeTestMapping[{cast_key!r}])]") ==
                 [payload_bytes, payload_bytes],
                 "完整快照溢出后更换了源对象、路由或客户端，或破坏了私有状态")
         log_dir = output / "server/logs"
@@ -841,15 +837,16 @@ NPC.onEnteredCell = _merge_enter
 
         diagnostics = wait_for("源端记录了完整快照的写入溢出", overflow_diagnostics, bool, timeout=5)
         require(len(diagnostics) == 1, "完整快照超限后仍重复尝试迁出")
-        # log4cxx 还可能把同一条诊断写进源进程自己的文件；其他进程和错误不在例外范围内。
+        # 同一条诊断也可能写入源进程日志或标准输出，必须逐一核对来源和完整消息。
+        header, message = diagnostics[0].split(" - ", 1)
         local_log = log_dir / f"cellapp.{peer}.log"
         copies = []
         if local_log.is_file():
-            message = diagnostics[0].split(" - ", 1)[1]
             copies = [line.strip() for line in local_log.read_text(encoding="utf-8", errors="replace").splitlines()
                       if line.lstrip().startswith("ERROR root [") and line.partition(" - ")[2].strip() == message]
             require(len(copies) <= 1, "源进程重复记录了完整快照溢出")
-        expected_server_errors.update(diagnostics + copies)
+        stdout_copy = f"{header.split()[1]}: [ERROR]: {message}"
+        expected_server_errors.update(diagnostics + copies + [stdout_copy])
         print(f"SPACE_MERGE_FULL_HANDOFF_OVERFLOW_PASS space={space} entity={avatar}", flush=True)
     finally:
         far_source.evaluate(f"exec({restore!r})")
@@ -875,12 +872,18 @@ NPC.onEnteredCell = _merge_enter
         return text in manager_log.read_text(encoding="utf-8", errors="replace")
 
     with pause_console(base, output, "merge-oversize-base"):
-        # 等退役端已检查远处 NPC，再增大属性，并在 BaseApp 暂停期间发起玩家越界。
+        # 先确认副本预约已成功且源端在等 Base，不能依赖越界后的自动扫描恰好赶在取消前完成。
+        require(far_source.evaluate(
+            f"(setattr({player}, 'position', {(boundary - 8, y, z)!r}), KBEngine.requestCellHandoff({avatar}))[1]"
+        ), "取消检查前玩家交接未入队")
+        wait_for("取消检查前玩家已等待 Base 放行", lambda: captured_error(
+            far_source, f"KBEngine.requestCellHandoff({avatar})"), lambda err: err and err[0] == "ValueError",
+            timeout=5)
+        # 等退役端已检查远处 NPC，再增大属性，确保超限发生在排空阶段。
         with pause_console(target, output, "merge-oversize-peer"):
             request = merge(original[peer], keeping)
             ready_line = f"merge ready, space={space}, attempt={request['mergeAttempt']}, cellapp={peer}."
             wait_for("退役端完成快照检查", lambda: manager_logged(ready_line), bool, timeout=8)
-            far_source.evaluate(f"setattr(KBEngine.entities[{avatar}], 'position', {(boundary - 8, y, z)!r})")
             set_far_name("'N' * (270 * 1024)")
             require(command("show")["mergeState"] == "preparing", "保留端暂停时意外开始排空")
         cancelling = wait_for("排空取消等待在途玩家交接", lambda: command("show"),

@@ -152,6 +152,9 @@ public:
 	SpaceLayout::State layoutState() const { return layoutState_; }
 	const std::string& layoutError() const { return layoutError_; }
 	bool hasManagedCell() const { return layoutPinned_; }
+	bool canReplaceDefaultLayout() const;
+	uint64 pendingFixedVersion() const { return fixedChange_ ? fixedChange_->version : 0; }
+	uint64 lastLayoutVersion() const { return std::max(layoutVersion_, lastFixedVersion_); }
 	bool isLayoutReplica() const { return layoutReplica_; }
 	bool isPreparingReplacement() const { return replacementTemporary_; }
 	bool isRecoveryTarget() const { return replacedCellApp_ != 0; }
@@ -339,6 +342,15 @@ protected:
 	bool						layoutRemovalPending_ = false;
 	uint64						layoutStarted_ = 0;
 	bool						initialLayoutPending_ = false;
+	bool						defaultLayout_ = false;
+	uint64						lastFixedVersion_ = 0;
+	struct FixedLayoutChange
+	{
+		uint64 version;
+		uint64 previousVersion;
+		SpaceLayout::Layout previous;
+	};
+	std::optional<FixedLayoutChange> fixedChange_;
 	uint8						initialLayoutAttempts_ = 0;
 	uint64						nextInitialLayoutAttempt_ = 0;
 	Network::Address			replacementManagerAddress_;

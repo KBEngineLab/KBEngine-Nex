@@ -175,12 +175,13 @@ bool Cellappmgr::hasCellRunLease(COMPONENT_ID cid, const Network::Channel* chann
 {
 	const auto cell = partitionCellProcesses_.find(cid);
 	return channel && cell != partitionCellProcesses_.end() &&
-		cell->second.session == channel->sessionEpoch() && cell->second.lease.active(leaseTime());
+		cell->second.session == channel->sessionEpoch() &&
+		(!spacePartitioningEnabled() || cell->second.lease.active(leaseTime()));
 }
 
 void Cellappmgr::reqCellRunLease(Network::Channel* channel, uint64 process, uint64 request, uint8 acknowledged)
 {
-	if (!channel || channel->isExternal() || channel->condemn() || acknowledged > 1)
+	if (!spacePartitioningEnabled() || !channel || channel->isExternal() || channel->condemn() || acknowledged > 1)
 		return;
 	const auto cid = channel->componentID();
 	const auto* source = Components::getSingleton().findComponent(CELLAPP_TYPE, cid);
@@ -201,7 +202,7 @@ void Cellappmgr::reqCellRunLease(Network::Channel* channel, uint64 process, uint
 
 void Cellappmgr::checkCellRunLeases()
 {
-	if (partitionCellProcesses_.empty())
+	if (!spacePartitioningEnabled() || partitionCellProcesses_.empty())
 		return;
 	const auto now = leaseTime();
 	for (const auto& [cid, cell] : partitionCellProcesses_)

@@ -1,5 +1,6 @@
 #include "common/memorystream.h"
 #include "server/cell_process_message.h"
+#include "server/cell_run_lease.h"
 
 #include <cstdio>
 #if defined(__linux__)
@@ -16,6 +17,33 @@ bool check(bool condition, const char* name)
 	if (!condition)
 		std::fprintf(stderr, "CELL_PROCESS_TEST_FAIL check=%s\n", name);
 	return condition;
+}
+
+bool testRunLease()
+{
+	CellRunLease legacy;
+	legacy.start(17, 100, false);
+	if (!check(legacy.granted() && legacy.session() == 17 && !legacy.expired(60000) &&
+		!legacy.request(60000), "legacy_authority_bound_to_session"))
+		return false;
+
+	CellRunLease cell;
+	ManagerRunLease manager;
+	cell.start(18, 100, true);
+	const auto first = cell.request(100);
+	if (!check(first && !cell.granted() && manager.renew(first, 101, false) &&
+		!cell.acknowledge(17, first, 102) && cell.acknowledge(18, first, 102), "initial_authorization"))
+		return false;
+
+	// 请求在管理器主线程停顿前发出。延迟回执不能把这段等待时间计入有效期。
+	const auto next = cell.request(1100);
+	if (!check(next && !cell.expired(7100) && manager.renew(next, 7100, true) &&
+		!cell.acknowledge(18, first, 7101) && cell.acknowledge(18, next, 7101), "manager_pause_survived"))
+		return false;
+	return check(cell.expired(1100 + CELL_LEASE_MS) && !cell.request(1100 + CELL_LEASE_MS) &&
+		!manager.renew(next + 1, 7100 + CELL_LEASE_MS, true) &&
+		!manager.replaceable(7100 + CELL_LEASE_MS) && manager.replaceable(7100 + MANAGER_LEASE_MS),
+		"expired_authorization_cannot_be_extended_or_replaced_early");
 }
 
 bool testMessage()
@@ -105,7 +133,7 @@ bool testProcessWatch()
 
 int main()
 {
-	if (!testMessage() || !testProcessWatch())
+	if (!testRunLease() || !testMessage() || !testProcessWatch())
 		return 1;
 	std::puts("CELL_PROCESS_TEST_PASS");
 	return 0;

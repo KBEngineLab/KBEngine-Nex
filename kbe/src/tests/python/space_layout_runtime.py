@@ -69,6 +69,11 @@ def verify_fixed_layout(cells, source_space, enabled, rejection_logged):
         print("SPACE_LAYOUT_DISABLED_PASS", flush=True)
         return {"enabled": False, "creation_rejected": True}, None
 
+    original = wait_for(
+        "默认单区登记", lambda: source.evaluate(f"KBEngine.getSpaceLayout({space_id})"),
+        lambda row: row and row["state"] == "active" and row["resourcesReady"],
+    )
+    require(len(original["cells"]) == 1 and original["ownerCellAppID"] == owner, "缺少属主默认单区")
     bad_layouts = (
         ("X", split_x, owner, owner),
         ("X", min(position[0] for position in positions) - 256.0, owner, others[0]),
@@ -86,12 +91,36 @@ def verify_fixed_layout(cells, source_space, enabled, rejection_logged):
     )
     failed = wait_for(
         "无效目标节点拒绝", lambda: source.evaluate(f"KBEngine.getSpaceLayout({space_id})"),
-        lambda result: result and result["state"] == "failed",
+        lambda result: result and not result["pendingFixedVersion"] and result["error"],
     )
-    require(failed["version"] == rejected_version and "not ready" in failed["error"],
-            "管理器没有返回准确的目标节点拒绝结果")
+    require(failed["state"] == "active" and failed["acceptsEntities"] and
+            failed["version"] == original["version"] < rejected_version and
+            failed["cells"] == original["cells"] and "not ready" in failed["error"],
+            "目标节点拒绝后原单区没有继续服务")
     require(all(cells[cid].evaluate(f"KBEngine.getSpaceLayout({space_id})") is None
                 for cid in others), "被拒绝的布局留下了远端区域")
+
+    # 在同一次脚本调用中让 Real 越过候选边界，确保管理器已受理而属主在 PREPARE 时拒绝。
+    npc = source.evaluate(f"KBEngine.createEntity('NPC', {space_id}, {tuple(positions[0])!r}, "
+                          "(0., 0., 0.), {}).id")
+    try:
+        aborted_version = source.evaluate(
+            f"(KBEngine.setSpaceLayout({space_id}, {specification!r}), "
+            f"setattr(KBEngine.entities[{npc}], 'position', {(split_x + 1., 0., split_z)!r}))[0]"
+        )
+        rolled_back = wait_for(
+            "准备失败后回到原单区", lambda: source.evaluate(f"KBEngine.getSpaceLayout({space_id})"),
+            lambda row: row and not row["pendingFixedVersion"] and row["error"],
+        )
+        require(rolled_back["state"] == "active" and rolled_back["acceptsEntities"] and
+                rolled_back["version"] == original["version"] and rolled_back["cells"] == original["cells"] and
+                "existing Real" in rolled_back["error"] and aborted_version > rejected_version and
+                source.evaluate(f"KBEngine.entities[{npc}].isReal()"), "准备失败后原区或 Real 丢失")
+        wait_for("回收未提交的候选区域",
+                 lambda: all(cells[cid].evaluate(f"KBEngine.getSpaceLayout({space_id})") is None
+                             for cid in others), bool)
+    finally:
+        source.evaluate(f"KBEngine.entities[{npc}].destroy()")
     original_mapping = source.evaluate(f"KBEngine.getSpaceGeometryMapping({space_id})")
     # 只观察引擎实际触发的脚本回调，不替换业务函数或手动调用回调。
     profile = (
@@ -120,9 +149,12 @@ def verify_fixed_layout(cells, source_space, enabled, rejection_logged):
         )
     finally:
         source.evaluate("__import__('sys').setprofile(None)")
-    source.evaluate(f"KBEngine.setSpaceData({space_id}, 'layout_initial', 'initial')")
-    version = source.evaluate(f"KBEngine.setSpaceLayout({space_id}, {specification!r})")
-    require(version > rejected_version, "重试布局没有使用新的版本")
+    # 同一轮提交，保证固定区请求时 SpaceData 的确认仍在路上。
+    version = source.evaluate(
+        f"(KBEngine.setSpaceData({space_id}, 'layout_initial', 'initial'), "
+        f"KBEngine.setSpaceLayout({space_id}, {specification!r}))[1]"
+    )
+    require(version > aborted_version, "重试布局没有使用新的版本")
 
     def layouts():
         return {cid: console.evaluate(f"KBEngine.getSpaceLayout({space_id})")
@@ -135,6 +167,11 @@ def verify_fixed_layout(cells, source_space, enabled, rejection_logged):
                           for value in state.values()),
     )
     first = confirmed[owner]
+    initial_revision = first["resourceRevision"]
+    require(initial_revision == original["resourceRevision"] + 2 and not first["error"] and
+            not first["pendingFixedVersion"], "固定布局切换丢失已提交资源或残留失败状态")
+    error = captured_error(source, f"KBEngine.setSpaceLayout({space_id}, {specification!r})")
+    require(error and error[0] == "RuntimeError", "重复固定布局未被拒绝")
     require(len(first["cells"]) == len(cells), "布局 Cell 数与目标进程数不一致")
     require(len({value["localCellID"] for value in confirmed.values()}) == len(cells),
             "区域编号重复")
@@ -180,7 +217,7 @@ def verify_fixed_layout(cells, source_space, enabled, rejection_logged):
     # 先等管理器返回相应版本，再读取键，避免把合法的异步更新当作缺失数据。
     wait_for(
         "SpaceData 更新版本同步", layouts,
-        lambda state: all(value and value["resourceRevision"] == 1 + len(cells)
+        lambda state: all(value and value["resourceRevision"] == initial_revision + len(cells)
                           for value in state.values()),
     )
     for console in cells.values():
@@ -191,7 +228,7 @@ def verify_fixed_layout(cells, source_space, enabled, rejection_logged):
     cells[others[0]].evaluate(f"KBEngine.delSpaceData({space_id}, 'layout_initial')")
     wait_for(
         "SpaceData 删除版本同步", layouts,
-        lambda state: all(value and value["resourceRevision"] == 2 + len(cells)
+        lambda state: all(value and value["resourceRevision"] == initial_revision + 1 + len(cells)
                           for value in state.values()),
     )
     avatar_positions = source.evaluate(
@@ -202,7 +239,7 @@ def verify_fixed_layout(cells, source_space, enabled, rejection_logged):
     source.evaluate(
         f"KBEngine.addSpaceGeometryMapping({space_id}, None, {original_mapping!r}, True, {{0: 'navmesh.bin'}})"
     )
-    restored_revision = 3 + len(cells)
+    restored_revision = initial_revision + 2 + len(cells)
     wait_for(
         "恢复有效导航", layouts,
         lambda state: all(value and value["state"] == "active" and value["resourcesReady"]
@@ -271,6 +308,7 @@ def verify_fixed_layout(cells, source_space, enabled, rejection_logged):
             "owner_entity": source_space["id"], "version": version,
             "cells": first["cells"], "resources_synchronized": True,
             "rejected_target_version": rejected_version,
+            "rolled_back_version": aborted_version,
             "ready_without_navigation": True, "invalid_navigation_rejected": True,
             "navigation_parameters_synchronized": True,
             "split_x": split_x, "split_z": split_z}, verify_after_logout
@@ -381,8 +419,8 @@ def verify_boundary_ghosts(cells, result, bots, read_client_log, read_cell_log, 
 
         def observation_callbacks():
             prefix = f"Monster::onWitnessed: {monster} isWitnessed="
-            return [line.rsplit(prefix, 1)[1] for line in read_cell_log().splitlines()
-                    if prefix in line and line.endswith(("isWitnessed=0.", "isWitnessed=1."))]
+            return [line.partition(prefix)[2].partition(" - File ")[0]
+                    for line in read_cell_log().splitlines() if prefix in line]
 
         try:
             require(not host.evaluate(
@@ -822,14 +860,14 @@ def verify_rejected_layout_removal(cells, space):
         f"[e.position[0] for e in KBEngine.entitiesForSpace({space_id}).values() if e.isReal()]"
     )
     boundary = max(positions) + 256.0
-    wait_for("待删除 Space 导航加载", lambda: source.evaluate(f"KBEngine.getSpaceLayout({space_id})"),
-             lambda state: state["resourcesReady"])
+    wait_for("待删除 Space 完成默认单区登记", lambda: source.evaluate(f"KBEngine.getSpaceLayout({space_id})"),
+             lambda state: state and state["resourcesReady"] and state["state"] == "active")
     version, immediate = source.evaluate(
         f"(KBEngine.setSpaceLayout({space_id}, ('X', {boundary!r}, {owner}, 999999)), "
         f"KBEngine.entities[{space['id']}].destroySpace(), KBEngine.getSpaceLayout({space_id}))[::2]"
     )
-    require(immediate["version"] == version and immediate["state"] == "preparing",
-            "删除请求在管理器确认前抢占了布局状态")
+    require(immediate["pendingFixedVersion"] == version and immediate["state"] == "active"
+            and not immediate["acceptsEntities"], "等待切换结果的原区未停止接收实体")
     wait_for(
         "布局被拒后的本地 Space 删除",
         lambda: [console.evaluate(f"KBEngine.getSpaceLayout({space_id})") for console in cells.values()],
@@ -864,7 +902,9 @@ def verify_layout_removal(cells, result, base, origin_space, output):
         "源端迁移实体及目标引用准备",
         lambda: origin.evaluate(
             f"({route_key!r} in KBEngine.globalData, "
-            f"all(KBEngine.entities.get(eid) and KBEngine.entities[eid].isReal() for eid in {(first, second)!r}))"
+            f"all(KBEngine.entities.get(eid) and KBEngine.entities[eid].isReal() for eid in {(first, second)!r}), "
+            # 先等 SpawnPoint 的一次性定时器在源区执行，不能把刷怪任务带入正在关闭的目标区。
+            f"any(e.isReal() and getattr(e, 'spawnID', None) == {first} for e in KBEngine.entities.values()))"
         ),
         lambda state: all(state),
     )

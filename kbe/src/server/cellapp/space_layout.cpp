@@ -3,6 +3,7 @@
 #include "../baseapp/baseapp_interface.h"
 #include "../cellappmgr/cellappmgr_interface.h"
 #include "server/component_routing_guard.h"
+#include "server/serverconfig.h"
 #include "server/space_balance.h"
 
 #include <algorithm>
@@ -171,8 +172,15 @@ void Space::pCell(Cell* cell)
 
 bool Space::canChangeSpaceResources() const
 {
-	return !layoutShutdownRequested_ && !layoutRemovalPending_ &&
+	return !layoutShutdownRequested_ && !layoutRemovalPending_ && !fixedChange_ &&
 		(!hasManagedCell() || layoutState_ == SpaceLayout::ACTIVE);
+}
+
+bool Space::canReplaceDefaultLayout() const
+{
+	return defaultLayout_ && layoutState_ == SpaceLayout::ACTIVE && layout_.owner == g_componentID &&
+		layout_.nodes.size() == 1 && !boundaryRevision_ && !fixedChange_ && !split_ && !merge_ &&
+		!pendingRecoveryActivations_ && !isRecoveryTarget() && !isCheckingReplacement();
 }
 
 SpaceLayout::Resources Space::layoutResources() const
@@ -225,7 +233,10 @@ bool Space::prepareLayout(const SpaceLayout::Packet& packet, bool replica, std::
 			return false;
 		}
 	}
-	if (hasManagedCell())
+	const bool requestFixed = packet.operation == REQUEST && canReplaceDefaultLayout();
+	const bool prepareFixed = packet.operation == PREPARE && fixedChange_ &&
+		packet.version == fixedChange_->version && layoutState_ == ACTIVE && !replica;
+	if (hasManagedCell() && !requestFixed && !prepareFixed)
 	{
 		if (packet.version != layoutVersion_ ||
 			(layoutState_ != PREPARING && layoutState_ != PREPARED))
@@ -251,6 +262,18 @@ bool Space::prepareLayout(const SpaceLayout::Packet& packet, bool replica, std::
 			}
 		}
 	}
+	if (requestFixed)
+	{
+		// 管理器可能已先受理扩容。收到 PREPARE 前继续按旧版本接收资源和调区消息。
+		fixedChange_ = FixedLayoutChange{packet.version, layoutVersion_, {}};
+		lastFixedVersion_ = packet.version;
+		layoutError_.clear();
+		return true;
+	}
+	if (prepareFixed)
+		fixedChange_->previous = std::move(layout_);
+	else
+		defaultLayout_ = packet.operation == DEFAULT_LAYOUT_REQUEST;
 	layout_ = packet.layout;
 	localCellBounds_ = bounds;
 	layoutVersion_ = packet.version;
@@ -665,7 +688,12 @@ bool Space::drainCellMergeGhosts()
 	auto& merge = *merge_;
 	const auto now = timestamp();
 	if (!merge.ghostFenceDeadline)
-		merge.ghostFenceDeadline = now + 30 * stampsPerSecond();
+	{
+		// 缩容发布前的最后一次确认也受准备时限约束，避免慢观察端先触发进程级故障。
+		const auto timeout = ServerConfig::getSingleton().getCellAppMgr().
+			cellappmgr_space_partitioning_preparation_timeout_seconds;
+		merge.ghostFenceDeadline = now + std::min<uint16>(timeout, 30) * stampsPerSecond();
+	}
 	bool complete = true;
 	for (const auto& node : layout_.nodes)
 	{
@@ -848,6 +876,12 @@ void Space::updateCellMerge()
 
 void Space::setLayoutState(SpaceLayout::State state, const std::string& error)
 {
+	if (fixedChange_ && (state == SpaceLayout::COMMITTING || state == SpaceLayout::RELEASING ||
+		state == SpaceLayout::FAILED))
+	{
+		fixedChange_.reset();
+		defaultLayout_ = false;
+	}
 	if (state == SpaceLayout::ACTIVE || state == SpaceLayout::FAILED ||
 		state == SpaceLayout::RELEASING)
 		initialLayoutPending_ = false;
@@ -936,7 +970,26 @@ void Space::updateInitialLayout()
 
 void Space::abortLayout(const std::string& error)
 {
+	if (fixedChange_)
+	{
+		// 目标拒绝、准备失败都不撤销已生效的默认区，也不能复用失败请求的版本号。
+		if (!fixedChange_->previous.nodes.empty())
+		{
+			layout_ = std::move(fixedChange_->previous);
+			layoutVersion_ = layoutPreparedVersion_ = fixedChange_->previousVersion;
+			layout_.boundsForApp(g_componentID, localCellBounds_);
+			pCell(new Cell(layout_.cellForApp(g_componentID)->cellID));
+		}
+		fixedChange_.reset();
+		setLayoutState(SpaceLayout::ACTIVE, error);
+		if (layoutShutdownRequested_)
+			Cellapp::getSingleton().sendSpaceLayout(spacePacket(*this, SpaceLayout::SHUTDOWN));
+		return;
+	}
+	// 传送可能在申请与 PREPARE 之间进入暂存阶段。只有明确取消的初次登记可按原次数上限重试。
+	const bool retryInitial = initialLayoutPending_ && defaultLayout_ && !layoutShutdownRequested_;
 	setLayoutState(SpaceLayout::FAILED, error);
+	initialLayoutPending_ = retryInitial;
 	if (layoutReplica_)
 	{
 		removeLayoutSpace();
@@ -1394,6 +1447,11 @@ void Cellapp::onSpaceLayout(Network::Channel* channel, MemoryStream& stream)
 		sendSpaceLayout(response);
 		return;
 	}
+	if (space && packet.operation == ABORT && packet.version == space->pendingFixedVersion())
+	{
+		space->abortLayout(packet.error);
+		return;
+	}
 	if (space == NULL || packet.version != space->layoutVersion())
 	{
 		if (packet.operation == REMOVE)
@@ -1734,7 +1792,10 @@ void Cellapp::requestSpaceLayoutShutdown(Space& space)
 	if (space.layout().owner != componentID_ || space.layoutShutdownRequested() ||
 		space.layoutState() == SpaceLayout::RELEASING)
 		return;
-	if (sendSpaceLayout(spacePacket(space, SpaceLayout::SHUTDOWN)))
+	auto request = spacePacket(space, SpaceLayout::SHUTDOWN);
+	if (space.pendingFixedVersion())
+		request.version = space.pendingFixedVersion();
+	if (sendSpaceLayout(request))
 		space.markLayoutShutdownRequested();
 }
 
@@ -1769,8 +1830,8 @@ PyObject* Cellapp::__py_setSpaceLayout(PyObject*, const script::Args& args)
 		PyErr_SetString(PyExc_RuntimeError, "Space partitioning is disabled or the CellApp is not confirmed.");
 		return NULL;
 	}
-	if (space == NULL || !space->canAcceptEntities() || space->hasManagedCell() || space->isGeometryLoading() ||
-		space->layoutVersion() == std::numeric_limits<uint64>::max())
+	if (space == NULL || !space->canAcceptEntities() || (space->hasManagedCell() && !space->canReplaceDefaultLayout()) ||
+		space->isGeometryLoading() || space->lastLayoutVersion() == std::numeric_limits<uint64>::max())
 	{
 		PyErr_SetString(PyExc_RuntimeError, "Space is missing, busy, or already has a fixed layout.");
 		return NULL;
@@ -1784,7 +1845,7 @@ PyObject* Cellapp::__py_setSpaceLayout(PyObject*, const script::Args& args)
 	packet.sender = app.componentID();
 	packet.operation = REQUEST;
 	packet.spaceID = spaceID;
-	packet.version = space->layoutVersion() + 1;
+	packet.version = space->lastLayoutVersion() + 1;
 	packet.revision = 1;
 	packet.layout.owner = app.componentID();
 	CELL_ID nextCell = 1;
@@ -1892,8 +1953,9 @@ PyObject* Cellapp::__py_getSpaceLayout(PyObject*, const script::Args& args)
 		if (!cell.get() || PyList_Append(cells.get(), cell.get()) < 0)
 			return NULL;
 	}
-	return Py_BuildValue("{s:K,s:s,s:s,s:K,s:K,s:I,s:O,s:O,s:O,s:O,s:K,s:O,s:s,s:O}",
+	return Py_BuildValue("{s:K,s:K,s:s,s:s,s:K,s:K,s:I,s:O,s:O,s:O,s:O,s:K,s:O,s:s,s:O}",
 		"version", static_cast<unsigned long long>(space->layoutVersion()),
+		"pendingFixedVersion", static_cast<unsigned long long>(space->pendingFixedVersion()),
 		"state", SpaceLayout::stateName(space->layoutState()), "error", space->layoutError().c_str(),
 		"resourceRevision", static_cast<unsigned long long>(space->resourceRevision()),
 		"ownerCellAppID", static_cast<unsigned long long>(space->layout().owner),

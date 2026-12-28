@@ -64,7 +64,7 @@
 - [fix] 修复按 DBID 跨 BaseApp 创建实体的回调路由问题，统一创建失败时的回调返回值。（`fdbe449`）
 - [fix] 修复 DBMgr 崩溃和 SDK 组件属性解包问题。（`25a429f`、`0745dc3`）
 - [fix] 改进控制台退出处理，并修复 Windows 测试依赖问题。（`f1c6a7f`、`a8a9c5f`）
-- [fix] Base 实体或组件的同步 `onPreArchive()` 显式返回 `False` 时取消本次写库，未实现或返回 `None` 时继续。已有脚本若曾用 `False` 表示正常完成，需要调整返回值。
+- [fix] Base 实体或组件的同步 `onPreArchive()` 显式返回 `False` 时取消本次写库，未实现或返回 `None` 时继续。销毁时的最终归档也会独立执行检查，否决不会阻止清理在线记录。已有脚本若曾用 `False` 表示正常完成，需要调整返回值。
 - [fix] BaseApp 和 CellApp 上的组件call支持像实体一样换端，例如 `self.component1.cell.base.say(1)`。
 - [fix] 修复宿主实体与组件的编号宽度不同时，客户端组件属性更新、视距变化补发和 RPC 可能读错数据的问题。
 - [fix] DBMgr 将未提交的表同步任务计为成功  #228 (`8e8990e1e`)

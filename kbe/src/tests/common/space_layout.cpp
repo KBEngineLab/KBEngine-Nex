@@ -19,6 +19,40 @@ bool check(bool condition, const char* name)
 }
 }
 
+static bool checkDefaultLayoutChange()
+{
+	using namespace KBEngine::SpaceLayout;
+	Transaction current;
+	current.layout.owner = 8001;
+	current.layout.nodes = {{LEAF, 0.f, 1, 8001}};
+	current.version = 1;
+	current.state = ACTIVE;
+	current.activated = true;
+	Packet request;
+	request.operation = REQUEST;
+	request.sender = request.layout.owner = 8001;
+	request.version = 2;
+	if (!check(!current.canReplaceDefault(request), "explicit_single_cell_is_fixed"))
+		return false;
+	current.defaultLayout = true;
+	if (!check(current.canReplaceDefault(request), "default_single_cell_can_be_promoted"))
+		return false;
+	current.split.emplace();
+	if (!check(!current.canReplaceDefault(request), "cannot_overwrite_pending_split"))
+		return false;
+	current.split.reset();
+	request.sender = 8002;
+	if (!check(!current.canReplaceDefault(request), "cannot_replace_another_owner"))
+		return false;
+	request.sender = 8001;
+	request.version = 1;
+	if (!check(!current.canReplaceDefault(request), "cannot_replay_old_layout"))
+		return false;
+	request.version = 2;
+	current.boundaryRevision = 2;
+	return check(!current.canReplaceDefault(request), "merged_single_cell_is_not_default");
+}
+
 static bool checkAutomaticEnrollmentRetry()
 {
 	using namespace KBEngine;
@@ -84,7 +118,7 @@ int main()
 {
 	using namespace KBEngine;
 	using namespace KBEngine::SpaceLayout;
-	if (!checkAutomaticEnrollmentRetry())
+	if (!checkDefaultLayoutChange() || !checkAutomaticEnrollmentRetry())
 		return 1;
 
 	SpaceBalance::LoadWindow pressure;

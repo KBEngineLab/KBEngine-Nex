@@ -839,7 +839,8 @@ bool Cellapp::initializeBegin()
 	}
 	INFO_MSG(fmt::format("Cellapp::initializeBegin: spacePartitioning.enabled={}.\n",
 		spacePartitioningEnabled()));
-	dispatcher().pPoller()->trafficCheck([this] { checkRunLease(); });
+	if (spacePartitioningEnabled())
+		dispatcher().pPoller()->trafficCheck([this] { checkRunLease(); });
 	networkInterface().messageFilter([this](const Network::Channel&, Network::MessageID message)
 	{
 		return runLease_.granted() || acceptsBeforeRunLease(message);
@@ -944,7 +945,7 @@ void Cellapp::onSpacePartitioningMode(Network::Channel* pChannel, COMPONENT_ID m
 	autoCellHandoffEnabled_ = automatic;
 	cellHandoffMargin_ = handoffMargin;
 	if (!runLease_.session())
-		runLease_.start(pChannel->sessionEpoch(), CellRecovery::leaseTime());
+		runLease_.start(pChannel->sessionEpoch(), CellRecovery::leaseTime(), spacePartitioningEnabled());
 	spacePartitioningConfirmed_ = true;
 	INFO_MSG(fmt::format("Cellapp::onSpacePartitioningMode: confirmed manager({}), enabled={}, autoHandoff={}, handoffMargin={}.\n",
 		managerID, spacePartitioningEnabled(), autoCellHandoffEnabled_, cellHandoffMargin_));
@@ -966,13 +967,15 @@ void Cellapp::updateRunLease()
 {
 	if (!runLease_.session())
 		return;
-	const auto now = CellRecovery::leaseTime();
-	if (runLease_.expired(now))
-		stopForLostRunLease("lease expired");
 	auto* manager = Components::getSingleton().getCellappmgrChannel();
 	if (!manager || manager->isDestroyed() || manager->condemn() ||
 		manager->sessionEpoch() != runLease_.session())
 		stopForLostRunLease("manager connection lost");
+	if (!spacePartitioningEnabled())
+		return;
+	const auto now = CellRecovery::leaseTime();
+	if (runLease_.expired(now))
+		stopForLostRunLease("lease expired");
 	const auto request = runLease_.request(now);
 	if (!request)
 		return;
@@ -4229,6 +4232,13 @@ void Cellapp::onCellHandoffCopies(Network::Channel* channel, MemoryStream& strea
 		{
 			if (action == static_cast<uint8>(CopyAction::Granted))
 				cancelCellHandoffCopies(id, pending);
+			else if (entity && pending.automatic && entity->spaceID() == route.space)
+			{
+				// 预约被拒发生在快照派发前，不经过 restoreCellHandoffSource，退役区也要计入失败次数。
+				auto* space = Spaces::findSpace(route.space);
+				if (space && space->layoutVersion() == route.layoutVersion && space->isDrainingCell())
+					space->noteCellMergeRollback(id);
+			}
 			if (entity && pending.automatic)
 				delayAutoCellHandoff(*entity);
 			outgoingCellHandoffs_.erase(entry);
@@ -4306,6 +4316,9 @@ void Cellapp::onCellHandoffCopies(Network::Channel* channel, MemoryStream& strea
 			reservedCellHandoffCopies_.emplace(id, ReservedCellHandoffCopies{
 				request, session, now + handoffCopyReservationDuration(), std::move(reservation)});
 		}
+		else
+			DEBUG_MSG(fmt::format("Cellapp::onCellHandoffCopies: copy budget exhausted, entity={}, source={}.\n",
+				id, route.source));
 	}
 	else if (!validGhost && sameRequest)
 		reservedCellHandoffCopies_.erase(existing);

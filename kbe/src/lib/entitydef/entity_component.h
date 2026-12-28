@@ -204,10 +204,12 @@ public:
 
 	static bool isEntityDestroyed(PyObject* pEntity);
 	enum class SyncResult { Ignore, RejectFalse };
+	enum class OwnerPhase { Alive, FinalArchive };
 	static bool callSyncMethod(PyObject* target, const char* methodName, PyObject* args = NULL,
 		SyncResult policy = SyncResult::Ignore);
 	static bool callSyncComponents(PyObject* pEntity, ScriptDefModule* pEntityScriptDescrs,
-		const char* methodName, PyObject* args = NULL, SyncResult policy = SyncResult::Ignore);
+		const char* methodName, PyObject* args = NULL, SyncResult policy = SyncResult::Ignore,
+		OwnerPhase phase = OwnerPhase::Alive);
 
 	static void onEntityDestroy(PyObject* pEntity, ScriptDefModule* pEntityScriptDescrs, bool callScript, bool beforeDestroy);
 	void onOwnerDestroyBegin(PyObject* pEntity, ScriptDefModule* pEntityScriptDescrs, bool callScript);

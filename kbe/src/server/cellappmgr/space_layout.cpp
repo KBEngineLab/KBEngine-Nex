@@ -134,6 +134,12 @@ void Cellappmgr::failSpaceLayout(SPACE_ID spaceID, SpaceLayout::Transaction& tra
 	finishBoundaryMove(spaceID, transaction, "boundary committed, but layout stopped before all confirmations");
 	WARNING_MSG(fmt::format("Cellappmgr::spaceLayout: space={}, version={}, failed={}.\n",
 		spaceID, transaction.version, error));
+	if (!suspend && transaction.previousDefault)
+	{
+		auto previous = std::move(transaction.previousDefault);
+		previous->resources = std::move(transaction.resources);
+		transaction = std::move(*previous);
+	}
 }
 
 void Cellappmgr::reportBoundaryMove(SPACE_ID spaceID, COMPONENT_ID owner, uint64 version, uint64 revision,
@@ -785,6 +791,7 @@ void Cellappmgr::onSpaceLayoutRequest(Network::Channel* channel, MemoryStream& s
 	if (packet.isLayoutRequest())
 	{
 		const bool enrollment = packet.operation == BALANCE_ENROLL;
+		const bool replaceDefault = found != spaceLayouts_.end() && found->second.canReplaceDefault(packet);
 		const bool matchesProbe = enrollment && matchesSpaceBalanceProbe(packet, *channel);
 		if (matchesProbe)
 			balanceProbe_.reset();
@@ -796,7 +803,7 @@ void Cellappmgr::onSpaceLayoutRequest(Network::Channel* channel, MemoryStream& s
 		else if (packet.layout.owner != packet.sender || original == NULL ||
 			original->getScriptModuleName() != packet.resources.scriptModule)
 			error = "request must originate from the existing Space owner";
-		else if (found != spaceLayouts_.end() && !found->second.canRestart(packet.version))
+		else if (found != spaceLayouts_.end() && !replaceDefault && !found->second.canRestart(packet.version))
 			error = "Space already has a layout or this request is outdated";
 		else
 		{
@@ -826,8 +833,17 @@ void Cellappmgr::onSpaceLayoutRequest(Network::Channel* channel, MemoryStream& s
 		}
 		Transaction transaction;
 		transaction.layout = std::move(packet.layout);
-		transaction.resources = std::move(packet.resources);
+		if (replaceDefault)
+		{
+			// 同一连接上先提交的 SpaceData 可能还没回到属主，不能用请求中的旧快照覆盖它。
+			transaction.resources = std::move(found->second.resources);
+			transaction.revision = found->second.revision;
+			transaction.previousDefault = std::make_unique<Transaction>(std::move(found->second));
+		}
+		else
+			transaction.resources = std::move(packet.resources);
 		transaction.version = packet.version;
+		transaction.defaultLayout = packet.operation == DEFAULT_LAYOUT_REQUEST;
 		transaction.autoBalance = SpaceBalance::shouldAutoBalance(packet.operation, spaceBalanceEnabled());
 		transaction.started = timestamp();
 		spaceLayouts_[packet.spaceID] = std::move(transaction);
@@ -931,6 +947,7 @@ void Cellappmgr::onSpaceLayoutRequest(Network::Channel* channel, MemoryStream& s
 		}
 		if (transaction.confirm(packet.sender, packet.version, expected))
 		{
+			transaction.previousDefault.reset();
 			transaction.advance(expected == PREPARING ? COMMITTING : ACTIVE, timestamp());
 			broadcastSpaceLayout(packet.spaceID, transaction, expected == PREPARING ? COMMIT : COMPLETE);
 			if (transaction.state == ACTIVE)
@@ -947,6 +964,9 @@ void Cellappmgr::onSpaceLayoutRequest(Network::Channel* channel, MemoryStream& s
 	case SHUTDOWN:
 		if (packet.sender != transaction.layout.owner || transaction.state == RELEASING)
 			return;
+		// 属主可能尚未安装候选版本。先取消候选，再按已激活的版本删除，不能把版本不符当作已删除。
+		if (transaction.previousDefault)
+			failSpaceLayout(packet.spaceID, transaction, "Space is closing", false);
 		transaction.shutdownRequested = true;
 		stopSpaceSplit(packet.spaceID, transaction, "Space is closing");
 		stopSpaceMerge(packet.spaceID, transaction, "Space is closing");
@@ -1386,8 +1406,13 @@ void Cellappmgr::onSpaceLayoutCellLost(COMPONENT_ID cid, uint64 session)
 		if (releasing)
 			closedSpacesWithCellLoss_.insert(entry.first);
 		if (!releasing && transaction.state != SpaceLayout::FAILED)
+		{
 			failSpaceLayout(entry.first, transaction, "a participating CellApp disconnected",
 				transaction.state != SpaceLayout::PREPARING);
+			// 准备期间若失去的是属主，回退后的单区也失去了唯一的 Cell，仍须走故障恢复。
+			if (transaction.state == SpaceLayout::ACTIVE && transaction.layout.owner == cid)
+				failSpaceLayout(entry.first, transaction, "the default Space owner disconnected", true);
+		}
 		if ((releasing || transaction.suspended) && !isShuttingdown())
 			lost.layouts.emplace(entry.first, transaction.version);
 	}

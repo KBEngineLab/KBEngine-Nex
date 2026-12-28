@@ -4,6 +4,7 @@
 #include "server/bounded_stream_reader.h"
 
 #include <algorithm>
+#include <memory>
 #include <optional>
 
 #include <cmath>
@@ -887,6 +888,9 @@ struct Transaction
 	bool shutdownRequested = false;
 	bool activated = false;
 	bool autoBalance = false;
+	bool defaultLayout = false;
+	// 只在默认单区转固定布局的 PREPARE 阶段保留原事务；发出 COMMIT 后不能再回退。
+	std::unique_ptr<Transaction> previousDefault;
 	uint64 nextBalanceAt = 0;
 	uint64 recoveryQuietUntil = 0;
 	std::string error;
@@ -961,6 +965,15 @@ struct Transaction
 	bool canRestart(uint64 requestedVersion) const
 	{
 		return state == FAILED && !suspended && requestedVersion > version;
+	}
+
+	bool canReplaceDefault(const Packet& request) const
+	{
+		return request.operation == REQUEST && request.sender == layout.owner &&
+			request.layout.owner == layout.owner && request.version > version &&
+			defaultLayout && activated && state == ACTIVE && layout.nodes.size() == 1 &&
+			!boundaryRevision && !boundaryConfirmation && !split && !merge && !replacement &&
+			!committedReplacement && !shutdownRequested && !suspended;
 	}
 
 	bool isSplitMigrating() const

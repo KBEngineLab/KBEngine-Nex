@@ -336,7 +336,7 @@ void Space::unLoadSpaceGeometry()
 	geometryParams_.clear();
 	delSpaceData("_mapping");
 
-	if (isPreparingReplacement() || isStagedSplitCell())
+	if (isPreparingReplacement() || isStagedSplitCell() || (isLayoutReplica() && layoutState() != SpaceLayout::ACTIVE))
 		return;
 	Network::Channel* pChannel = Components::getSingleton().getCellappmgrChannel();
 	if (pChannel != NULL)
@@ -372,7 +372,8 @@ void Space::onLoadedSpaceGeometryMapping(const std::string& resPath, uint64 load
 	INFO_MSG(fmt::format("KBEngine::onLoadedSpaceGeometryMapping: spaceID={}, respath={}!\n",
 			id(), getGeometryPath()));
 
-	if (isPreparingReplacement() || isStagedSplitCell())
+	// 候选区可能已在管理器回滚。固定布局副本统一在 COMPLETE 时登记，避免迟到的加载回调重新登记。
+	if (isPreparingReplacement() || isStagedSplitCell() || (isLayoutReplica() && layoutState() != SpaceLayout::ACTIVE))
 		return;
 	// 通知脚本
 	if (!isLayoutReplica())

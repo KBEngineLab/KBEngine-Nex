@@ -175,9 +175,11 @@ bool EntityComponent::callSyncMethod(PyObject* target, const char* methodName, P
 
 //-------------------------------------------------------------------------------------
 bool EntityComponent::callSyncComponents(PyObject* pEntity, ScriptDefModule* pEntityScriptDescrs,
-	const char* methodName, PyObject* args, SyncResult policy)
+	const char* methodName, PyObject* args, SyncResult policy, OwnerPhase phase)
 {
-	if (pEntity == NULL || pEntityScriptDescrs == NULL || isEntityDestroyed(pEntity))
+	// 最终归档发生在释放 owner 引用之前；普通回调仍必须在脚本重入销毁时停止遍历。
+	const bool finalArchive = phase == OwnerPhase::FinalArchive;
+	if (pEntity == NULL || pEntityScriptDescrs == NULL || (!finalArchive && isEntityDestroyed(pEntity)))
 		return false;
 
 	Py_INCREF(pEntity);
@@ -208,7 +210,7 @@ bool EntityComponent::callSyncComponents(PyObject* pEntity, ScriptDefModule* pEn
 			success = false;
 		Py_DECREF(component);
 
-		if (isEntityDestroyed(pEntity))
+		if (!finalArchive && isEntityDestroyed(pEntity))
 			break;
 	}
 

@@ -38,27 +38,30 @@ inline uint64 leaseTime()
 }
 
 constexpr uint64 LEASE_RENEW_MS = 1000;
-constexpr uint64 CELL_LEASE_MS = 4000;
-constexpr uint64 MANAGER_LEASE_MS = 6000;
+// 分区模式允许短时调度停顿；管理器重新授权的安全窗口必须覆盖旧 Cell 的整个有效期。
+constexpr uint64 CELL_LEASE_MS = 15000;
+constexpr uint64 MANAGER_LEASE_MS = CELL_LEASE_MS + 2000;
 static_assert(LEASE_RENEW_MS < CELL_LEASE_MS && CELL_LEASE_MS < MANAGER_LEASE_MS);
 
 class CellRunLease
 {
 public:
-	void start(uint64 session, uint64 now)
+	void start(uint64 session, uint64 now, bool partitioned)
 	{
 		session_ = session;
+		// 非分区恢复由连接断开驱动。仍绑定原管理会话，但不因双方主线程暂时停顿而撤销授权。
+		timed_ = partitioned;
 		startupUntil_ = now + 30000;
 		nextRequest_ = now;
 	}
 
 	uint64 session() const { return session_; }
-	bool granted() const { return deadline_ != 0; }
-	bool expired(uint64 now) const { return session_ && now >= (granted() ? deadline_ : startupUntil_); }
+	bool granted() const { return session_ && (!timed_ || deadline_ != 0); }
+	bool expired(uint64 now) const { return session_ && timed_ && now >= (granted() ? deadline_ : startupUntil_); }
 
 	uint64 request(uint64 now)
 	{
-		if (!session_ || expired(now) || now < nextRequest_ || (granted() && awaiting_))
+		if (!timed_ || !session_ || expired(now) || now < nextRequest_ || (granted() && awaiting_))
 			return 0;
 		nextRequest_ = now + LEASE_RENEW_MS;
 		awaiting_ = true;
@@ -84,6 +87,7 @@ public:
 
 private:
 	uint64 session_ = 0;
+	bool timed_ = false;
 	uint64 sequence_ = 0;
 	uint64 nextRequest_ = 0;
 	std::array<uint64, CELL_LEASE_MS / LEASE_RENEW_MS> sentAt_{};

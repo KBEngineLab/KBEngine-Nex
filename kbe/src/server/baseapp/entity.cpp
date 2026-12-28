@@ -1790,6 +1790,12 @@ void Entity::onCellWriteToDBCompleted(CALLBACK_ID callbackID, int8 shouldAutoLoa
 	SCOPED_PROFILE(SCRIPTCALL_PROFILE);
 	SmartPointer<Entity> held(this);
 	const bool wasDestroyed = isDestroyed();
+	// 仅销毁栈内的最终归档仍能访问组件，销毁完毕后到达的回执不能再触发写入。
+	if (wasDestroyed && !hasFlags(ENTITY_FLAGS_DESTROYING))
+	{
+		isArchiveing_ = false;
+		return;
+	}
 	auto* const snapshot = cellDataDict_;
 	const auto canWrite = [&]()
 	{
@@ -1811,9 +1817,9 @@ void Entity::onCellWriteToDBCompleted(CALLBACK_ID callbackID, int8 shouldAutoLoa
 	// 保留实体和各组件的通知顺序，任一回调返回 False、抛错或返回异步任务都取消本次写入。
 	const auto policy = EntityComponent::SyncResult::RejectFalse;
 	bool preArchiveSucceeded = EntityComponent::callSyncMethod(this, "onPreArchive", nullptr, policy);
-	if (!isDestroyed())
-		preArchiveSucceeded = EntityComponent::callSyncComponents(
-			this, pScriptModule_, "onPreArchive", nullptr, policy) && preArchiveSucceeded;
+	const auto phase = wasDestroyed ? EntityComponent::OwnerPhase::FinalArchive : EntityComponent::OwnerPhase::Alive;
+	preArchiveSucceeded = EntityComponent::callSyncComponents(
+		this, pScriptModule_, "onPreArchive", nullptr, policy, phase) && preArchiveSucceeded;
 
 	if (!preArchiveSucceeded || !canWrite())
 	{
