@@ -2,6 +2,24 @@
 
 这些脚本统一使用 `kbe/src/CMakePresets.json`，不会再调用旧的 Visual Studio 工程作为构建入口。vcpkg 默认安装到仓库内的 `kbe/vcpkg`，包括动态 Python 在内的全部依赖均由主 manifest 管理，统一位于 `kbe/src/vcpkg_installed`。
 
+## GitCode 镜像安装
+
+从项目根目录执行下表中对应的命令。`install/proxy/` 与外层脚本使用相同的构建预设、依赖目录和构建目标。`Release` 可换成 `Debug`。
+
+| 平台 | 安装并构建 | 仅准备 vcpkg 和下载缓存 |
+| --- | --- | --- |
+| Windows x64 | `.\install\proxy\install_windows.bat Release` | `.\install\proxy\install_windows.bat -PrepareOnly` |
+| Linux x64 / ARM64（glibc） | `sh install/proxy/install_linux.sh Release` | `sh install/proxy/install_linux.sh --prepare-only` |
+| macOS Intel / Apple Silicon | `sh install/proxy/install_macos.sh Release` | `sh install/proxy/install_macos.sh --prepare-only` |
+
+Windows 也可直接运行同名 `.ps1`。只生成 Ninja 工程用 `.\install\proxy\install_windows.ps1 -SkipBuild`，生成 Visual Studio 工程用 `.\install\proxy\generate_vs_project.bat -VisualStudioVersion 2022`（也可选 `2026`）。
+
+仅准备模式需要 Git 和 CMake，Windows 还需要 Git LFS。该模式不安装系统依赖、不解压依赖包、不编译。首次运行从 GitCode 获取固定版本的 vcpkg 和对应平台的镜像，把已校验的启动程序复制到 `kbe/vcpkg/`，其余下载文件复制到 `kbe/vcpkg/downloads/`（可通过绝对路径 `VCPKG_DOWNLOADS` 指定缓存目录）。下载中断后可重新执行同一命令。
+
+- vcpkg 工具仓库固定在 `d7d5eee2611cd25a114e65ac4d148738f206be81`，三个平台的镜像各自固定提交。依赖版本仍由 `kbe/src/vcpkg.json` 的 `builtin-baseline` 和 `overrides` 决定。
+- 已有 `kbe/vcpkg` 必须是对应提交的完整仓库。版本不同、历史不完整或有已跟踪文件改动时，脚本会停止。请先备份或移走旧目录，再重试；脚本不会自动切换版本。
+- 镜像构建禁止 vcpkg 回源下载缺失的资源。系统包管理器、Homebrew 和编译器不在镜像内，首次安装仍需网络。Linux 的 Ubuntu、Debian、Rocky Linux 和 CentOS 等 glibc 发行版共用一个镜像，不适用于 Alpine 的 musl 环境。
+
 ## Windows
 
 推荐在 **Developer PowerShell for VS 2022** 中运行：
@@ -94,8 +112,8 @@ macOS 需要先安装 Xcode Command Line Tools 和 Homebrew。脚本会先检查
 
 ## 可选环境变量
 
-- `KBE_VCPKG_REPOSITORY`：自定义 vcpkg Git 仓库地址。
-- `KBE_VCPKG_REF`：首次克隆后检出的 vcpkg 分支、标签或提交；不设置时默认跟随最新分支。
+- `KBE_VCPKG_REPOSITORY`：仅外层官方源脚本使用，自定义 vcpkg Git 仓库地址。
+- `KBE_VCPKG_REF`：仅外层官方源脚本使用，首次克隆后检出的 vcpkg 分支、标签或提交；不设置时默认跟随最新分支。
 - `KBE_SKIP_SYSTEM_DEPS=1`：跳过 Linux 包管理器或 Homebrew 安装，仅验证现有环境。
 - `KBE_SKIP_PACKAGE_UPDATE=1`：Linux 下跳过软件包索引更新；仅建议已提前更新的软件源或 CI 镜像使用。
 

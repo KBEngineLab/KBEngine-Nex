@@ -61,7 +61,7 @@ for directory in res tools; do
     fi
 done
 source_server_dir="$ROOT_DIR/kbe/bin/server"
-# 只收集 Linux 发布所需的服务端文件，避免混入同一工作区的 Windows 程序和运行日志。
+# Select Linux binaries explicitly to exclude Windows builds and runtime logs.
 for binary in machine baseappmgr cellappmgr dbmgr loginapp baseapp cellapp bots logger interfaces kbcmd; do
     readelf -h "$source_server_dir/$binary" >/dev/null ||
         error "Missing or invalid Linux server binary: $source_server_dir/$binary"
@@ -90,7 +90,7 @@ for binary in "$SERVER_DIR"/* "$PYTHON_EXTENSIONS"/*.so; do
     printf '%s\n' "$dependencies" | awk '/=> \// { print $1, $3 }' >> "$STAGE_ROOT/libraries.txt"
 done
 
-# glibc 和 ELF 加载器由目标系统提供，必须随系统一起升级。
+# The target system supplies and updates glibc and the ELF loader.
 sort -u "$STAGE_ROOT/libraries.txt" > "$STAGE_ROOT/libraries.sorted"
 while read -r name library; do
     case "$name" in
@@ -100,7 +100,7 @@ while read -r name library; do
     install -m 0644 "$library" "$SERVER_DIR/lib/$name"
 done < "$STAGE_ROOT/libraries.sorted"
 
-# Python 扩展由进程运行时加载，模块和复制的库各自需要可重定位的查找路径。
+# Python loads extensions at runtime, so each module and bundled library needs its own relative search path.
 for binary in "$SERVER_DIR"/*; do
     [ -f "$binary" ] || continue
     case "$binary" in *.properties) continue ;; esac

@@ -6,7 +6,7 @@ run_as_root() {
 }
 
 if [ "$(id -u)" -ne 0 ] && ! command -v sudo >/dev/null 2>&1; then
-    echo "[ERROR] 安装 Linux 依赖需要 root 或 sudo。" >&2
+    echo "[ERROR] Installing Linux dependencies requires root access or sudo." >&2
     exit 1
 fi
 

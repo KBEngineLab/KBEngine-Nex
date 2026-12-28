@@ -13,27 +13,27 @@ error() {
 }
 
 if [ "$(uname -s)" != "Linux" ]; then
-    error "该脚本仅支持 Linux，请在 macOS 上运行 install_macos.sh。"
+    error "This script only supports Linux. On macOS, run install_macos.sh."
 fi
 
 if [ "$CONFIGURATION" != "Debug" ] && [ "$CONFIGURATION" != "Release" ]; then
-    error "配置必须是 Debug 或 Release。"
+    error "Configuration must be Debug or Release."
 fi
 
 if ! command -v python3 >/dev/null 2>&1; then
-    error "Linux 构建 libpq 需要宿主机 Python 3.7 或更新版本，请先安装 python3。"
+    error "Building libpq on Linux requires Python 3.7 or later. Install python3 first."
 fi
 kbe_python_version="$(python3 -c 'import sys; print(".".join(map(str, sys.version_info[:3])))' 2>/dev/null)" ||
-    error "无法运行宿主机 python3，请检查 Python 安装。"
+    error "Cannot run python3. Check your Python installation."
 if ! python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 7) else 1)' >/dev/null 2>&1; then
-    error "Linux 构建 libpq 需要 Python 3.7 或更新版本，当前版本为 $kbe_python_version。"
+    error "Building libpq on Linux requires Python 3.7 or later. Found $kbe_python_version."
 fi
-echo "[INFO] 宿主机 Python: $kbe_python_version"
+echo "[INFO] Host Python: $kbe_python_version"
 
 if [ "${KBE_SKIP_SYSTEM_DEPS:-0}" != "1" ]; then
     sh "$ROOT_DIR/install/linux/install_dependencies.sh"
 else
-    echo "[INFO] 已跳过系统依赖安装，将仅执行依赖验证。"
+    echo "[INFO] Skipping system package installation. Checking existing dependencies."
 fi
 sh "$ROOT_DIR/install/linux/verify_build_dependencies.sh"
 
@@ -43,22 +43,21 @@ ensure_vcpkg() {
 
     if [ ! -d "$VCPKG_ROOT/.git" ]; then
         if [ -e "$VCPKG_ROOT" ]; then
-            error "$VCPKG_ROOT 已存在但不是 Git 工作区，请移走该目录后重试。"
+            error "$VCPKG_ROOT exists but is not a Git worktree. Move it aside and retry."
         fi
 
-        echo "[INFO] 克隆 vcpkg 到 $VCPKG_ROOT"
+        echo "[INFO] Cloning vcpkg to $VCPKG_ROOT"
         git clone "$kbe_vcpkg_repository" "$VCPKG_ROOT"
         kbe_vcpkg_cloned=1
     fi
 
-    # 只在首次克隆时检出指定版本，避免安装脚本覆盖已有 vcpkg 工作区的本地状态。
     # Checkout is limited to the initial clone so an existing vcpkg worktree is never overwritten.
     if [ "$kbe_vcpkg_cloned" -eq 1 ] && [ -n "${KBE_VCPKG_REF:-}" ]; then
         git -C "$VCPKG_ROOT" checkout "$KBE_VCPKG_REF"
     fi
 
     if [ ! -x "$VCPKG_ROOT/vcpkg" ]; then
-        [ -x "$VCPKG_ROOT/bootstrap-vcpkg.sh" ] || error "vcpkg 缺少 bootstrap-vcpkg.sh。"
+        [ -x "$VCPKG_ROOT/bootstrap-vcpkg.sh" ] || error "bootstrap-vcpkg.sh is missing or not executable."
         "$VCPKG_ROOT/bootstrap-vcpkg.sh"
     fi
 }
@@ -79,13 +78,13 @@ select_cmake() {
         return
     fi
 
-    echo "[WARN] 系统 CMake 版本低于 3.25，正在获取 vcpkg 管理的 CMake。"
+    echo "[WARN] System CMake is older than 3.25. Fetching CMake via vcpkg."
     if ! kbe_vcpkg_fetch_output="$("$VCPKG_ROOT/vcpkg" fetch cmake --x-stderr-status)"; then
-        error "vcpkg 获取 CMake 失败，请检查网络或 KBE_VCPKG_REPOSITORY 配置。"
+        error "Failed to fetch CMake via vcpkg. Check your network and KBE_VCPKG_REPOSITORY."
     fi
     kbe_fetched_cmake="$(printf '%s\n' "$kbe_vcpkg_fetch_output" | tail -n 1)"
-    [ -x "$kbe_fetched_cmake" ] || error "无法获取满足版本要求的 CMake。"
-    cmake_meets_minimum_version "$kbe_fetched_cmake" || error "vcpkg 提供的 CMake 版本低于 3.25。"
+    [ -x "$kbe_fetched_cmake" ] || error "The CMake executable from vcpkg is missing or not executable."
+    cmake_meets_minimum_version "$kbe_fetched_cmake" || error "The CMake version from vcpkg is older than 3.25."
     CMAKE_COMMAND="$kbe_fetched_cmake"
 }
 

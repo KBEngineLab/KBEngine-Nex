@@ -30,7 +30,7 @@ for binary in machine baseappmgr cellappmgr dbmgr loginapp baseapp cellapp bots 
     test -x "$server_dir/$binary"
 done
 
-# 从独立目录运行实际入口，并确认项目模板可以随安装包一起使用。
+# Run the installed entry point from a clean directory to verify the bundled templates.
 smoke_dir="$(mktemp -d)"
 trap 'rm -rf "$smoke_dir"' EXIT
 (
@@ -43,7 +43,7 @@ trap 'rm -rf "$smoke_dir"' EXIT
 set -- "$extensions_dir"/*.so
 test -f "$1"
 
-# 同时验证由 Python 动态加载的模块，单独检查服务端可执行文件看不到这些依赖。
+# Checking the server binaries alone misses dependencies loaded by Python extensions.
 for binary in "$server_dir"/* "$server_dir"/lib/* "$extensions_dir"/*.so; do
     [ -f "$binary" ] || continue
     case "$binary" in *.properties) continue ;; esac

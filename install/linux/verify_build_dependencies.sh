@@ -7,7 +7,7 @@ error() {
 }
 
 require_command() {
-    command -v "$1" >/dev/null 2>&1 || error "未找到必需工具: $1"
+    command -v "$1" >/dev/null 2>&1 || error "Required tool not found: $1"
 }
 
 for required_tool in git curl zip unzip tar patch file cmake ninja pkg-config make \
@@ -16,4 +16,4 @@ for required_tool in git curl zip unzip tar patch file cmake ninja pkg-config ma
 done
 
 # sigar links the host libtirpc through pkg-config rather than the vcpkg manifest.
-pkg-config --exists libtirpc || error "pkg-config 无法找到 libtirpc，请安装对应的开发包。"
+pkg-config --exists libtirpc || error "pkg-config cannot find libtirpc. Install the libtirpc development package."
