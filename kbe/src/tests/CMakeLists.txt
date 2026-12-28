@@ -46,6 +46,14 @@ add_test(NAME runtime.kbcmd_version
 )
 set_tests_properties(runtime.kbcmd_version PROPERTIES LABELS "runtime;smoke")
 
+add_test(NAME runtime.kbcmd_script_check
+    COMMAND "${CMAKE_COMMAND}"
+        "-DKBE_EXECUTABLE=${KBE_RUNTIME_BIN_DIR}/kbcmd${CMAKE_EXECUTABLE_SUFFIX}"
+        "-DKBE_TEST_DIR=${CMAKE_CURRENT_BINARY_DIR}/script-check-$<CONFIG>"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/VerifyScriptCheck.cmake"
+)
+set_tests_properties(runtime.kbcmd_script_check PROPERTIES LABELS "runtime;python;smoke" TIMEOUT 120)
+
 add_test(NAME runtime.relocated_kbcmd
     COMMAND "${CMAKE_COMMAND}"
         "-DKBE_EXECUTABLE=${KBE_RUNTIME_BIN_DIR}/kbcmd${CMAKE_EXECUTABLE_SUFFIX}"
@@ -76,6 +84,11 @@ if(KBE_TEST_ASSETS)
     if(NOT EXISTS "${_kbe_test_assets}/scripts/entities.xml" AND NOT EXISTS "${_kbe_test_assets}/entities.xml")
         message(FATAL_ERROR "KBE_TEST_ASSETS does not contain entities.xml: ${_kbe_test_assets}")
     endif()
+
+    add_test(NAME integration.kbcmd_script_check
+        COMMAND "${KBE_RUNTIME_BIN_DIR}/kbcmd${CMAKE_EXECUTABLE_SUFFIX}"
+            --check-scripts "--assets=${_kbe_test_assets}" --format=json)
+    set_tests_properties(integration.kbcmd_script_check PROPERTIES LABELS "assets;python" TIMEOUT 120)
 
     if(KBE_TEST_SERVER_CLUSTER OR KBE_TEST_DATABASES)
         find_package(Python3 COMPONENTS Interpreter REQUIRED)

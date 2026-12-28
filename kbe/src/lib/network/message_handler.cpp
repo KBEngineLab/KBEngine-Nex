@@ -58,11 +58,20 @@ bool addDigestCount(int32& total, size_t count)
 }
 
 //-------------------------------------------------------------------------------------
-MessageHandlers::MessageHandlers(const std::string& name):
+MessageHandlers::MessageHandlers(const std::string& name, Registration registration):
 msgHandlers_(),
 msgID_(1),
 exposedMessages_(),
 name_(name)
+{
+	if (registration == Registration::Deferred)
+		pending_ = std::make_unique<Pending>();
+	else
+		loadFixedMessages();
+	messageHandlers().push_back(this);
+}
+
+void MessageHandlers::loadFixedMessages()
 {
 	g_fm = Network::FixedMessages::getSingletonPtr();
 	if(g_fm == NULL)
@@ -70,7 +79,23 @@ name_(name)
 
 	Network::FixedMessages::getSingleton().loadConfig("server/messages_fixed_defaults.xml");
 	Network::FixedMessages::getSingleton().loadConfig("server/messages_fixed.xml", false);
-	messageHandlers().push_back(this);
+}
+
+void MessageHandlers::installDeferred()
+{
+	// 保持全局接口引用的地址和原注册顺序，只有用到消息表的命令才读取资源配置。
+	for (auto* handlers : messageHandlers())
+	{
+		if (!handlers->pending_)
+			continue;
+		handlers->loadFixedMessages();
+		auto pending = std::move(handlers->pending_);
+		for (auto& item : *pending)
+		{
+			handlers->add(item->name, item->pArgs, item->msgLen, item.get());
+			item.release();
+		}
+	}
 }
 
 //-------------------------------------------------------------------------------------
@@ -171,6 +196,15 @@ bool MessageHandlers::initializeWatcher()
 MessageHandler* MessageHandlers::add(std::string ihName, MessageArgs* args, 
 	int32 msgLen, MessageHandler* msgHandler)
 {
+	if (pending_)
+	{
+		msgHandler->pArgs = args;
+		pending_->emplace_back(msgHandler);
+		msgHandler->name = std::move(ihName);
+		msgHandler->msgLen = msgLen;
+		return msgHandler;
+	}
+
 	if(msgID_ == 1)
 	{
 		//printf("\n------------------------------------------------------------------\n");

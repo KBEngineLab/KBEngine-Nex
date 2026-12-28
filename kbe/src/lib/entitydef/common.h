@@ -24,6 +24,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 
 #include "common/common.h"
 #include "detaillevel.h"
+#include "limited_properties.h"
 #if KBE_PLATFORM == PLATFORM_WIN32
 #pragma warning (disable : 4910)
 #pragma warning (disable : 4251)
@@ -131,41 +132,6 @@ enum ENTITY_BASE_PROPERTY_ALIASID
 	ENTITY_BASE_PROPERTY_ALIASID_DIRECTION_ROLL_PITCH_YAW	= 1,
 	ENTITY_BASE_PROPERTY_ALIASID_SPACEID					= 2,
 	ENTITY_BASE_PROPERTY_ALIASID_MAX						= 3,
-};
-
-// 被限制的系统属性，def中不允许定义
-const char ENTITY_LIMITED_PROPERTYS[][34] =
-{
-	"id",
-	"position",
-	"direction",
-	"spaceID",
-	"autoLoad",
-	"cell",
-	"base",
-	"client",
-	"cellData",
-	"className",
-	"component"
-	"databaseID",
-	"isDestroyed",
-	"shouldAutoArchive",
-	"shouldAutoBackup",
-	"__ACCOUNT_NAME__",
-	"__ACCOUNT_PASSWORD__",
-	"clientAddr",
-	"clientEnabled",
-	"hasClient",
-	"roundTripTime",
-	"timeSinceHeardFromClient",
-	"allClients",
-	"hasWitness",
-	"isWitnessed",
-	"otherClients",
-	"topSpeed",
-	"topSpeedY",
-	"interface"
-	"",
 };
 
 // 获得进程的python环境目录

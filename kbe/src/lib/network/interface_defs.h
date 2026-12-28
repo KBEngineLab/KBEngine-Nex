@@ -125,6 +125,11 @@ namespace Network
 {																	\
 		extern Network::MessageHandlers messageHandlers;			\
 			
+#elif defined(KBE_CMD)
+#define NETWORK_INTERFACE_DECLARE_BEGIN(INAME) 						\
+	namespace INAME													\
+{																	\
+		Network::MessageHandlers messageHandlers(#INAME, Network::MessageHandlers::Registration::Deferred);
 #else
 #define NETWORK_INTERFACE_DECLARE_BEGIN(INAME) 						\
 	namespace INAME													\

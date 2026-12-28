@@ -22,6 +22,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "kbcmd.h"
 #include "client_sdk.h"
 #include "server_assets.h"
+#include "script_check/command.h"
 #include "entitydef/entitydef.h"
 #include "pyscript/py_compression.h"
 #include "pyscript/py_platform.h"
@@ -417,6 +418,10 @@ int process_help(int argc, char* argv[])
 	printf("\n--pythonVersion\n");
 	printf("\tDisplay the embedded Python version.\n");
 
+	printf("\n--check-scripts --assets=<directory> [--format=text|json]\n");
+	printf("\tCheck all scripts and entity definitions offline without running project code.\n");
+	printf("\tkbcmd --check-scripts --assets=\"./game_assets\"\n");
+
 	printf("--clientsdk:\n");
 	printf("\tAutomatically generate client code based on entity_defs file. Environment variables based on KBE.\n");
 	printf("\tkbcmd.exe --clientsdk=csharp --outpath=c:/csharp_kbesdk\n");
@@ -442,6 +447,13 @@ int main(int argc, char* argv[])
 	g_componentType = TOOL_TYPE;
 	g_componentID = 0;
 
+	for (int i = 1; i < argc; ++i)
+	{
+		const std::string arg(argv[i]);
+		if (arg == "--check-scripts" || arg.rfind("--check-scripts=", 0) == 0)
+			return ScriptCheck::run(argc, argv, KBEVersion::versionString());
+	}
+
 	// 版本查询供脚本探测使用，必须先于配置和实体定义初始化执行。
 	for (int argIdx = 1; argIdx < argc; ++argIdx)
 	{
@@ -458,11 +470,12 @@ int main(int argc, char* argv[])
 		}
 	}
 
-	if (argc == 1)
+	if (argc == 1 || (argc == 2 && std::string(argv[1]) == "--help"))
 	{
 		return process_help(argc, argv);
 	}
 
+	Network::MessageHandlers::installDeferred();
 	parseMainCommandArgs(argc, argv);
 
 	PARSE_COMMAND_ARG_BEGIN();

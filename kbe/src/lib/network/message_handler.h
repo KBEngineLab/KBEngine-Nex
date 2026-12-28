@@ -26,6 +26,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "helper/debug_helper.h"
 #include "network/common.h"
 #include "network/message_processing_metrics.h"
+#include <memory>
 
 namespace KBEngine{
 
@@ -124,7 +125,9 @@ class MessageHandlers
 public:
 	static Network::MessageHandlers* pMainMessageHandlers;
 	typedef std::map<MessageID, MessageHandler*> MessageHandlerMap;
-	MessageHandlers(const std::string& name);
+	enum class Registration { Immediate, Deferred };
+	MessageHandlers(const std::string& name, Registration registration = Registration::Immediate);
+	static void installDeferred();
 	~MessageHandlers();
 	
 	MessageHandler* add(std::string ihName, MessageArgs* args, int32 msgLen, 
@@ -151,6 +154,9 @@ public:
 	}
 
 private:
+	void loadFixedMessages();
+	using Pending = std::vector<std::unique_ptr<MessageHandler>>;
+	std::unique_ptr<Pending> pending_;
 	MessageHandlerMap msgHandlers_;
 	MessageID msgID_;
 
