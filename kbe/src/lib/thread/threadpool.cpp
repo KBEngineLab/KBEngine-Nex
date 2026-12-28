@@ -70,6 +70,7 @@ THREAD_ID TPThread::createThread(void)
 		(void*)this)!= 0)
 	{
 		ERROR_MSG("createThread error!");
+		return THREAD_ID{};
 	}
 #endif
 	return tidp_;
@@ -383,12 +384,18 @@ bool ThreadPool::createThreadPool(uint32 inewThreadCount,
 			return false;
 		}
 
-		currentFreeThreadCount_++;	
 		currentThreadCount_++;
-		
-		freeThreadList_.push_back(tptd);
 		allThreadList_.push_back(tptd);
 	}
+
+	// 先并行启动，再统一发布。失败时保留所有已启动线程，由 finalise 唤醒并回收。
+	for (auto* worker : allThreadList_)
+	{
+		if (!worker->waitForStartup())
+			return false;
+	}
+	freeThreadList_ = allThreadList_;
+	currentFreeThreadCount_ = currentThreadCount_;
 	
 	INFO_MSG(fmt::format("ThreadPool::createThreadPool: successfully({0}), "
 		"newThreadCount={1}, normalMaxThreadCount={2}, maxThreadCount={3}\n",

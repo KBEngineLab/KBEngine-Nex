@@ -1144,102 +1144,44 @@ PyObject* EntityComponent::createFromPersistentStream(ScriptDefModule* pScriptMo
 }
 
 //-------------------------------------------------------------------------------------
-void EntityComponent::addPersistentToStream(MemoryStream* mstream, PyObject* pyValue)
+bool EntityComponent::addPersistentToStream(MemoryStream* mstream, PyObject* pyValue)
 {
-	// 由于该流程可能是从celldata中获取到该组件， 我们在打包cell属性的同时还需要打包base部分的属性
-	// 因此此处需要找到所有者之后尝试找到base部分的该组件
-	PyObject* pEntity = owner();
-
-	PyObject* baseComponentPart = NULL;
-	PyObject* cellComponentPart = NULL;
-
-	if (pEntity)
+	// 组件按定义顺序合并 Base 对象和 Cell 快照。子项的 __reduce__ 可重入脚本，
+	// 因此不能跨字段持有借用引用，也不能在失败后继续用默认值补齐记录。
+	PyObjectPtr entity(owner(true));
+	if (!entity || !pPropertyDescription_)
 	{
-		KBE_ASSERT(g_componentType == BASEAPP_TYPE || g_componentType == CELLAPP_TYPE);
-		KBE_ASSERT(componentType_ == BASEAPP_TYPE || componentType_ == CELLAPP_TYPE);
-
-		if (g_componentType == BASEAPP_TYPE)
-		{
-			if (pPropertyDescription_->hasCell())
-			{
-				PyObject* cellDataDict = PyObject_GetAttrString(owner(), "cellData");
-				if (!cellDataDict)
-				{
-					PyErr_Clear();
-				}
-				else
-				{
-					cellComponentPart = PyDict_GetItemString(cellDataDict, pPropertyDescription_->getName());
-					Py_DECREF(cellDataDict);
-
-					// 组件没有cell属性时不会在cell创建这个组件
-					if (cellComponentPart)
-					{
-						Py_INCREF(cellComponentPart);
-					}
-				}
-			}
-
-			if (componentType_ == BASEAPP_TYPE)
-			{
-				baseComponentPart = this;
-				Py_INCREF(baseComponentPart);
-			}
-			else
-			{
-				baseComponentPart = PyObject_GetAttrString(pEntity, pPropertyDescription_->getName());
-			}
-		}
-		else
-		{
-			cellComponentPart = PyObject_GetAttrString(pEntity, pPropertyDescription_->getName());
-		}
+		PyErr_SetString(PyExc_RuntimeError, "detached persistent component");
+		return false;
 	}
 
-	ScriptDefModule::PROPERTYDESCRIPTION_MAP& propertyDescrs = pComponentDescrs_->getPersistentPropertyDescriptions();
-	ScriptDefModule::PROPERTYDESCRIPTION_MAP::const_iterator iter = propertyDescrs.begin();
-
-	for (; iter != propertyDescrs.end(); ++iter)
+	PyObjectPtr cell;
+	if (pPropertyDescription_->hasCell())
 	{
-		PropertyDescription* propertyDescription = iter->second;
-
-		PyObject* pyVal = NULL;
-		if (propertyDescription->hasCell())
-		{
-			// 一些实体没有cell部分， 因此cell属性忽略
-			if (!cellComponentPart)
-				continue;
-
-			pyVal = PyDict_GetItemString(cellComponentPart, propertyDescription->getName());
-			Py_XINCREF(pyVal);
-		}
-		else
-		{
-			pyVal = PyObject_GetAttrString(baseComponentPart, propertyDescription->getName());
-		}
-
-		if (pyVal)
-		{
-			propertyDescription->addPersistentToStream(mstream, pyVal);
-			Py_DECREF(pyVal);
-		}
-		else
-		{
-			SCRIPT_ERROR_CHECK();
-
-			ERROR_MSG(fmt::format("EntityComponent::addPersistentToStream: not found property({}), use default values! name={}, utype={}, owner={}, ownerID={}, domain={}.\n",
-				propertyDescription->getName(), pComponentDescrs_ ? pComponentDescrs_->getName() : "", pComponentDescrs_ ? pComponentDescrs_->getUType() : 0,
-				owner()->ob_type->tp_name, ownerID(), COMPONENT_NAME_EX(componentType())));
-
-			propertyDescription->addPersistentToStream(mstream, NULL);
-		}
+		PyObjectPtr data(PyObject_GetAttrString(entity.get(), "cellData"), PyObjectPtr::STEAL_REF);
+		if (!data)
+			return false;
+		cell = PyObjectPtr(PyDict_GetItemString(data.get(), pPropertyDescription_->getName()));
 	}
 
-	if(baseComponentPart)
-		Py_DECREF(baseComponentPart);
-
-	if (cellComponentPart)
-		Py_DECREF(cellComponentPart);
+	for (const auto& entry : pComponentDescrs_->getPersistentPropertyDescriptions())
+	{
+		auto* field = entry.second;
+		if (field->hasCell() && !pPropertyDescription_->hasCell())
+			continue;
+		PyObjectPtr item = field->hasCell() ?
+			PyObjectPtr(cell ? PyDict_GetItemString(cell.get(), field->getName()) : nullptr) :
+			PyObjectPtr(PyObject_GetAttrString(pyValue, field->getName()), PyObjectPtr::STEAL_REF);
+		if (!item)
+		{
+			if (!PyErr_Occurred())
+				PyErr_Format(PyExc_KeyError, "missing component field '%s'", field->getName());
+			return false;
+		}
+		if (!field->getDataType()->tryAddPersistentValue(*mstream, item.get()))
+			return false;
+	}
+	return true;
 }
 
 //-------------------------------------------------------------------------------------
@@ -1254,7 +1196,7 @@ void EntityComponent::addToStream(MemoryStream* mstream, PyObject* pyValue)
 }
 
 //-------------------------------------------------------------------------------------
-void EntityComponent::addToServerStream(MemoryStream* mstream, PyObject* pyValue)
+bool EntityComponent::addToServerStream(MemoryStream* mstream, PyObject* pyValue, bool checked)
 {
 	(*mstream) << componentType_ << ownerID_ << pComponentDescrs_->getUType();
 
@@ -1270,6 +1212,14 @@ void EntityComponent::addToServerStream(MemoryStream* mstream, PyObject* pyValue
 	{
 		PropertyDescription* propertyDescription = iter->second;
 		PyObject* pyVal = PyObject_GetAttrString(this, propertyDescription->getName());
+		if (checked)
+		{
+			PyObjectPtr item(pyVal, PyObjectPtr::STEAL_REF);
+			(*mstream) << pPropertyDescription_->getUType() << propertyDescription->getUType();
+			if (!item || !propertyDescription->getDataType()->tryAddCellValue(*mstream, item.get()))
+				return false;
+			continue;
+		}
 		if (pyVal)
 		{
 			if (!propertyDescription->getDataType()->isSameType(pyVal))
@@ -1315,6 +1265,7 @@ void EntityComponent::addToServerStream(MemoryStream* mstream, PyObject* pyValue
 		(*mstream) << count;
 		mstream->wpos(static_cast<int>(wpos));
 	}
+	return true;
 }
 
 //-------------------------------------------------------------------------------------

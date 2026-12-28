@@ -148,17 +148,10 @@ bool DBUtil::initializeWatcher()
 bool DBUtil::initThread(const std::string& dbinterfaceName)
 {
 	DBInterfaceInfo* pDBInfo = g_kbeSrvConfig.dbInterface(dbinterfaceName);
+	if (!pDBInfo)
+		return false;
 	if (strcmp(pDBInfo->db_type, "mysql") == 0)
-	{
-		if (!mysql_thread_safe()) 
-		{
-			KBE_ASSERT(false);
-		}
-		else
-		{
-			mysql_thread_init();
-		}
-	}
+		return mysql_thread_safe() && mysql_thread_init() == 0;
 	
 	return true;
 }
@@ -337,9 +330,14 @@ bool DBUtil::initInterface(DBInterface* pdbi)
 
 	if (!pThreadPool->isInitialize())
 	{
-		if (!pThreadPool->createThreadPool(pDBInfo->db_numConnections,
-			pDBInfo->db_numConnections, pDBInfo->db_numConnections))
+		const uint32 workers = pDBInfo->db_numConnections;
+		if (!workers || !pThreadPool->createThreadPool(0, workers, workers))
+		{
+			ERROR_MSG(fmt::format("DBUtil::initInterface: interface({}) worker pool startup failed, "
+				"numConnections={}; startup also requires one initialization connection.\n",
+				pdbi->name(), workers));
 			return false;
+		}
 	}
 
 	EntityTables& entityTables = EntityTables::findByInterfaceName(pdbi->name());

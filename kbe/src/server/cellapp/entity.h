@@ -813,7 +813,8 @@ protected:
 	bool												activatingRecovery_ = false;
 	std::unique_ptr<RecoveryTeleport>					deferredRecoveryTeleport_;
 	void executeTeleport(PyObject* nearby, Position3D& pos, Direction3D& dir);
-	void addCellPropertiesToStream(uint32 flags, MemoryStream* stream, bool useAliasID);
+	bool addCellPropertiesToStream(uint32 flags, MemoryStream* stream, bool useAliasID, bool checked = false);
+	bool tryAddBaseSnapshot(MemoryStream& stream);
 	std::unique_ptr<CellHandoff::CopyReservation> handoffCopies_;
 	bool												destroyAfterCellHandoff_ = false;
 	uint64												cellHandoffEpoch_ = 0;

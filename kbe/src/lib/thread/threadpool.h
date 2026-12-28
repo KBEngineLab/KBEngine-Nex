@@ -99,6 +99,8 @@ public:
 	}
 	
 	virtual void onStart(){}
+	// 需要在线程内初始化资源的工作线程，在进入可分配列表前向创建者报告结果。
+	virtual bool waitForStartup(){ return true; }
 	virtual void onEnd(){}
 
 	virtual void onProcessTaskStart(TPTask* pTask) {}

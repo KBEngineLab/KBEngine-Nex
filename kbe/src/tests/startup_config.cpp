@@ -3,6 +3,7 @@
 #include "server/kbemain.h"
 
 #include "server_interfaces.h"
+#include <future>
 
 namespace {
 
@@ -12,6 +13,30 @@ bool check(bool condition, const char* message)
 		std::fprintf(stderr, "%s\n", message);
 	return condition;
 }
+
+// 模拟第二条工作连接在其所属线程内初始化失败，失败的池不能发布任何空闲线程。
+class StartupPool : public KBEngine::thread::ThreadPool
+{
+	class Worker : public KBEngine::thread::TPThread
+	{
+	public:
+		Worker(StartupPool* pool, bool ready) : TPThread(pool), ready_(ready) {}
+		void onStart() override { result_.set_value(ready_); }
+		bool waitForStartup() override { return result_.get_future().get(); }
+		void onEnd() override { ++static_cast<StartupPool*>(threadPool())->stopped; }
+	private:
+		bool ready_;
+		std::promise<bool> result_;
+	};
+
+public:
+	std::atomic<int> stopped{0};
+	KBEngine::thread::TPThread* createThread(int, bool) override
+	{
+		auto worker = std::make_unique<Worker>(this, currentThreadCount() != 1);
+		return worker->createThread() ? worker.release() : nullptr;
+	}
+};
 
 } // namespace
 
@@ -23,6 +48,17 @@ int main()
 	auto resources = Resmgr::getSingletonPtr() ? nullptr : std::make_unique<Resmgr>();
 	const std::string defaults = "server/kbengine_defaults.xml";
 	const std::string project = "sdk_templates/server/python_assets/res/server/kbengine.xml";
+
+	{
+		// 线程池启动和关闭日志会读取服务端的日志缓冲配置。
+		ServerConfig config;
+		StartupPool pool;
+		const bool ready = pool.createThreadPool(0, 3, 3);
+		const bool rejected = !ready && !pool.isInitialize() && pool.currentFreeThreadCount() == 0;
+		pool.finalise();
+		if (!check(rejected && pool.stopped == 3, "partial worker startup was published or not cleaned up"))
+			return 1;
+	}
 
 	{
 		char program[] = "baseapp";

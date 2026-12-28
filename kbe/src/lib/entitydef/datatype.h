@@ -64,8 +64,10 @@ public:
 
 	virtual void addToStream(MemoryStream* mstream, PyObject* pyValue) = 0;
 
-	// 创建 Cell 的流在失败时整体丢弃；不能把字段异常降级为空值后继续发送。
-	virtual bool tryAddCellValue(MemoryStream& stream, PyObject* value);
+	// 创建 Cell 和写库都必须在任一子项失败时丢弃整份流，只有写库需要过滤非持久化字段。
+	bool tryAddCellValue(MemoryStream& stream, PyObject* value) { return tryAddValue(stream, value, false); }
+	bool tryAddPersistentValue(MemoryStream& stream, PyObject* value) { return tryAddValue(stream, value, true); }
+	virtual bool tryAddValue(MemoryStream& stream, PyObject* value, bool onlyPersistents);
 
 	virtual PyObject* createFromStream(MemoryStream* mstream) = 0;
 
@@ -116,7 +118,8 @@ public:
 	bool isSameCellDataType(PyObject* pyValue);
 
 	void addToStream(MemoryStream* mstream, PyObject* pyValue) override;
-	void addPersistentToStream(MemoryStream* mstream, PyObject* pyValue);
+	bool tryAddValue(MemoryStream& stream, PyObject* value, bool onlyPersistents) override;
+	bool addPersistentToStream(MemoryStream* mstream, PyObject* pyValue);
 	void addPersistentToStream(MemoryStream* mstream);
 	void addPersistentToStreamTemplates(ScriptDefModule* pScriptModule, MemoryStream* mstream);
 	void addCellDataToStream(MemoryStream* mstream, uint32 flags, PyObject* pyValue,
@@ -590,7 +593,7 @@ public:
 
 	virtual bool isSameType(PyObject* pyValue);
 	virtual void addToStream(MemoryStream* mstream, PyObject* pyValue);
-	bool tryAddCellValue(MemoryStream& stream, PyObject* value) override;
+	bool tryAddValue(MemoryStream& stream, PyObject* value, bool onlyPersistents) override;
 
 	virtual PyObject* createFromStream(MemoryStream* mstream);
 
@@ -708,7 +711,7 @@ public:
 
 	void addToStream(MemoryStream* mstream, PyObject* pyValue);
 	void addToStreamEx(MemoryStream* mstream, PyObject* pyValue, bool onlyPersistents);
-	bool tryAddCellValue(MemoryStream& stream, PyObject* value) override;
+	bool tryAddValue(MemoryStream& stream, PyObject* value, bool onlyPersistents) override;
 
 	PyObject* createFromStream(MemoryStream* mstream);
 	PyObject* createFromStreamEx(MemoryStream* mstream, bool onlyPersistents);
@@ -769,7 +772,7 @@ public:
 
 	void addToStream(MemoryStream* mstream, PyObject* pyValue);
 	void addToStreamEx(MemoryStream* mstream, PyObject* pyValue, bool onlyPersistents);
-	bool tryAddCellValue(MemoryStream& stream, PyObject* value) override;
+	bool tryAddValue(MemoryStream& stream, PyObject* value, bool onlyPersistents) override;
 
 	PyObject* createFromStream(MemoryStream* mstream);
 	PyObject* createFromStreamEx(MemoryStream* mstream, bool onlyPersistents);

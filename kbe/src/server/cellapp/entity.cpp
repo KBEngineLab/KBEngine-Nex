@@ -1347,12 +1347,25 @@ void Entity::addTeleportBackupToStream(MemoryStream& stream, const Position3D& p
 	addCellPropertiesToStream(ENTITY_CELL_DATA_FLAGS, &stream, false);
 }
 
-void Entity::addCellPropertiesToStream(uint32 flags, MemoryStream* mstream, bool useAliasID)
+bool Entity::tryAddBaseSnapshot(MemoryStream& stream)
+{
+	// Base 会用快照生成存档，不能把编码失败的属性当作合法空值发过去。
+	EntityDef::context().currComponentType = g_componentType;
+	if (tryAddPositionAndDirectionToStream(stream, false, false) &&
+		addCellPropertiesToStream(ENTITY_CELL_DATA_FLAGS, &stream, false, true))
+		return true;
+	SCRIPT_ERROR_CHECK();
+	return false;
+}
+
+bool Entity::addCellPropertiesToStream(uint32 flags, MemoryStream* mstream, bool useAliasID, bool checked)
 {
 	// Cell 实体属性流中的组件必须保留 Cell 域，sendTo 仅描述本次流的接收方。
 	EntityDef::context().currComponentType = g_componentType;
 
 	PyObjectPtr cellData(PyObject_GetAttrString(this, "__dict__"), PyObjectPtr::STEAL_REF);
+	if (!cellData)
+		return false;
 
 	ScriptDefModule::PROPERTYDESCRIPTION_MAP& propertyDescrs =
 					pScriptModule_->getCellPropertyDescriptions();
@@ -1385,6 +1398,18 @@ void Entity::addCellPropertiesToStream(uint32 flags, MemoryStream* mstream, bool
 				(*mstream) << propertyDescription->getUType();
 			}
 
+			if (checked)
+			{
+				PyObjectPtr held(pyVal);
+				if (!held || !propertyDescription->getDataType()->tryAddCellValue(*mstream, held.get()))
+				{
+					ERROR_MSG(fmt::format("{}::tryAddBaseSnapshot: cannot serialize '{}', entityid={}.\n",
+						scriptName(), propertyDescription->getName(), id()));
+					return false;
+				}
+				continue;
+			}
+
 			if(!propertyDescription->getDataType()->isSameType(pyVal))
 			{
 				ERROR_MSG(fmt::format("{}::addCellDataToStream: {}({}) not is ({})!\n", this->scriptName(), 
@@ -1407,7 +1432,10 @@ void Entity::addCellPropertiesToStream(uint32 flags, MemoryStream* mstream, bool
 		}
 	}
 
+	if (checked)
+		return !PyErr_Occurred();
 	SCRIPT_ERROR_CHECK();
+	return true;
 }
 
 //-------------------------------------------------------------------------------------
@@ -1431,7 +1459,8 @@ bool Entity::sendCellBackup(Network::Channel& channel)
 	auto* stream = data->get();
 	try
 	{
-		addCellDataToStream(BASEAPP_TYPE, ENTITY_CELL_DATA_FLAGS, stream);
+		if (!tryAddBaseSnapshot(*stream))
+			return false;
 	}
 	catch (const MemoryStreamWriteOverflow& err)
 	{
@@ -1535,7 +1564,8 @@ void Entity::archiveThroughBase(uint64 request, SPACE_ID space, int8 shouldAutoL
 			try
 			{
 				data = MemoryStream::createSmartPoolObj(OBJECTPOOL_POINT);
-				addCellDataToStream(BASEAPP_TYPE, ENTITY_CELL_DATA_FLAGS, data->get());
+				if (!tryAddBaseSnapshot(*data->get()))
+					data.reset();
 			}
 			catch (const MemoryStreamWriteOverflow& err)
 			{

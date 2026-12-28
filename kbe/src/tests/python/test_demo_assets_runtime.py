@@ -267,6 +267,95 @@ _archive_test.writeToDB(lambda ok, e: _archive_saved.append([ok, e.databaseID]))
     print("DEMO_FINAL_ARCHIVE_PASS", flush=True)
 
 
+def verify_archive_failure(base, avatar_id, run_root, expected_server_errors):
+    # 每条路径使用独立角色，避免销毁时的第二笔写入掩盖显式存档的结果。
+    original = {"gold": 125, "equipment": [8, 11, 75]}
+    failed_writes = []
+    save = "_test.writeToDB(lambda ok, e: _saved.append([ok, e.databaseID]))"
+    for mode in ("first", "explicit", "destroy", "retry"):
+        setup = f"""
+_saved, _loaded = [], []
+_test = KBEngine.createEntityLocally('Avatar', dict(
+    name='save{uuid.uuid4().hex[:8]}', roleType=KBEngine.entities[{avatar_id}].roleType,
+    spaceUType=KBEngine.entities[{avatar_id}].spaceUTypeB, level=1, skills=[300, 21, 50, 100]))
+_test.persistentMapping.update({original!r})
+"""
+        base.evaluate(f"exec({setup!r})")
+        eid = base.evaluate("_test.id")
+        dbid = 0
+        if mode != "first":
+            base.evaluate(save)
+            saved = wait_until("创建原始存档", lambda: base.evaluate("_saved"), bool)
+            require(saved[0][0] and saved[0][1] > 0, f"初始存档失败：{saved}")
+            dbid = saved[0][1]
+        base.evaluate("(_saved.clear(), _test.cellData.update(level=2, skills=[81, 11]), "
+                      "_test.persistentMapping.update(items=_test.persistentMapping.keys()))")
+        if mode != "destroy":
+            base.evaluate(save)
+            saved = wait_until("拒绝不可序列化的存档", lambda: base.evaluate("_saved"), bool)
+            require(saved == [[False, dbid]], f"{mode} 失败回执错误：{saved}")
+        failed_writes.append((eid, dbid))
+        if mode == "first":
+            base.evaluate("_test.destroy()")
+            require(base.evaluate("_test.isDestroyed"), "首次写库失败后仍在等待 DBID")
+            continue
+        if mode == "retry":
+            base.evaluate(f"(_test.persistentMapping.update(items=[1, 2]), {save})")
+            saved = wait_until("修正后重试", lambda: base.evaluate("_saved"), lambda rows: len(rows) >= 2)
+            require(saved == [[False, dbid], [True, dbid]], f"重试回执错误：{saved}")
+        base.evaluate("_test.destroy()" if mode == "destroy" else "_test.destroy(False, False)")
+        base.evaluate(f"KBEngine.createEntityFromDBID('Avatar', {dbid}, lambda ref, key, active: "
+                      "_loaded.append([ref.id if ref else 0, key, active]))")
+        loaded = wait_until("重载失败存档", lambda: base.evaluate("_loaded"), bool)
+        current, key, active = loaded[0]
+        require(current and key == dbid and not active, f"{mode} 在线记录未清理：{loaded}")
+        entity = f"KBEngine.entities[{current}]"
+        actual = base.evaluate(f"[{entity}.persistentMapping, {entity}.cellData['level'], "
+                               f"list({entity}.cellData['skills'])]")
+        expected = ([dict(original, items=[1, 2]), 2, [81, 11]] if mode == "retry"
+                    else [original, 1, [300, 21, 50, 100]])
+        require(actual == expected, f"{mode} 实际存档错误：{actual}")
+        base.evaluate(f"{entity}.destroy(True)")
+    # 在线角色必须先异步取得 Cell 快照，失败后同一条路由仍应允许下一笔写库。
+    live = f"""
+_test = KBEngine.entities[{avatar_id}]
+_saved = []
+_original = _test.persistentMapping.copy()
+_test.persistentMapping.update(items=_test.persistentMapping.keys())
+{save}
+"""
+    base.evaluate(f"exec({live!r})")
+    dbid = base.evaluate("_test.databaseID")
+    saved = wait_until("在线角色存档失败", lambda: base.evaluate("_saved"), bool)
+    require(saved == [[False, dbid]], f"在线角色失败回执错误：{saved}")
+    failed_writes.append((avatar_id, dbid))
+    base.evaluate(f"(_test.persistentMapping.clear(), _test.persistentMapping.update(_original), {save})")
+    saved = wait_until("在线角色重新存档", lambda: base.evaluate("_saved"), lambda rows: len(rows) >= 2)
+    require(saved == [[False, dbid], [True, dbid]], f"在线角色重试回执错误：{saved}")
+    base.evaluate("exec('del _original, _test, _saved, _loaded')")
+
+    # 只豁免本轮角色产生的指定诊断及其本地副本，不放过其他字段或额外的脚本异常。
+    log = run_root / "logs/logger_baseapp.log"
+    diagnostics = ["Avatar::addPersistentsDataToStream: cannot serialize 'persistentMapping', "
+                   f"entityid={eid}, dbid={dbid}." for eid, dbid in failed_writes]
+    messages = ["TypeError: cannot pickle 'dict_keys' object", "when serializing dict item 'items'"]
+    lines = wait_until("存档失败诊断", lambda: read_text(log).splitlines(),
+                       lambda rows: sum(row.endswith(" - " + messages[-1]) for row in rows) >= len(diagnostics))
+    local = read_text(run_root / "logs/baseapp.7001.log").splitlines()
+    for message in diagnostics + messages:
+        matches = [line.strip() for line in lines if " 7001  [" in line and line.endswith(" - " + message)]
+        require(len(matches) == (len(diagnostics) if message in messages else 1),
+                f"存档诊断次数异常：{message}, {len(matches)}")
+        copies = [line.strip() for line in local if line.lstrip().startswith("ERROR root [")
+                  and line.endswith(" - " + message)]
+        require(len(copies) <= 1, f"重复的存档诊断：{message}")
+        expected_server_errors.update(copies)
+        expected_server_errors.update(matches)
+        level = "S_ERROR" if message in messages else "ERROR"
+        expected_server_errors.add(f"{matches[0].split()[1]}: [{level}]: {message}")
+    print("DEMO_ARCHIVE_FAILURE_PASS first explicit destroy retry live", flush=True)
+
+
 def stage_merge_fixture(assets_root, overlay):
     # 服务端和 Bots 按 entities.xml 的位置加载整套脚本。只在本轮副本增加非持久化字段，
     # 使完整快照溢出用例不依赖特定版本的对话、技能业务属性，也不改变数据库表。
@@ -302,7 +391,7 @@ def verify_demo(entries, run_root, environment, args, output, password):
         logs = all_run_logs(entries, run_root)
         if not expected_server_errors:
             return logs
-        # 只排除缩容负例在指定源 Cell 实测到的那一条溢出诊断。
+        # 只排除负例在指定进程实测并核对过的诊断。
         return "\n".join(line for line in logs.splitlines() if line.strip() not in expected_server_errors)
 
     token = resolve_management_admin_token(environment)
@@ -448,6 +537,8 @@ def verify_demo(entries, run_root, environment, args, output, password):
                     "传送前角色缺少客户端连接或有效数据库 ID")
             if args.space_partitioning == "default" and not args.fixed_space_layout:
                 verify_final_archive(consoles[7001], eid)
+                if args.check_archive_failure:
+                    verify_archive_failure(consoles[7001], eid, run_root, expected_server_errors)
             if args.boundary_compare_window_ms is None and not args.auto_split_space:
                 final, target, route = verify_demo_teleport(
                     consoles[7001], snapshot, initial, source, original_route, avatar_count,
@@ -687,6 +778,8 @@ def main():
     parser.add_argument("--config-overlay", type=Path, required=True)
     parser.add_argument("--test-database-name", required=True,
                         help="必须与运行配置一致，且不同于原 assets 的数据库名")
+    parser.add_argument("--check-archive-failure", action="store_true",
+                        help="验证不可序列化的 PY_DICT 不会覆盖原存档，修正后可以重试")
     parser.add_argument("--space-partitioning", choices=("default", "false", "true"), default="default",
                         help="仅修改隔离运行配置；default 检查项目未填写新配置时的行为")
     parser.add_argument("--partition-rejection", choices=("mode", "coordinates", "axes", "invalid"),
@@ -721,6 +814,9 @@ def main():
     parser.add_argument("--keep-space-layout-on-shutdown", action="store_true",
                         help="保留已启用的区域直接正常关服，检查 Cell 资源不会阻止退出")
     args = parser.parse_args()
+    require(not args.check_archive_failure or (
+        args.space_partitioning == "default" and not (args.fixed_space_layout or args.partition_rejection)
+    ), "存档失败检查要求使用默认场景")
     require(not args.auto_split_space or (
         args.space_partitioning == "true" and not (
             args.fixed_space_layout or args.partition_rejection or args.partition_load_bots

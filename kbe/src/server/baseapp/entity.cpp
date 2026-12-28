@@ -477,130 +477,56 @@ void Entity::addCellDataToStream(COMPONENT_TYPE sendTo, uint32 flags, MemoryStre
 }
 
 //-------------------------------------------------------------------------------------
-void Entity::addPersistentsDataToStream(uint32 flags, MemoryStream* s)
+bool Entity::addPersistentsDataToStream(uint32 flags, MemoryStream* s)
 {
-	std::vector<ENTITY_PROPERTY_UID> log;
+	PyObjectPtr base(PyObject_GetAttrString(this, "__dict__"), PyObjectPtr::STEAL_REF);
+	PyObjectPtr cell(cellDataDict_);
+	if (!base || !PyDict_Check(base.get()))
+		return false;
 
-	// 再将base中存储属性取出
-	PyObject* pydict = PyObject_GetAttrString(this, "__dict__");
+	if (pScriptModule_->hasCell() && !tryAddPositionAndDirectionToStream(*s, false, true))
+		return false;
 
-	// 先将celldata中的存储属性取出
-	ScriptDefModule::PROPERTYDESCRIPTION_MAP& propertyDescrs = pScriptModule_->getPersistentPropertyDescriptions();
-	ScriptDefModule::PROPERTYDESCRIPTION_MAP::const_iterator iter = propertyDescrs.begin();
-
-	if(pScriptModule_->hasCell())
+	std::vector<ENTITY_PROPERTY_UID> written;
+	for (const auto& entry : pScriptModule_->getPersistentPropertyDescriptions())
 	{
-		// 数据库顶层记录使用父 UID 与属性 UID 的双 UID 帧，坐标字段也必须遵循该格式。
-		// Database top-level records use a parent/property UID pair, and position fields must follow the same frame.
-		addPositionAndDirectionToStream(*s, false, true);
-	}
-
-	for(; iter != propertyDescrs.end(); ++iter)
-	{
-		PropertyDescription* propertyDescription = iter->second;
-		std::vector<ENTITY_PROPERTY_UID>::const_iterator finditer = 
-			std::find(log.begin(), log.end(), propertyDescription->getUType());
-
-		if(finditer != log.end())
+		auto* property = entry.second;
+		const auto uid = property->getUType();
+		if (!property->isPersistent() || !(flags & property->getFlags()) ||
+			std::find(written.begin(), written.end(), uid) != written.end())
 			continue;
 
-		const char* attrname = propertyDescription->getName();
-		if(propertyDescription->isPersistent() && (flags & propertyDescription->getFlags()) > 0)
+		auto* type = property->getDataType();
+		const char* name = property->getName();
+		const bool component = type->type() == DATA_TYPE_ENTITY_COMPONENT;
+		// 普通属性优先取 Cell 快照，组件则必须由 Base 对象合并两侧字段。
+		PyObject* value = !component && cell ? PyDict_GetItemString(cell.get(), name) : nullptr;
+		[[maybe_unused]] bool fromCell = value != nullptr;
+		if (!value)
+			value = PyDict_GetItemString(base.get(), name);
+		if (!value && component && !property->hasBase())
 		{
-			bool isComponent = propertyDescription->getDataType()->type() == DATA_TYPE_ENTITY_COMPONENT;
-			PyObject *key = PyUnicode_FromString(attrname);
-
-			// 组件的 Base 部分是完整持久化对象的首选入口，不能被同名 Cell 字典片段提前截获。
-			// The component's Base part is the preferred entry to the complete persistent object and must not be shadowed by its Cell dictionary fragment.
-			if(!isComponent && cellDataDict_ != NULL && PyDict_Contains(cellDataDict_, key) > 0)
-			{
-				PyObject* pyVal = PyDict_GetItemString(cellDataDict_, attrname);
-				if(!propertyDescription->getDataType()->isSameType(pyVal))
-				{
-					CRITICAL_MSG(fmt::format("{}::addPersistentsDataToStream: {} persistent({}) type(curr_py: {} != {}) error.\n",
-						this->scriptName(), this->id(), attrname, (pyVal ? pyVal->ob_type->tp_name : "unknown"), propertyDescription->getDataType()->getName()));
-				}
-				else
-				{
-					// 零父 UID 保持普通属性与组件属性使用同一顶层帧格式。
-					// A zero parent UID keeps normal and component properties on one top-level frame format.
-					(*s) << (ENTITY_PROPERTY_UID)0 << propertyDescription->getUType();
-					log.push_back(propertyDescription->getUType());
-					propertyDescription->addPersistentToStream(s, pyVal);
-					DEBUG_PERSISTENT_PROPERTY("addCellPersistentsDataToStream", attrname);
-				}
-			}
-			else if(PyDict_Contains(pydict, key) > 0)
-			{
-				PyObject* pyVal = PyDict_GetItem(pydict, key);
-				bool isSamePersistentType = isComponent ?
-					static_cast<EntityComponentType*>(propertyDescription->getDataType())->isSamePersistentType(pyVal) :
-					propertyDescription->getDataType()->isSameType(pyVal);
-
-				if(!isSamePersistentType)
-				{
-					CRITICAL_MSG(fmt::format("{}::addPersistentsDataToStream: {} persistent({}) type(curr_py: {} != {}) error.\n",
-						this->scriptName(), this->id(), attrname, (pyVal ? pyVal->ob_type->tp_name : "unknown"), propertyDescription->getDataType()->getName()));
-				}
-				else
-				{
-					(*s) << (ENTITY_PROPERTY_UID)0 << propertyDescription->getUType();
-					log.push_back(propertyDescription->getUType());
-					// 组件持久化需要合并 Base 对象和 Cell 字典，不能退化为面向在线组件协议的普通流编码。
-					// Component persistence must merge the Base object and Cell dictionary instead of falling back to normal live-component stream encoding.
-					if(isComponent)
-						static_cast<EntityComponentType*>(propertyDescription->getDataType())->addPersistentToStream(s, pyVal);
-					else
-						propertyDescription->addPersistentToStream(s, pyVal);
-					DEBUG_PERSISTENT_PROPERTY("addBasePersistentsDataToStream", attrname);
-				}
-			}
-			else
-			{
-				if (!isComponent)
-				{
-					WARNING_MSG(fmt::format("{}::addPersistentsDataToStream: {} not found Persistent({}), use default values!\n",
-						this->scriptName(), this->id(), attrname));
-
-					(*s) << (ENTITY_PROPERTY_UID)0 << propertyDescription->getUType();
-					log.push_back(propertyDescription->getUType());
-					propertyDescription->addPersistentToStream(s, NULL);
-				}
-				else if (cellDataDict_)
-				{
-					// 无 Base 实例时仅持久化实际存在的 Cell 组件；没有 Cell 字段的组件无需生成空子表记录。
-					// Without a Base instance, persist only an existing Cell component; a component without Cell fields needs no empty child row.
-					EntityComponentType* pEntityComponentType = static_cast<EntityComponentType*>(propertyDescription->getDataType());
-					if (pEntityComponentType->pScriptDefModule()->getCellPropertyDescriptions().size() == 0)
-					{
-						Py_DECREF(key);
-						continue;
-					}
-
-					PyObject* pyVal = PyDict_GetItemString(cellDataDict_, attrname);
-					if (!static_cast<EntityComponentType*>(propertyDescription->getDataType())->isSamePersistentType(pyVal))
-					{
-						CRITICAL_MSG(fmt::format("{}::addPersistentsDataToStream: {} persistent({}) type(curr_py: {} != {}) error.\n",
-							this->scriptName(), this->id(), attrname, (pyVal ? pyVal->ob_type->tp_name : "unknown"), propertyDescription->getDataType()->getName()));
-					}
-					else
-					{
-						(*s) << (ENTITY_PROPERTY_UID)0 << propertyDescription->getUType();
-						log.push_back(propertyDescription->getUType());
-						pEntityComponentType->addPersistentToStream(s, pyVal);
-						DEBUG_PERSISTENT_PROPERTY("addCellPersistentsDataToStream", attrname);
-					}
-				}
-			}
-
-			Py_DECREF(key);
+			auto* module = static_cast<EntityComponentType*>(type)->pScriptDefModule();
+			if (!cell || module->getCellPropertyDescriptions().empty())
+				continue;
+			value = PyDict_GetItemString(cell.get(), name);
+			fromCell = true;
 		}
 
-		SCRIPT_ERROR_CHECK();
+		// 编码会执行 Python，必须持有当前值。失败的流即便已有其他字段也不能入库。
+		PyObjectPtr held(value);
+		(*s) << static_cast<ENTITY_PROPERTY_UID>(0) << uid;
+		if (!held || (component && property->hasBase() && PyDict_Check(held.get())) ||
+			!type->tryAddPersistentValue(*s, held.get()) || PyErr_Occurred())
+		{
+			ERROR_MSG(fmt::format("{}::addPersistentsDataToStream: cannot serialize '{}', entityid={}, dbid={}.\n",
+				scriptName(), name, id(), dbid()));
+			return false;
+		}
+		written.push_back(uid);
+		DEBUG_PERSISTENT_PROPERTY(fromCell ? "addCellPersistentsDataToStream" : "addBasePersistentsDataToStream", name);
 	}
-
-	Py_XDECREF(pydict);
-	SCRIPT_ERROR_CHECK();
+	return true;
 }
 
 //-------------------------------------------------------------------------------------
@@ -1827,8 +1753,6 @@ void Entity::onCellWriteToDBCompleted(CALLBACK_ID callbackID, int8 shouldAutoLoa
 		return;
 	}
 
-	hasDB(true);
-	
 	onWriteToDB();
 	if (!canWrite())
 	{
@@ -1841,7 +1765,12 @@ void Entity::onCellWriteToDBCompleted(CALLBACK_ID callbackID, int8 shouldAutoLoa
 
 	try
 	{
-		addPersistentsDataToStream(ED_FLAG_ALL, s);
+		if (!addPersistentsDataToStream(ED_FLAG_ALL, s))
+		{
+			SCRIPT_ERROR_CHECK();
+			fail();
+			return;
+		}
 	}
 	catch (MemoryStreamWriteOverflow & err)
 	{
@@ -1918,6 +1847,8 @@ void Entity::onCellWriteToDBCompleted(CALLBACK_ID callbackID, int8 shouldAutoLoa
 
 	(*pBundle).append(*s);
 
+	// 首次存档在提交前失败时没有待回执的 DBID，不能阻止脚本重试或销毁实体。
+	hasDB(true);
 	// 数据库确认前不能按本次摘要跳过后续写入。等待期间的属性修改会使待确认摘要失效。
 	setDirty();
 	memcpy(pendingDigest_, digest, sizeof(pendingDigest_));

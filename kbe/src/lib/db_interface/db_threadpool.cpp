@@ -23,6 +23,7 @@ along with KBEngine.  If not, see <http://www.gnu.org/licenses/>.
 #include "db_interface/db_interface.h"
 #include "thread/threadpool.h"
 #include "thread/threadguard.h"
+#include <future>
 
 namespace KBEngine{
 
@@ -36,16 +37,28 @@ public:
 	{
 	}
 
-	virtual void onStart()
+	void onStart() override
 	{
-		DBUtil::initThread(dbinterfaceName_);
-		_pDBInterface = DBUtil::createInterface(dbinterfaceName_.c_str(), false);
-		if(_pDBInterface == NULL)
+		try
 		{
-			ERROR_MSG("DBThread:: can't create dbinterface!\n");
+			threadInitialized_ = DBUtil::initThread(dbinterfaceName_);
+			if (threadInitialized_)
+				_pDBInterface = DBUtil::createInterface(dbinterfaceName_, false);
+		}
+		catch (const std::exception& e)
+		{
+			ERROR_MSG(fmt::format("DBThread::onStart: interface({}) failed: {}\n", dbinterfaceName_, e.what()));
 		}
 
-		DEBUG_MSG(fmt::format("DBThread::onStart(): {0:p}!\n", (void*)this));
+		// 建连与释放必须在同一线程内完成，主线程只等待结果，不接管连接。
+		startup_.set_value(_pDBInterface != nullptr);
+		if (_pDBInterface)
+			DEBUG_MSG(fmt::format("DBThread::onStart(): {0:p}!\n", (void*)this));
+	}
+
+	bool waitForStartup() override
+	{
+		return startup_.get_future().get();
 	}
 
 	virtual void onEnd()
@@ -55,7 +68,8 @@ public:
 			_pDBInterface->detach();
 			SAFE_RELEASE(_pDBInterface);
 		}
-		DBUtil::finiThread(dbinterfaceName_);
+		if (threadInitialized_)
+			DBUtil::finiThread(dbinterfaceName_);
 
 		DEBUG_MSG(fmt::format("DBThread::onEnd(): {0:p}!\n", (void*)this));
 	}
@@ -196,6 +210,8 @@ public:
 private:
 	DBInterface* _pDBInterface;
 	std::string dbinterfaceName_;
+	std::promise<bool> startup_;
+	bool threadInitialized_ = false;
 };
 
 //-------------------------------------------------------------------------------------
@@ -215,8 +231,11 @@ thread::TPThread* DBThreadPool::createThread(int threadWaitSecond, bool threadSt
 {
 	DBThread* tptd = new DBThread(dbinterfaceName_, this, threadWaitSecond);
 
-	if (threadStartsImmediately)
-		tptd->createThread();
+	if (threadStartsImmediately && !tptd->createThread())
+	{
+		delete tptd;
+		return nullptr;
+	}
 
 	return tptd;
 }	

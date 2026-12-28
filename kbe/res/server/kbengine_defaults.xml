@@ -532,10 +532,10 @@
 				-->
 				<databaseName> kbe </databaseName> 								<!-- Type: String -->
 				
-				<!-- 连接池大小。提高它会增加进程内存、数据库并发和服务端连接数，应结合慢查询与
-					数据库容量压测。
-					Connection-pool size. Higher values increase process memory, database concurrency and server
-					connections; tune against slow queries and database capacity.
+				<!-- 工作连接数。DBMgr 启动时还需一条初始化连接；例如 MySQL 配置 5 时至少预留 6 条。
+					提高它会增加进程内存和数据库并发，应结合慢查询与数据库容量压测。
+					Worker connections. DBMgr needs one extra connection during startup (e.g. at least 6 for
+					5 MySQL workers). Tune against memory, slow queries and database capacity.
 				-->
 				<numConnections> 5 </numConnections>							<!-- Type: Integer -->
 				

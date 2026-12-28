@@ -237,6 +237,7 @@ bad_dict = {"item": bad_cell}
 bad_list = [bad_cell]
 bad_tuple = (bad_cell,)
 good_cell = {"item": (1, 2, 3)}
+bad_archive = {"gold": 125, "items": good_cell.keys()}
 )") != 0)
 		return false;
 
@@ -265,11 +266,37 @@ good_cell = {"item": (1, 2, 3)}
 	field->dataType->incRef();
 	nested.getKeyTypes().emplace_back("item", field);
 	auto* good = PyDict_GetItemString(globals, "good_cell");
-	const bool ok = rejected(python, "bad_cell") && rejected(dict, "bad_dict") &&
+	bool ok = rejected(python, "bad_cell") && rejected(dict, "bad_dict") &&
 		rejected(list, "bad_list") && rejected(tuple, "bad_tuple") && rejected(nested, "bad_dict") &&
 		rejected(array, "bad_list", sizeof(ArraySize)) &&
 		PyRun_SimpleString("assert bad_cell.calls == 6") == 0 &&
 		dict.tryAddCellValue(stream, good) && stream.readBlobChecked() == script::Pickler::pickle(good);
+
+	// 已有字段不能掩盖后续 pickle 失败；被排除的字段不能执行用户的 __reduce__。
+	MemoryStream archive;
+	archive << uint32(1);
+	struct MissingScalar : UnicodeType
+	{
+		void addToStream(MemoryStream*, PyObject*) override {}
+	} missing;
+	PyObjectPtr empty(PyUnicode_FromString(""), PyObjectPtr::STEAL_REF);
+	ok = ok && empty && !missing.tryAddPersistentValue(archive, empty.get()) &&
+		PyErr_ExceptionMatches(PyExc_ValueError);
+	PyErr_Clear();
+	ok = ok && !dict.tryAddPersistentValue(archive, PyDict_GetItemString(globals, "bad_archive")) &&
+		PyErr_ExceptionMatches(PyExc_TypeError) && archive.length() == sizeof(uint32);
+	PyErr_Clear();
+	auto* bad = PyDict_GetItemString(globals, "bad_dict");
+	ok = ok && nested.tryAddPersistentValue(archive, bad) && archive.length() == sizeof(uint32);
+	field->persistent = true;
+	ok = ok && !nested.tryAddPersistentValue(archive, bad) && PyErr_ExceptionMatches(PyExc_LookupError);
+	PyErr_Clear();
+	ok = ok && !array.tryAddPersistentValue(archive, PyDict_GetItemString(globals, "bad_list")) &&
+		PyErr_ExceptionMatches(PyExc_LookupError);
+	PyErr_Clear();
+	MemoryStream retry;
+	ok = ok && PyRun_SimpleString("assert bad_cell.calls == 8") == 0 &&
+		dict.tryAddPersistentValue(retry, good) && retry.readBlobChecked() == script::Pickler::pickle(good);
 	script::Pickler::finalise();
 	return ok;
 }

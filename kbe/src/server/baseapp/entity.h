@@ -124,7 +124,7 @@ public:
 
 	void destroyCellData(void);
 
-	void addPersistentsDataToStream(uint32 flags, MemoryStream* s);
+	bool addPersistentsDataToStream(uint32 flags, MemoryStream* s);
 
 	PyObject* createCellDataDict(uint32 flags);
 

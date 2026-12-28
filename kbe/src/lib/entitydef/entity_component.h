@@ -177,10 +177,11 @@ public:
 
 	bool isSameType(PyObject* pyValue);
 	void addToStream(MemoryStream* mstream, PyObject* pyValue);
+	bool addToServerStream(MemoryStream* mstream, PyObject* pyValue, bool checked = false);
 	PyObject* createFromStream(MemoryStream* mstream);
 
 	bool isSamePersistentType(PyObject* pyValue);
-	void addPersistentToStream(MemoryStream* mstream, PyObject* pyValue);
+	bool addPersistentToStream(MemoryStream* mstream, PyObject* pyValue);
 	void addPersistentToStreamTemplates(ScriptDefModule* pScriptModule, MemoryStream* mstream);
 	PyObject* createFromPersistentStream(ScriptDefModule* pScriptModule, MemoryStream* mstream);
 
@@ -269,7 +270,6 @@ public:
 	PyObject* pyClientEntity(ENTITY_ID);
 
 protected:
-	void addToServerStream(MemoryStream* mstream, PyObject* pyValue);
 	void addToClientStream(MemoryStream* mstream, PyObject* pyValue);
 
 protected:

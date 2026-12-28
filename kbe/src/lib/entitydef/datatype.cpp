@@ -133,15 +133,20 @@ bool DataType::initialize(XML* xml, TiXmlNode* node)
 	return true;
 }
 
-bool DataType::tryAddCellValue(MemoryStream& stream, PyObject* value)
+bool DataType::tryAddValue(MemoryStream& stream, PyObject* value, bool)
 {
 	if (!isSameType(value))
 	{
 		if (!PyErr_Occurred())
-			PyErr_Format(PyExc_TypeError, "invalid cellData value for %s", getName());
+			PyErr_Format(PyExc_TypeError, "invalid value for %s", getName());
 		return false;
 	}
+	// 部分旧标量编码器会打印并清除转换异常。即使空字符串也应写入长度或结束符，
+	// 没有产生任何字节意味着该字段只剩 UID，继续编码会使下一字段错位。
+	const auto start = stream.wpos();
 	addToStream(&stream, value);
+	if (stream.wpos() == start && !PyErr_Occurred())
+		PyErr_Format(PyExc_ValueError, "failed to encode %s", getName());
 	return !PyErr_Occurred();
 }
 
@@ -1237,12 +1242,12 @@ void PythonType::addToStream(MemoryStream* mstream, PyObject* pyValue)
 	mstream->appendBlob(datas);
 }
 
-bool PythonType::tryAddCellValue(MemoryStream& stream, PyObject* value)
+bool PythonType::tryAddValue(MemoryStream& stream, PyObject* value, bool)
 {
 	// PYTHON 的 isSameType 本身就会 pickle，不能重复执行用户的 __reduce__。
 	if (type() != DATA_TYPE_PYTHON && !isSameType(value))
 	{
-		PyErr_Format(PyExc_TypeError, "invalid cellData value for %s", getName());
+		PyErr_Format(PyExc_TypeError, "invalid value for %s", getName());
 		return false;
 	}
 	std::string data;
@@ -1791,21 +1796,21 @@ void FixedArrayType::addToStream(MemoryStream* mstream, PyObject* pyValue)
 	addToStreamEx(mstream, pyValue, false);
 }
 
-bool FixedArrayType::tryAddCellValue(MemoryStream& stream, PyObject* value)
+bool FixedArrayType::tryAddValue(MemoryStream& stream, PyObject* value, bool onlyPersistents)
 {
 	const auto size = PySequence_Size(value);
 	if (size < 0)
 		return false;
 	if (static_cast<size_t>(size) > UINT32_MAX)
 	{
-		PyErr_SetString(PyExc_OverflowError, "cellData array too large");
+		PyErr_SetString(PyExc_OverflowError, "array too large");
 		return false;
 	}
 	stream << static_cast<ArraySize>(size);
 	for (Py_ssize_t i = 0; i < size; ++i)
 	{
 		PyObjectPtr item(PySequence_GetItem(value, i), PyObjectPtr::STEAL_REF);
-		if (!item || !dataType_->tryAddCellValue(stream, item.get()))
+		if (!item || !dataType_->tryAddValue(stream, item.get(), onlyPersistents))
 			return false;
 	}
 	return true;
@@ -2432,12 +2437,12 @@ void FixedDictType::addToStream(MemoryStream* mstream, PyObject* pyValue)
 	addToStreamEx(mstream, pyValue, false);
 }
 
-bool FixedDictType::tryAddCellValue(MemoryStream& stream, PyObject* value)
+bool FixedDictType::tryAddValue(MemoryStream& stream, PyObject* value, bool onlyPersistents)
 {
 	PyObjectPtr converted;
 	if (hasImpl())
 	{
-		// 常规 impl_getDictFromObj 在转换异常时返回默认对象，创建请求必须保留原异常。
+		// 常规 impl_getDictFromObj 在转换异常时返回默认对象，这里必须保留原异常。
 		converted = PyObjectPtr(PyObject_CallOneArg(pygetDictFromObj_, value), PyObjectPtr::STEAL_REF);
 		if (!converted)
 			return false;
@@ -2448,26 +2453,28 @@ bool FixedDictType::tryAddCellValue(MemoryStream& stream, PyObject* value)
 		auto* dict = static_cast<FixedDict*>(value);
 		if (dict->getDataType()->id() != id())
 		{
-			PyErr_Format(PyExc_TypeError, "incompatible cellData FIXED_DICT(%s)", aliasName());
+			PyErr_Format(PyExc_TypeError, "incompatible FIXED_DICT(%s)", aliasName());
 			return false;
 		}
 		value = dict->getDictObject();
 	}
 	if (!PyDict_Check(value) || PyDict_Size(value) != static_cast<Py_ssize_t>(keyTypes_.size()))
 	{
-		PyErr_Format(PyExc_TypeError, "invalid cellData FIXED_DICT(%s)", aliasName());
+		PyErr_Format(PyExc_TypeError, "invalid FIXED_DICT(%s)", aliasName());
 		return false;
 	}
 	for (const auto& field : keyTypes_)
 	{
+		if (onlyPersistents && !field.second->persistent)
+			continue;
 		// 子项序列化可能重入脚本并修改字典，持有强引用直至本次写入结束。
 		PyObjectPtr item(PyDict_GetItemString(value, field.first.c_str()));
 		if (!item)
 		{
-			PyErr_Format(PyExc_KeyError, "missing cellData field '%s'", field.first.c_str());
+			PyErr_Format(PyExc_KeyError, "missing field '%s'", field.first.c_str());
 			return false;
 		}
-		if (!field.second->dataType->tryAddCellValue(stream, item.get()))
+		if (!field.second->dataType->tryAddValue(stream, item.get(), onlyPersistents))
 			return false;
 	}
 	return true;
@@ -2684,7 +2691,20 @@ void EntityComponentType::addToStream(MemoryStream* mstream, PyObject* pyValue)
 }
 
 //-------------------------------------------------------------------------------------
-void EntityComponentType::addPersistentToStream(MemoryStream* mstream, PyObject* pyValue)
+bool EntityComponentType::tryAddValue(MemoryStream& stream, PyObject* value, bool onlyPersistents)
+{
+	if (onlyPersistents)
+		return addPersistentToStream(&stream, value);
+	if (!PyObject_TypeCheck(value, EntityComponent::getScriptType()) ||
+		!static_cast<EntityComponent*>(value)->pPropertyDescription())
+	{
+		PyErr_SetString(PyExc_TypeError, "expected Cell component");
+		return false;
+	}
+	return static_cast<EntityComponent*>(value)->addToServerStream(&stream, value, true);
+}
+
+bool EntityComponentType::addPersistentToStream(MemoryStream* mstream, PyObject* pyValue)
 {
 	if (PyDict_Check(pyValue))
 	{
@@ -2699,29 +2719,26 @@ void EntityComponentType::addPersistentToStream(MemoryStream* mstream, PyObject*
 			if (!propertyDescription->hasCell())
 				continue;
 
-			PyObject* pyVal = PyDict_GetItemString(pyValue, propertyDescription->getName());
-
-			if (pyVal)
+			PyObjectPtr item(PyDict_GetItemString(pyValue, propertyDescription->getName()));
+			if (!item)
 			{
-				propertyDescription->getDataType()->addToStream(mstream, pyVal);
+				PyErr_Format(PyExc_KeyError, "missing component field '%s'", propertyDescription->getName());
+				return false;
 			}
-			else
-			{
-				SCRIPT_ERROR_CHECK();
-
-				ERROR_MSG(fmt::format("EntityComponent::addPersistentToStream: not found property({}), use default values! name={}, utype={}, domain={}.\n",
-					propertyDescription->getName(), pScriptDefModule_ ? pScriptDefModule_->getName() : "", pScriptDefModule_ ? pScriptDefModule_->getUType() : 0,
-					COMPONENT_NAME_EX(CELLAPP_TYPE)));
-
-				propertyDescription->addPersistentToStream(mstream, NULL);
-			}
+			if (!propertyDescription->getDataType()->tryAddPersistentValue(*mstream, item.get()))
+				return false;
 		}
 
-		return;
+		return true;
 	}
 
+	if (!PyObject_TypeCheck(pyValue, EntityComponent::getScriptType()))
+	{
+		PyErr_SetString(PyExc_TypeError, "expected persistent component");
+		return false;
+	}
 	EntityComponent* pEntityComponent = static_cast<EntityComponent*>(pyValue);
-	pEntityComponent->addPersistentToStream(mstream, pyValue);
+	return pEntityComponent->addPersistentToStream(mstream, pyValue);
 }
 
 //-------------------------------------------------------------------------------------
