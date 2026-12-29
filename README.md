@@ -16,40 +16,6 @@
 
 </div>
 
-## Pycharm 插件
-
-**Pycharm插件已发布.\***
-
-[![JetBrains Plugins](https://img.shields.io/jetbrains/plugin/v/27963-kbenginex.svg)](https://plugins.jetbrains.com/plugin/27963-kbenginex)
-
-[点击查看插件使用文档](https://www.kbelab.com/kbex/)
-
-- [x] [**新建项目**](https://www.kbelab.com/kbex/create_project.html) 通过 Pycharm IDE 新建项目
-
-- [x] [**插件设置**](https://www.kbelab.com/kbex/settings.html) 配置项目相关信息
-
-- [x] [**服务端管理**](https://www.kbelab.com/kbex/server.html) 在Pycharm中启动、停止、调试服务端
-
-- [x] [**SDK生成**](https://www.kbelab.com/kbex/gensdk.html) 一键生成SDK
-
-- [x] [**远程服务**](https://www.kbelab.com/kbex/settings.html#二、ssh-配置功能) 支持远程服务端，自动上传项目
-
-- [x] [**项目支持**](https://www.kbelab.com/kbex/create_project.html#_3-创建成功后-插件会创建venv虚拟环境-并设置隔离app工作区) 支持KBE项目结构，隔离BASE/CELL/BOTS 工作区
-
-- [x] [**内置 KBEngine 模块**](https://www.kbelab.com/kbex/builtin_modules.html) 插件内置 KBEngine
-  模块，支持tips自动区分BASE、CELL等模块，自动提示、补全
-
-- [x] [**内置 Math 模块**](https://www.kbelab.com/kbex/builtin_modules.html) 件内置 Math 模块，支持内置方法自动提示、补全
-
-- [x] [**自动补全**](https://www.kbelab.com/kbex/completion_contributor.html) 支持base/cell class 映射、代码自动补全
-  ，支持client方法自动补全，支持def文件自动补全及代码生成
-
-- [x] [**代码跳转**](https://www.kbelab.com/kbex/completion_contributor.html#符号跳转) 支持base/cell/client 跳转符号定义处
-
-- [x] [**文件映射**](https://www.kbelab.com/kbex/completion_contributor.html#文件映射) 支持PY文件与DEF文件间的项目跳转
-
-- [x] [**类型映射**](https://www.kbelab.com/kbex/completion_contributor.html#类型映射) 为KBE基础类型提供类型映射
-
 ---
 
 ## 什么是 KBEngine
@@ -97,20 +63,6 @@ KBEngine Nex 是在KBEngine 1.x 的基础上社区继续维护的版本
 - **强大的配套工具**：在线调试、查看服务端状态、启动与关闭。 在线升级、策划数据导出、等等。
 - **快速开发游戏**：只需要使用Python就可以快速的进行设计游戏。 底层安全可靠，保证效率。
 
----
-
-## 测试平台
-
-| 平台      | 系统版本                        | 环境                            | 引擎版本      |
-|---------|-----------------------------|-------------------------------|-----------|
-| Ubuntu  | 24.04.3 AMD64               | g++ 13 <br> openssl3.x        | Nex 2.6.3 |
-| Ubuntu  | 24.04.4 LTS ARM64           | g++ 13 <br> openssl3.x        | Nex 2.6.3 |
-| Ubuntu  | 22.04.5 AMD64               | g++ 9 <br> openssl1.1.x       | Nex 2.6.3 |
-| Deepin  | 25.0.1 AMD64                | g++ 12.3.0 <br> OpenSSL 3.2.4 | Nex 2.6.3 |
-| CentOS  | Stream-10-20250908.0-x86_64 | g++ 14.3.1 <br> OpenSSL 3.5.2 | Nex 2.6.3 |
-| CentOS  | 8.5.2111-x86_64             | g++ 8.5.0 <br> OpenSSL 1.1.1k | Nex 2.6.3 |
-| Debian  | 13.1.0-amd64                | g++ 14.2.0 <br> OpenSSL 3.5.1 | Nex 2.6.3 |
-| Windows | 专业版 22621.4317              | msbuild <br> openssl1.0.x     | Nex 2.6.3 |
 
 ---
 
