@@ -1136,6 +1136,7 @@ jobs:
       GITCODE_OWNER: KBEngineLab
       GITCODE_REPO: KBEngine-Nex
       GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+      EXPECTED_PACKAGE_COUNT: ${{ needs.metadata.outputs.expected_package_count }}
 
     steps:
       - name: Validate GitCode credentials
@@ -1207,7 +1208,6 @@ jobs:
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.metadata.outputs.version }}
           SKIP_DOCKERHUB: ${{ needs.metadata.outputs.skip_dockerhub }}
-          EXPECTED_PACKAGE_COUNT: ${{ needs.metadata.outputs.expected_package_count }}
         run: |
           set -eu
           mkdir -p dist
