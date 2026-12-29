@@ -107,7 +107,7 @@ bool appendCreationCellData(Entity* entity, Network::Bundle& bundle)
 	}
 	catch (MemoryStreamWriteOverflow& err)
 	{
-		PyErr_Format(PyExc_OverflowError, "serializing cellData: %s", err.what());
+		PyErr_Format(PyExc_OverflowError, "serializing cellData: %s", err.what().c_str());
 		return false;
 	}
 }
