@@ -509,6 +509,15 @@ jobs:
               Copy-Item $file -Destination $stageDir -Force
             }
           }
+          if ("${{ runner.os }}" -eq "macOS") {
+            # 脚本通过 ../../kbe 定位引擎，发布包需保留目录层级并显式设置执行权限。
+            $macosDir = Join-Path $stageDir "install/macos"
+            New-Item -ItemType Directory -Force -Path $macosDir | Out-Null
+            install -m 0755 "install/macos/fix-quarantine.sh" $macosDir
+            if ($LASTEXITCODE -ne 0) {
+              throw "Failed to package install/macos/fix-quarantine.sh."
+            }
+          }
 
           $archivePath = Join-Path $stageRoot "$packageName.${{ matrix.archive_ext }}"
           if ("${{ matrix.archive_ext }}" -eq "zip") {
