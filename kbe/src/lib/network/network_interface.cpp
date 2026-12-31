@@ -404,8 +404,8 @@ bool NetworkInterface::initialize(const char* pEndPointName, uint16 listeningPor
 		}
 	}
 
-	// SO_ACCEPTCONN 只有在 listen() 成功后才会把流式 socket 标识为 listener；完成式后端必须在此后识别并投递 accept。
-	// SO_ACCEPTCONN identifies a stream socket as a listener only after listen() succeeds; completion backends must detect and arm accept after that point.
+	// 完成式后端在注册时识别监听状态，必须等 listen() 成功后才能注册并投递 accept。
+	// Completion backends detect listeners at registration, so register and arm accept only after listen() succeeds.
 	// 延后注册同时避免 io_uring/kqueue 把未监听 socket 缓存为普通 TCP，并保持 IOCP 的 AcceptEx 投递语义一致。
 	// Delayed registration also prevents io_uring/kqueue from caching an unbound socket as ordinary TCP and keeps IOCP AcceptEx arming consistent.
 	if (!this->dispatcher().registerReadFileDescriptor(*pEP, pLR))

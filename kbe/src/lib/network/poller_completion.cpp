@@ -6,6 +6,10 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
+#if KBE_PLATFORM == PLATFORM_APPLE
+#include <netinet/tcp.h>
+#include <netinet/tcp_fsm.h>
+#endif
 #include <algorithm>
 #include <utility>
 
@@ -478,16 +482,12 @@ CompletionPoller::SocketState& CompletionPoller::socketStateForFd(KBESOCKET fd)
 //-------------------------------------------------------------------------------------
 bool CompletionPoller::tryDetermineSocketKind(KBESOCKET socket, SocketKind& kind) const
 {
-	// listener 只能在 listen() 之后识别，否则会被当成普通 TCP。
 	int socketType = 0;
-	int acceptConn = 0;
 #if KBE_PLATFORM == PLATFORM_WIN32
 	int socketTypeLen = sizeof(socketType);
-	int acceptConnLen = sizeof(acceptConn);
 	if (getsockopt(socket, SOL_SOCKET, SO_TYPE, reinterpret_cast<char*>(&socketType), &socketTypeLen) != 0)
 #else
 	socklen_t socketTypeLen = sizeof(socketType);
-	socklen_t acceptConnLen = sizeof(acceptConn);
 	if (getsockopt(socket, SOL_SOCKET, SO_TYPE, &socketType, &socketTypeLen) != 0)
 #endif
 	{
@@ -500,15 +500,40 @@ bool CompletionPoller::tryDetermineSocketKind(KBESOCKET socket, SocketKind& kind
 		return true;
 	}
 
+#if KBE_PLATFORM == PLATFORM_APPLE
+	if (socketType != SOCK_STREAM)
+		return false;
+
+	// macOS 上 SO_ACCEPTCONN 可能返回 ENOPROTOOPT，改用 TCP 状态区分 accept 和 recv。
+	// macOS can reject SO_ACCEPTCONN with ENOPROTOOPT. Use the TCP state to select accept or recv.
+	tcp_connection_info info{};
+	socklen_t infoLen = sizeof(info);
+	if (getsockopt(socket, IPPROTO_TCP, TCP_CONNECTION_INFO, &info, &infoLen) == 0 && infoLen > 0)
+	{
+		kind = info.tcpi_state == TCPS_LISTEN ? SOCKET_KIND_LISTENER : SOCKET_KIND_TCP;
+		return true;
+	}
+
+	// socketpair 等非 TCP 流没有 TCP 状态；只有确认已连接后才能安全地走 recv。
+	// Non-TCP streams such as socket pairs have no TCP state. Only a confirmed peer makes recv safe.
+	sockaddr_storage peer{};
+	socklen_t peerLen = sizeof(peer);
+	if (getpeername(socket, reinterpret_cast<sockaddr*>(&peer), &peerLen) != 0)
+		return false;
+#else
+	int acceptConn = 0;
 #if KBE_PLATFORM == PLATFORM_WIN32
+	int acceptConnLen = sizeof(acceptConn);
 	if (getsockopt(socket, SOL_SOCKET, SO_ACCEPTCONN, reinterpret_cast<char*>(&acceptConn), &acceptConnLen) == 0 && acceptConn != 0)
 #else
+	socklen_t acceptConnLen = sizeof(acceptConn);
 	if (getsockopt(socket, SOL_SOCKET, SO_ACCEPTCONN, &acceptConn, &acceptConnLen) == 0 && acceptConn != 0)
 #endif
 	{
 		kind = SOCKET_KIND_LISTENER;
 		return true;
 	}
+#endif
 
 	if (socketType == SOCK_STREAM)
 	{
